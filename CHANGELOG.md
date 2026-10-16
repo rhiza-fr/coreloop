@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **herdr support** — when the interactive REPL runs inside a [herdr](https://herdr.dev) pane
+  (`HERDR_ENV=1`), it reports its state through `$HERDR_BIN_PATH`: `idle` at the prompt,
+  `working` during a turn, and releases the pane on exit (including Ctrl+C mid-turn). Reports
+  are fire-and-forget and failures are ignored. Outside herdr nothing happens. One-shot `-p`
+  mode does not report, and no resume command is sent yet.
+
 ## [0.1.6] — 2026-10-12
 
 ### Changed

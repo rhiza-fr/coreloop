@@ -13,6 +13,7 @@ from ..agent import Agent
 from ..config import AgentConfig
 from ..hooks import MaxTurnsHook
 from ..types import Message
+from . import _herdr
 from ._tools import build_tools
 
 _console = Console()
@@ -78,68 +79,74 @@ async def repl(
     _console.print(f"Commands: {cmds}\n", style="bright_black")
 
     current_agent = agent
+    _herdr.report("idle")
 
-    while True:
-        try:
-            user_input = typer.prompt("You")
-        except (EOFError, KeyboardInterrupt):
-            break
+    try:
+        while True:
+            try:
+                user_input = typer.prompt("You")
+            except (EOFError, KeyboardInterrupt):
+                break
 
-        cmd = user_input.strip().lower()
-        if cmd in ("/quit", "/exit", "/q"):
-            break
-        if cmd == "/new":
-            current_agent.reset()
-            _console.print("Started new conversation.", style="green")
-            continue
-        if cmd.startswith("/model "):
-            new_model = user_input[7:].strip()
-            if new_model:
-                current_agent.model = new_model
-                _console.print(f"Model changed to {new_model}", style="green")
-            continue
-        if tools_opt and cmd.startswith("/root "):
-            new_root = user_input[6:].strip()
-            if new_root:
-                new_cfg = dataclasses.replace(agent_cfg, root=new_root)
-                current_agent = Agent.from_config(
-                    new_cfg,
-                    hooks=MaxTurnsHook(max_turns),
-                    tools=build_tools(tools_opt, new_root, searxng_url, raw_profile),
+            cmd = user_input.strip().lower()
+            if cmd in ("/quit", "/exit", "/q"):
+                break
+            if cmd == "/new":
+                current_agent.reset()
+                _console.print("Started new conversation.", style="green")
+                continue
+            if cmd.startswith("/model "):
+                new_model = user_input[7:].strip()
+                if new_model:
+                    current_agent.model = new_model
+                    _console.print(f"Model changed to {new_model}", style="green")
+                continue
+            if tools_opt and cmd.startswith("/root "):
+                new_root = user_input[6:].strip()
+                if new_root:
+                    new_cfg = dataclasses.replace(agent_cfg, root=new_root)
+                    current_agent = Agent.from_config(
+                        new_cfg,
+                        hooks=MaxTurnsHook(max_turns),
+                        tools=build_tools(tools_opt, new_root, searxng_url, raw_profile),
+                    )
+                    _console.print(f"Root changed to {Path(new_root).resolve()}", style="green")
+                continue
+            if not user_input.strip():
+                continue
+
+            _herdr.report("working")
+            messages = list(current_agent.messages) + [Message(role="user", content=user_input)]
+            typer.echo()
+
+            try:
+                async for msg in current_agent.run(messages):
+                    if msg.role == "assistant":
+                        if msg.tool_calls:
+                            for tc in msg.tool_calls:
+                                _console.print(
+                                    f"  tool: {tc.function.name}({tc.function.arguments})",
+                                    style="yellow",
+                                )
+                        elif msg.content and not msg.partial:
+                            _console.print(f"  {msg.content}")
+                    elif msg.role == "tool":
+                        display = (msg.content or "")[:_TOOL_RESULT_PREVIEW]
+                        _console.print(f"  [{msg.name}] {display}", style="bright_black")
+            except httpx.HTTPStatusError as exc:
+                print_http_error(exc)
+                current_agent.reset()
+            except httpx.TimeoutException:
+                _console.print(
+                    f"Error: {agent_cfg.model} did not respond within {agent_cfg.llm_timeout}s"
+                    " (increase with --llm-timeout)",
+                    style="red",
                 )
-                _console.print(f"Root changed to {Path(new_root).resolve()}", style="green")
-            continue
-        if not user_input.strip():
-            continue
-
-        messages = list(current_agent.messages) + [Message(role="user", content=user_input)]
-        typer.echo()
-
-        try:
-            async for msg in current_agent.run(messages):
-                if msg.role == "assistant":
-                    if msg.tool_calls:
-                        for tc in msg.tool_calls:
-                            _console.print(
-                                f"  tool: {tc.function.name}({tc.function.arguments})",
-                                style="yellow",
-                            )
-                    elif msg.content and not msg.partial:
-                        _console.print(f"  {msg.content}")
-                elif msg.role == "tool":
-                    display = (msg.content or "")[:_TOOL_RESULT_PREVIEW]
-                    _console.print(f"  [{msg.name}] {display}", style="bright_black")
-        except httpx.HTTPStatusError as exc:
-            print_http_error(exc)
-            current_agent.reset()
-        except httpx.TimeoutException:
-            _console.print(
-                f"Error: {agent_cfg.model} did not respond within {agent_cfg.llm_timeout}s"
-                " (increase with --llm-timeout)",
-                style="red",
-            )
-            current_agent.reset()
-        except httpx.RequestError as exc:
-            _console.print(f"Error: request failed: {exc}", style="red")
-            current_agent.reset()
-        typer.echo()
+                current_agent.reset()
+            except httpx.RequestError as exc:
+                _console.print(f"Error: request failed: {exc}", style="red")
+                current_agent.reset()
+            typer.echo()
+            _herdr.report("idle")
+    finally:
+        _herdr.release()
