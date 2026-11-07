@@ -66,6 +66,10 @@ def _dump_messages(messages: list[Message]) -> list[dict]:
         d: dict = {"role": m.role}
         if m.content is not None:
             d["content"] = m.content
+        elif not m.tool_calls:
+            # OpenAI-compatible servers (e.g. Ollama) reject a message with
+            # neither content nor tool_calls, so send an empty string.
+            d["content"] = ""
         if m.tool_calls:
             d["tool_calls"] = [
                 {

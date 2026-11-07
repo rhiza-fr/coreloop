@@ -7,7 +7,7 @@ import pytest
 
 from coreloop import Agent, Message, tool
 from coreloop._api_client import stream_chat
-from coreloop.types import _dump_messages
+from coreloop.types import FunctionCall, ToolCall, _dump_messages
 
 # -- SSE helpers ------------------------------------------------
 
@@ -203,3 +203,17 @@ def test_dump_messages():
     msgs.append(Message(role="tool", content="result", tool_call_id="c1", name="read"))
     dumped = _dump_messages(msgs)
     assert dumped[2] == {"role": "tool", "content": "result", "tool_call_id": "c1", "name": "read"}
+
+def test_dump_messages_empty_content():
+    """A message with no content and no tool calls is sent with content "".
+
+    Ollama's OpenAI endpoint returns 400 when content is missing and there
+    are no tool calls (e.g. a thinking-only or truncated assistant turn).
+    """
+    dumped = _dump_messages([Message(role="assistant", content=None)])
+    assert dumped == [{"role": "assistant", "content": ""}]
+
+    # Tool-call turns keep content omitted, which the API accepts.
+    tc = ToolCall(id="c1", function=FunctionCall(name="read", arguments="{}"))
+    dumped = _dump_messages([Message(role="assistant", content=None, tool_calls=[tc])])
+    assert "content" not in dumped[0]
