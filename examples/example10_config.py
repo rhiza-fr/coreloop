@@ -17,7 +17,6 @@ from dataclasses import replace
 
 from coreloop import Agent, AgentConfig, Message
 
-
 # Base config -- everything else derives from this.
 base_config = AgentConfig(
     model="qwen3.5:9b",

@@ -204,6 +204,7 @@ def test_dump_messages():
     dumped = _dump_messages(msgs)
     assert dumped[2] == {"role": "tool", "content": "result", "tool_call_id": "c1", "name": "read"}
 
+
 def test_dump_messages_empty_content():
     """A message with no content and no tool calls is sent with content "".
 

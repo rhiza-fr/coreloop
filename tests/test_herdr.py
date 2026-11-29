@@ -2,6 +2,7 @@
 
 import subprocess
 from collections.abc import AsyncIterator
+from typing import Any, cast
 
 import pytest
 
@@ -126,7 +127,7 @@ async def test_repl_report_sequence(
 ):
     inputs = iter(["hello", "/quit"])
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
-    await _run.repl(_FakeAgent(), AgentConfig(model="m"), "default", None, None, 5)
+    await _run.repl(cast("Any", _FakeAgent()), AgentConfig(model="m"), "default", None, None, 5)
     assert _states(spawned) == ["idle", "working", "idle", "release"]
 
 
@@ -136,5 +137,7 @@ async def test_repl_releases_on_interrupt_mid_turn(
 ):
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: "hello")
     with pytest.raises(KeyboardInterrupt):
-        await _run.repl(_FakeAgent(fail=True), AgentConfig(model="m"), "default", None, None, 5)
+        await _run.repl(
+            cast("Any", _FakeAgent(fail=True)), AgentConfig(model="m"), "default", None, None, 5
+        )
     assert _states(spawned) == ["idle", "working", "release"]
