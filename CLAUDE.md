@@ -18,10 +18,10 @@ uv run pytest tests/test_integration.py
 uv run pytest tests/test_integration.py::test_stream_chat_text
 
 # Lint
-uv run ruff check src tests
+uv run ruff check .
 
 # Format
-uv run ruff format src tests
+uv run ruff format --check .
 
 # Run the CLI (interactive REPL) — model is required
 uv run core --model qwen3.5:9b
@@ -65,17 +65,19 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 
 **`agent.py`** — `Agent` class: the main loop. Accepts `tools` as a mixed list of tool name strings or `ToolInfo` objects — names are resolved to built-in file tools (scoped to `root`), web tools, bash tool, or globally registered `@tool` functions. Each `run()` call sends the message history → LLM → executes tool calls → loops until the LLM responds without tool calls. Yields `Message` objects as they arrive. `agent.stop()` requests a clean exit after the current turn; `agent.abort()` cancels immediately. `Agent.from_config(cfg, hooks=...)` is the preferred constructor.
 
+**`complete.py`** / **`structured.py`** — `complete()`: one-shot LLM call (no tools, no loop) with optional Pydantic `schema` for constrained, validated output; `structured.py` holds `to_strict_schema`.
+
 **`hooks.py`** — `AgentHooks` base class: lifecycle callbacks (`on_before_agent`, `on_before_turn`, `on_before_llm`, `on_after_llm`, `on_before_tool`, `on_after_tool`, `on_after_turn`, `on_after_agent`). `MaxTurnsHook` is a built-in hook that calls `agent.stop()` after N turns. All hooks are no-op by default and called via `_safe_hook`.
 
 **`_cache.py`** — Disk cache (via `diskcache`) for LLM responses, keyed by a SHA-256 of the request. `Agent` enables it by default (`cache_dir`); pass `cache_dir=None` to disable.
 
-**`cli/`** — Typer CLI (`core`), split across three modules:
+**`cli/`** — Typer CLI (`core`), split across four modules:
 - `cli/__init__.py` — `app = Typer(...)` and the `main()` callback; reads `~/.coreloop.toml` via `resolve_profile()` / `_load_merged_profile()`, applies CLI flag overrides, then dispatches to `once()` or `repl()`.
 - `cli/_tools.py` — `build_tools()`: constructs pre-scoped `ToolInfo` objects (file tools, bash, web) from a comma-separated name string and profile config; bash is built with `[config.tool.bash]` settings.
 - `cli/_run.py` — `once()` (one-shot `-p` mode), `repl()` (interactive loop with `/new`, `/model`, `/root` commands), and `print_http_error()` display helper.
 - `cli/_herdr.py` — herdr pane state reporting (`report("idle"|"working")`, `release()`) via `$HERDR_BIN_PATH`. No-op unless `HERDR_ENV=1`. Uses fire-and-forget `subprocess.Popen` because `repl()` blocks the event loop in `typer.prompt`. Only `repl()` reports; `-p` mode does not.
 
-**`__init__.py`** — Public API exports: `Agent`, `AgentConfig`, `AgentHooks`, `MaxTurnsHook`, `Message`, `ToolCall`, `FunctionCall`, `Usage`, `ToolInfo`, `tool`, `get_tool`, `list_tools`, `clear_registry`, `make_tools`, `make_web_tools`.
+**`__init__.py`** — Public API exports: `Agent`, `AgentConfig`, `AgentHooks`, `MaxTurnsHook`, `Message`, `ToolCall`, `FunctionCall`, `Usage`, `ToolInfo`, `tool`, `get_tool`, `list_tools`, `clear_registry`, `make_tools`, `make_bash_tool`, `make_grep_tool`, `make_web_tools`, `complete`, `to_strict_schema`.
 
 ### Tool registration
 

@@ -31,9 +31,9 @@ async def calculate(expression: str) -> str:
     """
     try:
         # Restricted eval: no builtins ({"__builtins__": {}}), only math functions
-        result = eval(expression, {"__builtins__": {}}, vars(math))  # noqa: S307  # nosec B307
+        result = eval(expression, {"__builtins__": {}}, vars(math))  # nosec B307
         return str(result)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         return f"Error: {e}"
 
 

@@ -23,8 +23,8 @@ classifiers = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "httpx>=0.28.1",
-    "typer>=0.26.1",
+    "httpx>=0.29.0",
+    "typer>=0.29.3",
     "pydantic>=2.0,<3",
     "diskcache>=5.6.3",
     "python-dotenv>=1.0.1",
@@ -37,7 +37,7 @@ Repository = "https://github.com/rhiza-fr/coreloop"
 Issues = "https://github.com/rhiza-fr/coreloop/issues"
 
 [project.optional-dependencies]
-web = ["html-to-markdown>=3.5"]
+web = ["html-to-markdown>=3.23"]
 
 [project.scripts]
 core = "coreloop.cli:app"
@@ -49,9 +49,9 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.0.3",
-    "pytest-asyncio>=0.25.0",
+    "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.15.14",
+    "ruff>=0.17.6",
 ]
 
 [tool.ruff]
