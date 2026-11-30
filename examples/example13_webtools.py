@@ -32,7 +32,9 @@ async def main() -> None:
     searxng_url = os.environ.get(
         "SEARXNG_URL", "http://search.lan"
     )  # Common LAN hostname for SearXNG
-    tools = make_web_tools(searxng_url=searxng_url)  # Returns ToolInfo objects, not strings
+    # Returns ToolInfo objects, not strings. max_chars keeps fetched pages within a
+    # small model's context window (the default is 100 000 chars).
+    tools = make_web_tools(searxng_url=searxng_url, max_chars=8000)
 
     agent = Agent(
         model="qwen3.5:9b",

@@ -45,13 +45,16 @@ def _metadata(html_content: str) -> str:
     return "\n".join(f"{k}: {v}" for k, v in meta.items())
 
 
-def make_web_tools(searxng_url: str | None = None) -> list[ToolInfo]:
+def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None) -> list[ToolInfo]:
     """Build web search and fetch tools.
 
     Parameters
     ----------
     searxng_url:
         Base URL of your SearXNG instance. Falls back to ``SEARXNG_URL`` env var.
+    max_chars:
+        Cap on the text ``web_fetch`` returns. Default: 100 000 chars for markdown,
+        50 000 for raw. Lower it for models with a small context window.
     """
     try:
         from html_to_markdown import convert as _convert
@@ -138,9 +141,9 @@ def make_web_tools(searxng_url: str | None = None) -> list[ToolInfo]:
             return f"Error: {exc}"
 
         if extract_mode == "raw":
-            return page_html[:_MAX_RAW_CHARS]
+            return page_html[: max_chars or _MAX_RAW_CHARS]
         if extract_mode == "metadata":
             return _metadata(page_html)
-        return (_convert(page_html).content or "")[:_MAX_MARKDOWN_CHARS]
+        return (_convert(page_html).content or "")[: max_chars or _MAX_MARKDOWN_CHARS]
 
     return [_make_tool_info(web_search), _make_tool_info(web_fetch)]

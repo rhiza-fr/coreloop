@@ -2,10 +2,15 @@
 
 import asyncio
 import logging
+import sys
 import uuid
-from collections.abc import AsyncIterator, Sequence
+import weakref
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
+
+from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from .config import AgentConfig
@@ -13,9 +18,21 @@ if TYPE_CHECKING:
 from ._api_client import OPENAI_BACKEND, Backend, stream_chat
 from ._cache import make_cache
 from ._tool_execution import exec_tool
-from .hooks import AgentHooks, _safe_hook
-from .tool_registry import ToolInfo, get_tool
-from .types import Message, ToolCall, Usage
+from .events import (
+    Event,
+    JsonlTrace,
+    LLMDelta,
+    LLMEnd,
+    RunEnd,
+    RunStart,
+    ToolEnd,
+    ToolStart,
+    TurnEnd,
+    TurnStart,
+)
+from .hooks import AgentHooks, _safe_hook, as_hooks
+from .tool_registry import RunContext, ToolInfo, get_tool
+from .types import Message, ToolCall, ToolResult, Usage
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +41,22 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "coreloop-llm-cache"
 _FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 _BASH_TOOL_NAME = "bash"
+_CODE_TOOL_NAME = "python"
+
+_SCHEMA_PROMPT = (
+    "Give your final answer to the task above as JSON matching the required schema. "
+    "Use only information from this conversation."
+)
+
+
+def _add_usage(dst: Usage, src: Usage) -> None:
+    dst.prompt_tokens += src.prompt_tokens
+    dst.completion_tokens += src.completion_tokens
+    dst.total_tokens += src.total_tokens
+
+
+def _as_messages(prompt: "str | list[Message]") -> list[Message]:
+    return [Message(role="user", content=prompt)] if isinstance(prompt, str) else list(prompt)
 
 
 def _resolve_tools(
@@ -58,6 +91,10 @@ def _resolve_tools(
 
                 web_tools = {t.name: t for t in make_web_tools()}
             resolved[name] = web_tools[name]
+        elif name == _CODE_TOOL_NAME:
+            from .tools.code import make_code_tool
+
+            resolved[name] = make_code_tool()
         elif name == _BASH_TOOL_NAME:
             if bash_tool is None:
                 from .tools.bash import make_bash_tool
@@ -67,12 +104,28 @@ def _resolve_tools(
         else:
             info = get_tool(name)
             if info is None:
-                builtins = ", ".join(sorted(_FILE_TOOL_NAMES | _WEB_TOOL_NAMES | {_BASH_TOOL_NAME}))
+                builtins = ", ".join(
+                    sorted(_FILE_TOOL_NAMES | _WEB_TOOL_NAMES | {_BASH_TOOL_NAME, _CODE_TOOL_NAME})
+                )
                 raise ValueError(
                     f"Unknown tool {name!r}. Built-ins: {builtins}; or register one with @tool."
                 )
             resolved[name] = info
     return resolved
+
+
+@dataclass
+class Turn:
+    """One LLM call plus the tool calls it triggered, as returned by ``Agent.step()``."""
+
+    assistant: Message | None = None
+    """The assistant message appended to history; None if the turn was stopped."""
+    tool_results: list[Message] = field(default_factory=list)
+
+    @property
+    def done(self) -> bool:
+        """True when the LLM made no tool calls, or the turn was stopped."""
+        return self.assistant is None or not self.assistant.tool_calls
 
 
 class Agent:
@@ -116,11 +169,13 @@ class Agent:
         http_request_timeout: float = 300.0,
         tool_timeout: float = 360.0,
         llm_timeout: float = 300.0,
-        hooks: AgentHooks | None = None,
+        hooks: AgentHooks | Sequence[AgentHooks] | None = None,
         llm_extra_body: dict[str, Any] | None = None,
-        cache_dir: Path | str | None = _DEFAULT_CACHE_DIR,
+        cache_dir: Path | str | None = None,
         backend: Backend | None = None,
         system_nonce: bool = False,
+        trace: str | Path | Callable[[Event], None] | None = None,
+        max_retries: int = 2,
     ) -> None:
         # Public -- safe to read/write between runs
         self.model = model
@@ -130,9 +185,15 @@ class Agent:
         self.http_request_timeout = http_request_timeout
         self.tool_timeout = tool_timeout
         self.llm_timeout = llm_timeout
-        self.hooks = hooks if hooks is not None else AgentHooks()
+        self.hooks = as_hooks(hooks)
         self.llm_extra_body = llm_extra_body
+        # Retries for requests that fail before streaming (429/5xx, connection errors).
+        self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
+        # Event sink: a JSONL path, or any callable taking an Event.
+        self.trace: Callable[[Event], None] | None = (
+            JsonlTrace(trace) if isinstance(trace, (str, Path)) else trace
+        )
         self._cache = make_cache(cache_dir) if cache_dir is not None else None
 
         self._base_url = base_url.rstrip("/")
@@ -141,14 +202,29 @@ class Agent:
 
         # Resolve names ('read', 'web_search', a registered @tool) and ToolInfo
         # objects into this agent's tool set. The agent only has the tools listed
-        # here -- there is no implicit inclusion of the global registry.
-        self._tools: dict[str, ToolInfo] = _resolve_tools(tools, root) if tools else {}
+        # here -- there is no implicit inclusion of the global registry. Public and
+        # mutable: change it between turns (e.g. in on_before_turn) to vary the
+        # tools offered to the LLM.
+        self.tools: dict[str, ToolInfo] = _resolve_tools(tools, root) if tools else {}
+        # Serialises tools with parallel_safe=False.
+        self._serial_lock = asyncio.Lock()
 
         self._stop_event = asyncio.Event()
         self._current_task: asyncio.Task[None] | None = None
         self._aborted = False
         # Last message produced by the current LLM turn; set in _stream_llm_response.
         self._llm_last_chunk: Message | None = None
+        self._run_id = ""
+        self._turn_index = 0
+        self._run_usage = Usage()
+        self._stop_reason: str | None = None
+        self._end: RunEnd | None = None
+        self._cancel_requested = False
+        # Subagent links: set by fork() / as_tool(); used for events and stop/abort.
+        self.depth = 0
+        self._parent: Agent | None = None
+        self._parent_call_id: str | None = None
+        self._children: weakref.WeakSet[Agent] = weakref.WeakSet()
 
     @classmethod
     def from_profile(
@@ -156,7 +232,7 @@ class Agent:
         name: str = "default",
         *,
         config_path: "str | Path | None" = None,
-        hooks: AgentHooks | None = None,
+        hooks: AgentHooks | Sequence[AgentHooks] | None = None,
         tools: "Sequence[str | ToolInfo] | None" = None,
         backend: Backend | None = None,
     ) -> "Agent":
@@ -179,7 +255,7 @@ class Agent:
         cls,
         cfg: "AgentConfig",
         *,
-        hooks: AgentHooks | None = None,
+        hooks: AgentHooks | Sequence[AgentHooks] | None = None,
         tools: "Sequence[str | ToolInfo] | None" = None,
         backend: Backend | None = None,
     ) -> "Agent":
@@ -210,14 +286,20 @@ class Agent:
         self._messages.clear()
         self._stop_event.clear()
 
-    def stop(self) -> None:
+    def stop(self, reason: str = "stopped") -> None:
         """Signal the agent to finish the current turn and stop cleanly.
 
         Safe to call from inside a tool or hook -- sets the stop flag without
         cancelling the task, so the current turn completes normally and
-        ``on_after_agent`` is called before the loop exits.
+        ``on_after_agent`` is called before the loop exits. *reason* is
+        reported as ``stop_reason`` and in the ``RunEnd`` event; the first
+        reason given wins.
         """
+        if self._stop_reason is None:
+            self._stop_reason = reason
         self._stop_event.set()
+        for child in self._running_children():
+            child.stop(reason)
 
     def abort(self) -> None:
         """Halt immediately, abandoning in-flight tools.
@@ -226,38 +308,66 @@ class Agent:
         for a clean exit.
         """
         self._aborted = True
+        self._stop_reason = "aborted"
         self._stop_event.set()
+        for child in self._running_children():
+            child.abort()
         if self._current_task is not None and not self._current_task.done():
-            self._current_task.cancel()
+            self._cancel_requested = self._current_task.cancel()
 
     @property
     def stopped(self) -> bool:
         """Whether stop() or abort() has been called."""
         return self._stop_event.is_set()
 
-    async def run(
-        self,
-        messages: list[Message],
-        *,
-        usage: Usage | None = None,
-    ) -> AsyncIterator[Message]:
-        """Run the agent loop, yielding messages as they are produced.
+    @property
+    def stop_reason(self) -> str | None:
+        """The reason given to stop() ("aborted" after abort()); None if not stopped."""
+        return self._stop_reason if self._stop_event.is_set() else None
 
-        The loop:
-          1. Sends the message history to the LLM (streaming).
-          2. If the LLM returns tool calls, executes each (with timeout).
-          3. Appends results and repeats.
-          4. Stops when the LLM returns a non-tool-call response.
+    @property
+    def turn(self) -> int:
+        """Index of the current or last turn (1-based; 0 before the first)."""
+        return self._turn_index
 
-        Streaming notes:
-          - Intermediate content delta messages have ``partial=True``.
-          - The final assembled message for each LLM turn has ``partial=False``.
-          - Tool result messages always have ``partial=False``.
+    @property
+    def run_usage(self) -> Usage:
+        """Live token usage of the current run (the object, not a copy)."""
+        return self._run_usage
+
+    def add_tools(self, *tools: str | ToolInfo) -> None:
+        """Add tools by name or ToolInfo, resolved like the constructor's ``tools``.
+
+        Remove one with ``agent.tools.pop(name)``.
+        """
+        self.tools.update(_resolve_tools(tools, self.root))
+
+    @property
+    def run_id(self) -> str:
+        """Id of the current or last run (set by ``start()``); tags every event."""
+        return self._run_id
+
+    @property
+    def last_run(self) -> RunEnd | None:
+        """The ``RunEnd`` of the last ``run()``/``events()``: reason, usage, error."""
+        return self._end
+
+    def start(self, messages: str | list[Message]) -> None:
+        """Load *messages* (or a prompt string) as the history and prepare a run,
+        without calling the LLM.
+
+        Clears the stop flag, inserts the system prompt (and nonce) as ``run()``
+        does. Use before driving the loop yourself with ``step()`` or
+        ``call_llm()`` / ``exec_tools()``.
         """
         self._stop_event.clear()
         self._aborted = False
-        self._current_task = asyncio.current_task()
-        self._messages = list(messages)
+        self._cancel_requested = False
+        self._stop_reason = None
+        self._run_id = uuid.uuid4().hex
+        self._turn_index = 0
+        self._run_usage = Usage()
+        self._messages = _as_messages(messages)
 
         if self.system and not (self._messages and self._messages[0].role == "system"):
             self._messages.insert(0, Message(role="system", content=self.system))
@@ -277,110 +387,450 @@ class Agent:
             nonce = f"[run:{uuid.uuid4().hex}]\n"
             self._messages[0] = sys0.model_copy(update={"content": nonce + (sys0.content or "")})
 
+    def append(self, *messages: Message) -> None:
+        """Append messages to the history (e.g. a user reply between steps)."""
+        self._messages.extend(messages)
+
+    async def run(
+        self,
+        messages: str | list[Message],
+        *,
+        usage: Usage | None = None,
+    ) -> AsyncIterator[Message]:
+        """Run the agent loop, yielding messages as they are produced.
+
+        The loop:
+          1. Sends the message history to the LLM (streaming).
+          2. If the LLM returns tool calls, executes each (with timeout).
+          3. Appends results and repeats.
+          4. Stops when the LLM returns a non-tool-call response.
+
+        This is ``events()`` reduced to messages, and ``events()`` is ``start()``
+        followed by ``step()`` until a turn is done or the agent is stopped.
+        Write that loop yourself to decide between turns.
+
+        Streaming notes:
+          - Intermediate content delta messages have ``partial=True``.
+          - The final assembled message for each LLM turn has ``partial=False``.
+          - Tool result messages always have ``partial=False``.
+        """
+        async for ev in self.events(messages, usage=usage):
+            if isinstance(ev, (LLMDelta, LLMEnd)):
+                yield ev.message
+            elif isinstance(ev, ToolEnd):
+                yield ev.result
+
+    async def events(
+        self,
+        messages: str | list[Message],
+        *,
+        usage: Usage | None = None,
+    ) -> AsyncIterator[Event]:
+        """Run the agent loop, yielding typed events (see ``coreloop.events``).
+
+        Same loop and hooks as ``run()``, plus ``ToolStart`` before tools run,
+        turn boundaries, and a final ``RunEnd`` with the end reason and usage
+        (also kept as ``last_run``). Events also go to ``trace`` if set.
+        """
+        self.start(messages)
+        self._end = None
+        self._current_task = asyncio.current_task()
+
         logger.debug("Agent.run starting: model=%s base_url=%s", self.model, self._base_url)
+        yield self._emit(
+            RunStart(
+                run_id=self._run_id,
+                model=self.model,
+                depth=self.depth,
+                parent_run_id=self._parent.run_id if self._parent is not None else None,
+                parent_call_id=self._parent_call_id,
+            )
+        )
         await _safe_hook(self.hooks, "on_before_agent", self)
+        reason = "done"
         try:
-            while not self._stop_event.is_set():
-                await _safe_hook(self.hooks, "on_before_turn", self)
-
-                async for msg in self._stream_llm_response(usage):
-                    yield msg
-
-                if self._stop_event.is_set() or self._llm_last_chunk is None:
-                    await _safe_hook(self.hooks, "on_after_turn", self)
-                    return
-
-                assistant_msg = self._llm_last_chunk
-                self._messages.append(assistant_msg)
-
-                if not assistant_msg.tool_calls:
-                    logger.debug("LLM finished without tool calls")
-                    await _safe_hook(self.hooks, "on_after_turn", self)
-                    return
-
-                logger.debug(
-                    "LLM requested %d tool call(s): %s",
-                    len(assistant_msg.tool_calls),
-                    [tc.function.name for tc in assistant_msg.tool_calls],
-                )
-                results = await asyncio.gather(
-                    *[exec_tool(tc, self) for tc in assistant_msg.tool_calls]
-                )
-
-                async for msg in self._emit_tool_results(results):
-                    yield msg
-
-                await _safe_hook(self.hooks, "on_after_turn", self)
-
+            while True:
+                if self._stop_event.is_set():
+                    reason = self._stop_reason or "stopped"
+                    break
+                turn = Turn()
+                async for ev in self._turn(usage, turn):
+                    yield ev
+                if turn.done:
+                    if turn.assistant is None:
+                        reason = self._stop_reason or "stopped"
+                    break
         except asyncio.CancelledError:
-            if self._stop_event.is_set():
-                pass  # abort() -- swallow
-            else:
+            if not self._stop_event.is_set():
+                self._finish("cancelled")
                 raise
+            reason = self._stop_reason or "stopped"  # abort() -- swallow
+        except Exception as exc:
+            self._finish("error", f"{type(exc).__name__}: {exc}")
+            raise
         finally:
             if not self._aborted:
                 await _safe_hook(self.hooks, "on_after_agent", self)
-            self._current_task = None
+            await self._release_task()
+        yield self._finish(reason)
+
+    @overload
+    async def ask(
+        self, prompt: str | list[Message], *, schema: None = None, usage: Usage | None = None
+    ) -> str: ...
+
+    @overload
+    async def ask[T: BaseModel](
+        self, prompt: str | list[Message], *, schema: type[T], usage: Usage | None = None
+    ) -> T: ...
+
+    async def ask[T: BaseModel](
+        self,
+        prompt: str | list[Message],
+        *,
+        schema: type[T] | None = None,
+        usage: Usage | None = None,
+    ) -> str | T:
+        """Run the full loop on *prompt* and return the answer.
+
+        Without *schema*: the text of the last assistant message ("" if none).
+        With *schema*: one extra LLM call, constrained to the schema, turns the
+        conversation into a validated instance (its usage is added to
+        ``last_run.usage``). Validation errors propagate.
+        """
+        async for _ in self.events(prompt, usage=usage):
+            pass
+        if schema is None:
+            return next(
+                (
+                    m.content
+                    for m in reversed(self._messages)
+                    if m.role == "assistant" and m.content
+                ),
+                "",
+            )
+        from .complete import complete  # complete imports this module
+
+        extra = Usage()
+        result = await complete(
+            [*self._messages, Message(role="user", content=_SCHEMA_PROMPT)],
+            model=self.model,
+            base_url=self._base_url,
+            api_key=self._api_key,
+            schema=schema,
+            timeout=self.llm_timeout,
+            llm_extra_body=self.llm_extra_body,
+            usage=extra,
+            cache_dir=None,
+            backend=self.backend,
+            retries=self.max_retries,
+        )
+        for dst in (self._run_usage, usage, self._end.usage if self._end else None):
+            if dst is not None:
+                _add_usage(dst, extra)
+        return result
+
+    def fork(self, **overrides: Any) -> "Agent":
+        """A child agent with this agent's settings and an empty history.
+
+        Copies model, endpoint, key, system prompt, tools, root, timeouts,
+        ``llm_extra_body``, backend, cache and trace sink; hooks are not copied
+        (they hold per-run state) unless passed. Any constructor argument can be
+        overridden. The child is linked to this agent: its events carry
+        ``parent_run_id`` and ``depth``, and ``stop()``/``abort()`` on this
+        agent reach it while it runs.
+        """
+        child = self._spawn(**overrides)
+        child._link(self)
+        return child
+
+    def as_tool(
+        self,
+        name: str,
+        description: str,
+        *,
+        schema: type[BaseModel] | None = None,
+        max_depth: int = 3,
+    ) -> ToolInfo:
+        """Expose this agent as a tool that runs a fresh copy of it per call.
+
+        The tool takes one ``task`` string. Each call forks this agent (so
+        parallel calls do not share history), links the child to the calling
+        agent and call, runs ``ask(task, schema=schema)``, and adds the child's
+        usage to the caller's run. With *schema*, the result's ``data`` is the
+        validated instance. Without its own trace sink, the child writes to the
+        caller's. Calls deeper than *max_depth* levels return an error result
+        instead of running. The caller's ``tool_timeout`` bounds the child.
+        """
+        template = self
+
+        async def run_subagent(task: str, ctx: RunContext) -> ToolResult:
+            parent = ctx.agent
+            if parent.depth >= max_depth:
+                return ToolResult(
+                    content=f"Error: subagent depth limit ({max_depth}) reached; "
+                    "do this task yourself.",
+                    is_error=True,
+                )
+            sub = template._spawn()
+            sub._link(parent, ctx.call.id)
+            if sub.trace is None:  # keep the subagent tree in the caller's trace
+                sub.trace = parent.trace
+            answer = await sub.ask(task, schema=schema)
+            end = sub.last_run
+            if end is not None:
+                _add_usage(ctx.usage, end.usage)
+            failed = end is None or end.reason in ("error", "cancelled", "aborted")
+            if isinstance(answer, BaseModel):
+                return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
+            return ToolResult(content=answer or "(no answer)", is_error=failed)
+
+        return ToolInfo(
+            name=name,
+            description=description,
+            parameters={
+                "type": "object",
+                "properties": {"task": {"type": "string", "description": "The task to delegate."}},
+                "required": ["task"],
+            },
+            fn=run_subagent,
+            context_param="ctx",
+        )
+
+    async def step(self, *, usage: Usage | None = None) -> Turn:
+        """Run one turn on the current history: one LLM call plus its tool calls.
+
+        Fires the per-turn hooks (not on_before_agent/on_after_agent). Call
+        ``start()`` first. Returns the ``Turn``; ``turn.done`` is True when the
+        LLM made no tool calls or the turn was stopped. ``abort()`` ends the
+        step early and returns what was completed.
+        """
+        turn = Turn()
+        async for _ in self._guarded(self._turn(usage, turn)):
+            pass
+        return turn
+
+    async def call_llm(self, *, usage: Usage | None = None) -> Message | None:
+        """One LLM call on the current history, without running tools.
+
+        Fires the LLM hooks, appends the assistant message to the history and
+        returns it; None if stopped mid-stream. If it has tool calls, every
+        call needs a tool result in the history before the next LLM call:
+        pass them to ``exec_tools()`` or append ``role="tool"`` messages.
+        """
+        async for _ in self._guarded(self._stream_llm_response(usage)):
+            pass
+        return self._accept_llm_result()
+
+    async def exec_tools(self, calls: Sequence[ToolCall]) -> list[Message]:
+        """Execute *calls* (in parallel, with tool hooks) and append their results."""
+        results: list[Message] = []
+        async for ev in self._guarded(self._run_tools(calls)):
+            if isinstance(ev, ToolEnd):
+                results.append(ev.result)
+        return results
 
     # -- tool registry ---------------------------------------------
 
     def _all_tools(self) -> list[ToolInfo]:
-        return list(self._tools.values())
+        return list(self.tools.values())
 
     def _resolve_tool(self, name: str) -> ToolInfo | None:
-        return self._tools.get(name)
+        return self.tools.get(name)
 
     # -- loop helpers ----------------------------------------------
 
-    async def _emit_tool_results(
-        self, results: list[tuple[ToolCall, str, float]]
-    ) -> AsyncIterator[Message]:
-        for tc, result_content, tool_duration in results:
+    def _emit[E: Event](self, event: E) -> E:
+        """Send *event* to the trace sink (failures are logged, never raised)."""
+        if self.trace is not None:
+            try:
+                self.trace(event)
+            except Exception as exc:  # noqa: BLE001 -- a broken trace sink must not abort the agent
+                logger.warning("Trace sink raised %s: %s", type(exc).__name__, exc)
+        return event
+
+    def _finish(self, reason: str, error: str | None = None) -> RunEnd:
+        """Record and emit the RunEnd for this run."""
+        self._end = RunEnd(
+            run_id=self._run_id,
+            turn=self._turn_index,
+            reason=reason,
+            usage=self._run_usage.model_copy(),
+            error=error,
+        )
+        return self._emit(self._end)
+
+    def _spawn(self, **overrides: Any) -> "Agent":
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "base_url": self._base_url,
+            "api_key": self._api_key,
+            "system": self.system,
+            "tools": list(self.tools.values()),
+            "root": self.root,
+            "http_request_timeout": self.http_request_timeout,
+            "tool_timeout": self.tool_timeout,
+            "llm_timeout": self.llm_timeout,
+            "llm_extra_body": self.llm_extra_body,
+            "cache_dir": None,
+            "backend": self.backend,
+            "system_nonce": self.system_nonce,
+            "trace": self.trace,
+            "max_retries": self.max_retries,
+        }
+        kwargs.update(overrides)
+        child = Agent(**kwargs)
+        if "cache_dir" not in overrides:
+            child._cache = self._cache
+        return child
+
+    def _link(self, parent: "Agent", call_id: str | None = None) -> None:
+        self._parent = parent
+        self._parent_call_id = call_id
+        self.depth = parent.depth + 1
+        parent._children.add(self)
+
+    def _running_children(self) -> list["Agent"]:
+        return [c for c in self._children if c._current_task is not None]
+
+    async def _release_task(self) -> None:
+        """Forget the current task and withdraw abort()'s cancel request.
+
+        abort() cancels the task; when the loop swallows that (or ends before the
+        cancel is delivered), uncancel it so it does not leak into the caller.
+        Before Python 3.13, uncancel() leaves an undelivered cancel pending, so
+        absorb it here with one checkpoint.
+        """
+        task = self._current_task
+        withdraw = self._cancel_requested and task is not None and task.cancelling() > 0
+        self._cancel_requested = False
+        self._current_task = None
+        if not withdraw or task is None:
+            return
+        task.uncancel()
+        if sys.version_info < (3, 13):
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                pass
+
+    async def _guarded(self, gen: AsyncIterator[Event]) -> AsyncIterator[Event]:
+        """Drive *gen* as the current task so abort() can cancel it; swallow that cancel."""
+        self._current_task = asyncio.current_task()
+        try:
+            async for ev in gen:
+                yield ev
+        except asyncio.CancelledError:
+            if not self._aborted:
+                raise
+        finally:
+            await self._release_task()
+
+    async def _turn(self, usage: Usage | None, turn: Turn) -> AsyncIterator[Event]:
+        """One turn, streamed; fills *turn* as it goes."""
+        self._turn_index += 1
+        yield self._emit(TurnStart(run_id=self._run_id, turn=self._turn_index))
+        await _safe_hook(self.hooks, "on_before_turn", self)
+        async for ev in self._stream_llm_response(usage):
+            yield ev
+        turn.assistant = self._accept_llm_result()
+        if turn.assistant is not None and turn.assistant.tool_calls:
+            logger.debug(
+                "LLM requested %d tool call(s): %s",
+                len(turn.assistant.tool_calls),
+                [tc.function.name for tc in turn.assistant.tool_calls],
+            )
+            async for ev in self._run_tools(turn.assistant.tool_calls):
+                if isinstance(ev, ToolEnd):
+                    turn.tool_results.append(ev.result)
+                yield ev
+        elif turn.assistant is not None:
+            logger.debug("LLM finished without tool calls")
+        await _safe_hook(self.hooks, "on_after_turn", self)
+        yield self._emit(
+            TurnEnd(
+                run_id=self._run_id,
+                turn=self._turn_index,
+                assistant=turn.assistant,
+                done=turn.done,
+            )
+        )
+
+    def _accept_llm_result(self) -> Message | None:
+        """Append the last LLM message to the history unless the turn was stopped."""
+        if self._stop_event.is_set() or self._llm_last_chunk is None:
+            return None
+        self._messages.append(self._llm_last_chunk)
+        return self._llm_last_chunk
+
+    async def _run_tools(self, calls: Sequence[ToolCall]) -> AsyncIterator[Event]:
+        for tc in calls:
+            yield self._emit(ToolStart(run_id=self._run_id, turn=self._turn_index, call=tc))
+        results = await asyncio.gather(*[exec_tool(tc, self) for tc in calls])
+        for tc, result, tool_duration in results:
             tool_msg = Message(
                 role="tool",
-                content=result_content,
+                content=result.content,
                 tool_call_id=tc.id,
                 name=tc.function.name,
                 duration=tool_duration,
+                is_error=result.is_error,
+                data=result.data,
             )
             self._messages.append(tool_msg)
-            yield tool_msg
+            yield self._emit(
+                ToolEnd(run_id=self._run_id, turn=self._turn_index, call=tc, result=tool_msg)
+            )
 
-    async def _stream_llm_response(self, usage: Usage | None) -> AsyncIterator[Message]:
+    async def _stream_llm_response(self, usage: Usage | None) -> AsyncIterator[Event]:
         self._llm_last_chunk = None
         injected = await _safe_hook(self.hooks, "on_before_llm", self)
         if injected is not None:
-            self._llm_last_chunk = injected
-            yield injected
             replacement = await _safe_hook(self.hooks, "on_after_llm", self, injected)
-            if replacement is not None:
-                self._llm_last_chunk = replacement
+            self._llm_last_chunk = injected if replacement is None else replacement
+            yield self._emit(
+                LLMEnd(run_id=self._run_id, turn=self._turn_index, message=self._llm_last_chunk)
+            )
             return
+        view = await _safe_hook(self.hooks, "prepare_messages", self, list(self._messages))
         try:
             async with asyncio.timeout(self.llm_timeout):
                 async for chunk in stream_chat(
                     base_url=self._base_url,
                     api_key=self._api_key,
                     model=self.model,
-                    messages=self._messages,
+                    messages=self._messages if view is None else view,
                     tools=self._all_tools() or None,
                     timeout=self.http_request_timeout,
                     llm_extra_body=self.llm_extra_body,
                     usage=usage,
                     cache=self._cache,
                     backend=self.backend,
+                    retries=self.max_retries,
                 ):
                     if self._stop_event.is_set():
                         return
                     self._llm_last_chunk = chunk
                     if chunk.partial:
                         await _safe_hook(self.hooks, "on_stream_chunk", self, chunk)
-                        yield chunk
+                        yield self._emit(
+                            LLMDelta(run_id=self._run_id, turn=self._turn_index, message=chunk)
+                        )
                     else:
-                        yield chunk.model_copy()
+                        if chunk.usage is not None:
+                            self._run_usage.prompt_tokens += chunk.usage.prompt_tokens
+                            self._run_usage.completion_tokens += chunk.usage.completion_tokens
+                            self._run_usage.total_tokens += chunk.usage.total_tokens
                         replacement = await _safe_hook(self.hooks, "on_after_llm", self, chunk)
                         if replacement is not None:
                             self._llm_last_chunk = replacement
+                        yield self._emit(
+                            LLMEnd(
+                                run_id=self._run_id,
+                                turn=self._turn_index,
+                                message=self._llm_last_chunk.model_copy(),
+                            )
+                        )
         except asyncio.CancelledError:
             if self._stop_event.is_set():
                 return

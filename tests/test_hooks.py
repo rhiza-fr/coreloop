@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from coreloop import Agent, AgentHooks, MaxTurnsHook, Message
+from coreloop import Agent, AgentHooks, MaxTurnsHook, Message, ToolDecision
 from coreloop.tool_registry import ToolInfo
 from coreloop.types import FunctionCall, ToolCall
 
@@ -64,13 +64,15 @@ class RecordingHook(AgentHooks):
         self.calls.append("after_llm")
         return None
 
-    async def on_before_tool(self, agent: Agent, name: str, args: dict[str, Any]) -> str | None:
+    async def on_before_tool(
+        self, agent: Agent, name: str, args: dict[str, Any], call: ToolCall
+    ) -> ToolDecision:
         """Record the before_tool event and return None (no injection)."""
         self.calls.append(f"before_tool:{name}")
         return None
 
     async def on_after_tool(
-        self, agent: Agent, name: str, args: dict[str, Any], result: str
+        self, agent: Agent, name: str, args: dict[str, Any], result: str, call: ToolCall
     ) -> None:
         """Record the after_tool event."""
         self.calls.append(f"after_tool:{name}")
@@ -178,6 +180,18 @@ async def test_on_after_llm_replaces_history():
 
 
 @pytest.mark.asyncio
+async def test_on_after_llm_replacement_is_what_run_yields():
+    """run() yields the on_after_llm replacement, never the original message."""
+
+    class ReplacingHook(InjectingHook):
+        async def on_after_llm(self, agent: Agent, message: Message) -> Message | None:
+            return _text_msg("replaced")
+
+    collected = [m async for m in _agent(ReplacingHook([_text_msg("original")])).run("hi")]
+    assert [m.content for m in collected] == ["replaced"]
+
+
+@pytest.mark.asyncio
 async def test_on_before_tool_injection_skips_real_tool():
     """Returning a str from on_before_tool skips execution; on_after_tool still fires."""
     executed: list[str] = []
@@ -191,8 +205,10 @@ async def test_on_before_tool_injection_skips_real_tool():
     )
 
     class InjectingToolHook(InjectingHook):
-        async def on_before_tool(self, agent: Agent, name: str, args: dict[str, Any]) -> str | None:
-            await super().on_before_tool(agent, name, args)
+        async def on_before_tool(
+            self, agent: Agent, name: str, args: dict[str, Any], call: ToolCall
+        ) -> ToolDecision:
+            await super().on_before_tool(agent, name, args, call)
             return "injected"
 
     hook = InjectingToolHook([_tool_msg("t"), _text_msg("done")])

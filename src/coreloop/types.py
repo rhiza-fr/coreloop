@@ -1,8 +1,15 @@
 """Message and tool-call type models matching OpenAI's chat format."""
 
+import base64
+import mimetypes
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+type Role = Literal["system", "user", "assistant", "tool"]
 
 
 class Usage(BaseModel):
@@ -28,6 +35,50 @@ class ToolCall(BaseModel):
     function: FunctionCall
 
 
+class ToolResult(BaseModel):
+    """What a tool may return instead of a plain string.
+
+    *content* is what the LLM sees; *data* is structured output for code (kept on
+    the tool message, never sent); *is_error* marks a failure without relying on
+    an "Error:" prefix.
+    """
+
+    content: str
+    data: Any = None
+    is_error: bool = False
+
+
+class ImageUrl(BaseModel):
+    """An image reference: an http(s) URL or a ``data:`` URI."""
+
+    url: str
+    detail: Literal["auto", "low", "high"] | None = None
+
+
+class ImagePart(BaseModel):
+    """An image segment of multi-part message content (OpenAI ``image_url`` shape)."""
+
+    type: Literal["image_url"] = "image_url"
+    image_url: ImageUrl
+
+    @classmethod
+    def from_url(
+        cls, url: str, detail: Literal["auto", "low", "high"] | None = None
+    ) -> "ImagePart":
+        """Reference an image by URL (or an existing ``data:`` URI)."""
+        return cls(image_url=ImageUrl(url=url, detail=detail))
+
+    @classmethod
+    def from_path(
+        cls, path: str | Path, detail: Literal["auto", "low", "high"] | None = None
+    ) -> "ImagePart":
+        """Embed a local image file as a base64 ``data:`` URI."""
+        p = Path(path)
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        data = base64.b64encode(p.read_bytes()).decode("ascii")
+        return cls.from_url(f"data:{mime};base64,{data}", detail)
+
+
 class Message(BaseModel):
     """A single message in the conversation, OpenAI-compatible shape.
 
@@ -35,10 +86,22 @@ class Message(BaseModel):
         Message(role="user", content="Hello")
         Message(role="assistant", content=None, tool_calls=[...])
         Message(role="tool", content="result", tool_call_id="...", name="read")
+        Message(role="user", content="What is this?",
+                attachments=[ImagePart.from_path("cat.png")])
+
+    ``attachments`` carries non-text input (images). When set, the message is
+    sent as multi-part content: the text of ``content`` first, then each attachment.
 
     ``reasoning`` is a streaming-only field used by thinking models (Qwen3,
     DeepSeek).  It is **not** included in the conversation history sent
     back to the API (``_dump_messages`` omits it).
+
+    On tool messages, ``is_error`` and ``data`` come from the tool's ``ToolResult``
+    (errors from validation, timeouts and exceptions set ``is_error`` too). Neither
+    is sent to the API.
+
+    ``meta`` is free-form application data (tags, provenance, "pinned", ...)
+    for hooks and memory policies. Like ``reasoning``, it is never sent to the API.
 
     ``partial`` is True for incremental content delta messages emitted while
     the LLM is still generating.  The final assembled message for a turn has
@@ -46,8 +109,9 @@ class Message(BaseModel):
     messages where ``partial is True``.
     """
 
-    role: str
+    role: Role
     content: str | None = None
+    attachments: list[ImagePart] | None = None
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
     name: str | None = None
@@ -57,6 +121,28 @@ class Message(BaseModel):
     duration: float | None = None
     model: str | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    meta: dict[str, Any] = Field(default_factory=dict)
+    is_error: bool = False
+    data: Any = None
+
+
+def save_messages(messages: Iterable[Message], path: str | Path) -> None:
+    """Write *messages* to *path* as JSONL (one message per line), replacing the file.
+
+    Everything round-trips through ``load_messages`` except tool ``data`` that is
+    not JSON-serialisable, which is saved as its ``repr``.
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("w", encoding="utf-8") as f:
+        for m in messages:
+            f.write(m.model_dump_json(exclude_none=True, fallback=repr) + "\n")
+
+
+def load_messages(path: str | Path) -> list[Message]:
+    """Read messages written by ``save_messages``."""
+    with Path(path).open(encoding="utf-8") as f:
+        return [Message.model_validate_json(line) for line in f if line.strip()]
 
 
 def _dump_messages(messages: list[Message]) -> list[dict]:
@@ -64,7 +150,10 @@ def _dump_messages(messages: list[Message]) -> list[dict]:
     result: list[dict] = []
     for m in messages:
         d: dict = {"role": m.role}
-        if m.content is not None:
+        if m.attachments:
+            text = [{"type": "text", "text": m.content}] if m.content else []
+            d["content"] = text + [a.model_dump(exclude_none=True) for a in m.attachments]
+        elif m.content is not None:
             d["content"] = m.content
         elif not m.tool_calls:
             # OpenAI-compatible servers (e.g. Ollama) reject a message with

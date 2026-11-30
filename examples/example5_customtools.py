@@ -14,7 +14,7 @@ import datetime
 import json
 import math
 
-from coreloop import Agent, Message, tool
+from coreloop import Agent, tool
 
 
 @tool  # Function name becomes the tool name; type hints and docstring define the schema
@@ -31,9 +31,9 @@ async def calculate(expression: str) -> str:
     """
     try:
         # Restricted eval: no builtins ({"__builtins__": {}}), only math functions
-        result = eval(expression, {"__builtins__": {}}, vars(math))  # noqa: S307  # nosec B307
+        result = eval(expression, {"__builtins__": {}}, vars(math))  # nosec B307
         return str(result)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         return f"Error: {e}"
 
 
@@ -58,7 +58,8 @@ async def main() -> None:
 
     for prompt in prompts:
         print(f"Q: {prompt}")
-        async for msg in agent.run([Message(role="user", content=prompt)]):
+        # A prompt string starts a fresh history, so earlier prompts do not leak in
+        async for msg in agent.run(prompt):
             if not msg.partial and msg.tool_calls:
                 for tc in msg.tool_calls:
                     args = json.loads(tc.function.arguments or "{}")
@@ -66,8 +67,6 @@ async def main() -> None:
                     print(f"  -> {tc.function.name}({args_str})")
             if not msg.partial and msg.role == "assistant" and msg.content:
                 print(f"A: {msg.content}")
-        # Without reset(), history from this prompt would leak into the next one
-        agent.reset()
         print()
 
 

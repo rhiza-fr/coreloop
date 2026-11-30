@@ -122,4 +122,4 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
 
         return f"Replaced 1 occurrence in {path!r}"
 
-    return _make_tool_info(edit)
+    return _make_tool_info(edit, parallel_safe=False)

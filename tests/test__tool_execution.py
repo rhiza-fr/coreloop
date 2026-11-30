@@ -47,7 +47,7 @@ def _make_agent(tool: ToolInfo | None = None, hooks: AgentHooks | None = None) -
 async def test_run_tool_executes_and_returns_result():
     """A valid call returns the tool's return value as a string."""
     tool = _make_tool("t", fn=AsyncMock(return_value="hello"))
-    result = await run_tool(tool, {}, timeout=5.0)
+    result = (await run_tool(tool, {}, timeout=5.0)).content
     assert result == "hello"
 
 
@@ -61,7 +61,7 @@ async def test_run_tool_missing_required_arg():
         return "ok"
 
     tool = _make_tool("t", fn=fn, required=["path"])
-    result = await run_tool(tool, {}, timeout=5.0)
+    result = (await run_tool(tool, {}, timeout=5.0)).content
     assert "missing required" in result
     assert not called
 
@@ -76,7 +76,7 @@ async def test_run_tool_unknown_arg():
         return "ok"
 
     tool = _make_tool("t", fn=fn)
-    result = await run_tool(tool, {"extra": "x"}, timeout=5.0)
+    result = (await run_tool(tool, {"extra": "x"}, timeout=5.0)).content
     assert "unexpected arguments" in result
     assert not called
 
@@ -90,7 +90,7 @@ async def test_run_tool_timeout():
         return "never"
 
     tool = _make_tool("t", fn=slow)
-    result = await run_tool(tool, {}, timeout=0.05)
+    result = (await run_tool(tool, {}, timeout=0.05)).content
     assert "timed out" in result
 
 
@@ -102,7 +102,7 @@ async def test_run_tool_exception_is_caught():
         raise ValueError("kaboom")
 
     tool = _make_tool("t", fn=boom)
-    result = await run_tool(tool, {}, timeout=5.0)
+    result = (await run_tool(tool, {}, timeout=5.0)).content
     assert "Error in tool" in result
     assert "kaboom" in result
 
@@ -115,7 +115,8 @@ async def test_exec_tool_bad_json_args():
     """Malformed JSON arguments return an error without calling the tool."""
     tc = ToolCall(id="c1", function=FunctionCall(name="t", arguments="{bad json}"))
     agent = _make_agent()
-    _, result, _ = await exec_tool(tc, agent)
+    _, res, _ = await exec_tool(tc, agent)
+    result = res.content
     assert "failed to parse arguments" in result
 
 
@@ -124,7 +125,8 @@ async def test_exec_tool_unknown_tool():
     """Requesting an unknown tool returns an error naming the tool."""
     tc = _make_tc("no_such_tool")
     agent = _make_agent(tool=None)
-    _, result, _ = await exec_tool(tc, agent)
+    _, res, _ = await exec_tool(tc, agent)
+    result = res.content
     assert "unknown tool" in result
 
 
@@ -134,7 +136,8 @@ async def test_exec_tool_calls_tool_and_returns_result():
     tool = _make_tool("t", fn=AsyncMock(return_value="done"))
     tc = _make_tc("t")
     agent = _make_agent(tool=tool)
-    _, result, duration = await exec_tool(tc, agent)
+    _, res, duration = await exec_tool(tc, agent)
+    result = res.content
     assert result == "done"
     assert duration >= 0
 
@@ -151,13 +154,14 @@ async def test_exec_tool_on_before_tool_injection_skips_real_tool():
     tool = _make_tool("t", fn=real_fn)
 
     class InjectHook(AgentHooks):
-        async def on_before_tool(self, agent, name, args):
+        async def on_before_tool(self, agent, name, args, call):
             """Inject a fixed result."""
             return "injected"
 
     tc = _make_tc("t")
     agent = _make_agent(tool=tool, hooks=InjectHook())
-    _, result, _ = await exec_tool(tc, agent)
+    _, res, _ = await exec_tool(tc, agent)
+    result = res.content
     assert result == "injected"
     assert not executed
 
@@ -168,11 +172,12 @@ async def test_exec_tool_on_after_tool_can_replace_result():
     tool = _make_tool("t", fn=AsyncMock(return_value="original"))
 
     class ReplaceHook(AgentHooks):
-        async def on_after_tool(self, agent, name, args, result):
+        async def on_after_tool(self, agent, name, args, result, call):
             """Return a replacement result."""
             return "replaced"
 
     tc = _make_tc("t")
     agent = _make_agent(tool=tool, hooks=ReplaceHook())
-    _, result, _ = await exec_tool(tc, agent)
+    _, res, _ = await exec_tool(tc, agent)
+    result = res.content
     assert result == "replaced"

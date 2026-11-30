@@ -323,3 +323,28 @@ async def test_parse_stream_reasoning_delta():
     final = messages[-1]
     assert final.reasoning == "think..."
     assert final.content == "answer"
+
+
+@pytest.mark.asyncio
+async def test_parse_stream_reasoning_only_becomes_content():
+    """A final message with only reasoning (no content, no tool calls) uses it as content."""
+    import json
+
+    reasoning_chunk = (
+        "data: "
+        + json.dumps(
+            {
+                "id": "c1",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {"index": 0, "delta": {"reasoning": "The answer is 4."}, "finish_reason": None}
+                ],
+            }
+        )
+        + "\n\n"
+    )
+    resp = _sse_response(reasoning_chunk, _chunk("", finish=True), _done())
+    messages = [m async for m in OpenAIBackend().parse_stream(resp, model="m", usage=None)]
+    final = messages[-1]
+    assert final.content == "The answer is 4."
+    assert final.meta["content_from_reasoning"] is True

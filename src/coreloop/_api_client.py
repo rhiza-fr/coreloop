@@ -14,6 +14,7 @@ Note: Ollama via the OpenAI endpoint does not stream thinking models. They
 arrive at the end.
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -262,16 +263,46 @@ class OpenAIBackend:
                 )
 
         if pending_message is not None:
-            yield pending_message.model_copy(update={"usage": captured_usage})
+            yield _promote_reasoning(pending_message.model_copy(update={"usage": captured_usage}))
         else:
-            yield Message(
-                role="assistant",
-                content=accumulated_content or None,
-                tool_calls=accumulated_tool_calls,
-                reasoning=accumulated_reasoning or None,
-                usage=captured_usage,
-                model=model,
+            yield _promote_reasoning(
+                Message(
+                    role="assistant",
+                    content=accumulated_content or None,
+                    tool_calls=accumulated_tool_calls,
+                    reasoning=accumulated_reasoning or None,
+                    usage=captured_usage,
+                    model=model,
+                )
             )
+
+
+def _promote_reasoning(msg: Message) -> Message:
+    """Use the reasoning as content when a final message has neither content nor tool calls.
+
+    Some models (qwen3.5 on Ollama) now and then stream their whole answer as reasoning.
+    The message is tagged ``meta["content_from_reasoning"] = True``.
+    """
+    if msg.content or msg.tool_calls or not msg.reasoning:
+        return msg
+    return msg.model_copy(
+        update={"content": msg.reasoning, "meta": {**msg.meta, "content_from_reasoning": True}}
+    )
+
+
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_RETRY_BASE_DELAY = 1.0
+_RETRY_MAX_DELAY = 30.0
+
+
+def _retry_delay(attempt: int, resp: httpx.Response | None) -> float:
+    """Seconds to wait before retry *attempt* (0-based): Retry-After if given, else 1, 2, 4..."""
+    if resp is not None:
+        try:
+            return min(float(resp.headers.get("retry-after", "")), _RETRY_MAX_DELAY)
+        except ValueError:
+            pass
+    return min(_RETRY_BASE_DELAY * 2**attempt, _RETRY_MAX_DELAY)
 
 
 OPENAI_BACKEND: Backend = OpenAIBackend()
@@ -292,6 +323,7 @@ async def stream_chat(
     usage: Usage | None = None,
     cache: Any = None,
     backend: Backend = OPENAI_BACKEND,
+    retries: int = 0,
 ) -> AsyncIterator[Message]:
     """Stream chat completion chunks from *backend*, yielding ``Message`` objects.
 
@@ -301,6 +333,11 @@ async def stream_chat(
 
     With *schema*, the backend's ``response_format`` fields are merged into the
     body after ``build_body``, so the cache key covers the schema too.
+
+    With *retries*, a request that fails before streaming starts (HTTP 429,
+    500, 502, 503, 504, or a connection error) is retried up to that many times,
+    waiting for Retry-After or 1, 2, 4... seconds (capped at 30). Failures after
+    the first chunk are not retried.
 
     Yields progressively richer *assistant* ``Message`` objects. The last yielded
     message for a turn has either ``content`` set **or** ``tool_calls`` populated
@@ -327,21 +364,35 @@ async def stream_chat(
     _t0 = time.perf_counter()
     logger.info("POST %s model=%s messages=%d", url, model, len(messages))
     try:
-        async with _session.stream("POST", url, headers=headers, json=body) as resp:
-            if resp.status_code >= 400:
-                await resp.aread()
-                detail = resp.text[:500]
-                msg = f"HTTP {resp.status_code} from {url}"
-                if detail:
-                    msg += f": {detail}"
-                raise httpx.HTTPStatusError(msg, request=resp.request, response=resp)
-
-            final: Message | None = None
-            async for chunk in backend.parse_stream(resp, model, usage):
-                if chunk.partial:
-                    yield chunk
-                else:
-                    final = chunk
+        final: Message | None = None
+        attempt = 0
+        while True:
+            try:
+                async with _session.stream("POST", url, headers=headers, json=body) as resp:
+                    if resp.status_code < 400:
+                        async for chunk in backend.parse_stream(resp, model, usage):
+                            if chunk.partial:
+                                yield chunk
+                            else:
+                                final = chunk
+                        break
+                    await resp.aread()
+                    if resp.status_code not in _RETRY_STATUSES or attempt >= retries:
+                        detail = resp.text[:500]
+                        msg = f"HTTP {resp.status_code} from {url}"
+                        if detail:
+                            msg += f": {detail}"
+                        raise httpx.HTTPStatusError(msg, request=resp.request, response=resp)
+                    delay = _retry_delay(attempt, resp)
+                    reason = f"HTTP {resp.status_code}"
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                if attempt >= retries:
+                    raise
+                delay = _retry_delay(attempt, None)
+                reason = type(exc).__name__
+            attempt += 1
+            logger.warning("%s from %s; retry %d/%d in %.1fs", reason, url, attempt, retries, delay)
+            await asyncio.sleep(delay)
 
         if final is None:
             return

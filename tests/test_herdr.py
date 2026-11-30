@@ -2,6 +2,7 @@
 
 import subprocess
 from collections.abc import AsyncIterator
+from typing import Any, cast
 
 import pytest
 
@@ -92,6 +93,16 @@ def test_seq_strictly_increases(in_herdr: None, spawned: list[_FakePopen]):
     assert seqs == sorted(set(seqs))
 
 
+def test_seq_increases_when_the_clock_does_not(
+    in_herdr: None, spawned: list[_FakePopen], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(_herdr.time, "time_ns", lambda: 1_000)
+    monkeypatch.setattr(_herdr, "_last_seq", 0)
+    for _ in range(3):
+        _herdr.report("idle")
+    assert [int(_flag(p.argv, "--seq")) for p in spawned] == [1_000, 1_001, 1_002]
+
+
 @pytest.mark.parametrize("exc", [OSError("no such file"), subprocess.TimeoutExpired("herdr", 1.0)])
 def test_failures_are_swallowed(in_herdr: None, monkeypatch: pytest.MonkeyPatch, exc: Exception):
     def boom(argv: list[str], **kwargs: object) -> None:
@@ -126,7 +137,7 @@ async def test_repl_report_sequence(
 ):
     inputs = iter(["hello", "/quit"])
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
-    await _run.repl(_FakeAgent(), AgentConfig(model="m"), "default", None, None, 5)
+    await _run.repl(cast("Any", _FakeAgent()), AgentConfig(model="m"), "default", None, None, 5)
     assert _states(spawned) == ["idle", "working", "idle", "release"]
 
 
@@ -136,5 +147,7 @@ async def test_repl_releases_on_interrupt_mid_turn(
 ):
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: "hello")
     with pytest.raises(KeyboardInterrupt):
-        await _run.repl(_FakeAgent(fail=True), AgentConfig(model="m"), "default", None, None, 5)
+        await _run.repl(
+            cast("Any", _FakeAgent(fail=True)), AgentConfig(model="m"), "default", None, None, 5
+        )
     assert _states(spawned) == ["idle", "working", "release"]

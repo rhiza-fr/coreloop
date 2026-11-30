@@ -1,7 +1,8 @@
 """End-to-end integration test against a real Ollama instance.
 
-Tests that the Agent loop works end-to-end with ``qwen3.5:9b`` on
-``192.168.0.101``.  Skipped when the host is unreachable.
+Tests that the Agent loop works end-to-end with ``qwen3.5:9b`` on the Ollama
+endpoint in ``$CORELOOP_TEST_OLLAMA_URL`` (default ``http://192.168.0.101:11434/v1``).
+Skipped when the host is unreachable.
 
 Tool-calling tests are model-dependent -- many local models do not emit
 structured ``tool_calls`` in the API format even when instructed.
@@ -9,6 +10,7 @@ Those tests are best-effort but do not fail when a model only replies
 with text; they log diagnostics instead.
 """
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from pydantic import BaseModel
 
 from coreloop import Agent, Message, complete, make_tools
 
-OLLAMA_HOST = "http://192.168.0.101:11434/v1"
+OLLAMA_HOST = os.environ.get("CORELOOP_TEST_OLLAMA_URL", "http://192.168.0.101:11434/v1")
 MODEL = "qwen3.5:9b"
 TIMEOUT = 120.0
 

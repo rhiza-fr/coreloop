@@ -11,7 +11,7 @@ from ..tools import make_tools
 
 _FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-_BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {"bash"}
+_BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {"bash", "python"}
 _ALL_TOOL_NAMES = _BUILTIN_TOOL_NAMES | _WEB_TOOL_NAMES
 
 # Rules for the default system prompt, included only when the tool they mention is enabled.
@@ -87,11 +87,21 @@ def build_tools(
             )
         )
 
+    if "python" in names:
+        from ..tools.code import make_code_tool
+
+        result.append(
+            make_code_tool(max_chars=get_config("tool.python.max_chars", profile, 20_000))
+        )
+
     if names & _WEB_TOOL_NAMES:
         try:
             from ..web_tools import make_web_tools
 
-            web_tools = make_web_tools(searxng_url=searxng_url)
+            web_tools = make_web_tools(
+                searxng_url=searxng_url,
+                max_chars=get_config("tool.web_fetch.max_chars", profile, None),
+            )
         except ImportError:
             typer.echo(
                 "To use web_search or web_fetch, install web extras: pip install coreloop[web]",

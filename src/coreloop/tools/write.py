@@ -41,4 +41,4 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
             return f"Error: cannot write {path!r}: {exc}"
         return f"Wrote {len(data)} bytes to {path!r}"
 
-    return _make_tool_info(write)
+    return _make_tool_info(write, parallel_safe=False)

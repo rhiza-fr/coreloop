@@ -27,6 +27,7 @@ async def complete[T: BaseModel](
     usage: Usage | None = ...,
     cache_dir: Path | str | None = ...,
     backend: Backend = ...,
+    retries: int = ...,
 ) -> T: ...
 
 
@@ -44,6 +45,7 @@ async def complete[T: BaseModel](
     usage: Usage | None = ...,
     cache_dir: Path | str | None = ...,
     backend: Backend = ...,
+    retries: int = ...,
 ) -> Message: ...
 
 
@@ -60,6 +62,7 @@ async def complete[T: BaseModel](
     usage: Usage | None = None,
     cache_dir: Path | str | None = _DEFAULT_CACHE_DIR,
     backend: Backend = OPENAI_BACKEND,
+    retries: int = 2,
 ) -> Message | T:
     """One LLM call, no tools, no loop. With *schema*, returns a validated instance.
 
@@ -70,6 +73,9 @@ async def complete[T: BaseModel](
     With *schema*, output is constrained via the backend's ``response_format``
     and the final content is validated with ``schema.model_validate_json``.
     ``ValidationError`` and ``json.JSONDecodeError`` propagate to the caller.
+
+    *retries* re-sends a request that fails before streaming (429/5xx,
+    connection errors); see ``stream_chat``.
 
     Note: a provider may silently ignore request fields it does not know
     (Ollama's ``/v1`` endpoint drops unknown keys with HTTP 200), so anything
@@ -95,6 +101,7 @@ async def complete[T: BaseModel](
         usage=usage,
         cache=cache,
         backend=backend,
+        retries=retries,
     ):
         if not msg.partial:
             final = msg

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- GitHub workflows use Node 24 actions: `actions/checkout@v7`, `actions/setup-python@v7`,
+  `actions/upload-artifact@v7`, `actions/download-artifact@v8` and `astral-sh/setup-uv@v7`;
+  the publish workflow no longer needs `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`. The Gitea workflow
+  uses `actions/checkout@v7` too.
+
 ### Added
 
 - **`write` tool**: writes a whole file atomically, creating it or replacing it. Small models
@@ -15,11 +22,101 @@
   malformed tool call the server dropped) or, with `write` or `edit` enabled, on a reply
   containing a code block gets up to two follow-up prompts asking for a valid tool call.
   Continued runs keep their system-prompt nonce instead of stacking a second one.
+
+## [0.2.0] — 2026-11-30
+
+### Breaking
+
+- `Message.role` is now `Literal["system", "user", "assistant", "tool"]`; other values fail
+  validation.
+- The built-in `edit` and `bash` tools are `parallel_safe=False`: several calls in one turn now
+  run one at a time instead of concurrently.
+- `MaxTurnsHook` stops with reason `"max_turns"` (`agent.stop_reason`), not a bare `stop()`.
+- `on_before_tool` and `on_after_tool` take a trailing `call: ToolCall` argument
+  (`on_before_tool(agent, name, args, call)`, `on_after_tool(agent, name, args, result, call)`),
+  so parallel calls can be correlated by `call.id`. Add the parameter to existing hooks.
+- A hook that raises in `on_before_tool` now denies the tool call instead of letting it run.
+- `Agent` and `AgentConfig` no longer cache LLM responses by default (`cache_dir=None`);
+  pass `cache_dir` to enable. `complete()` still caches by default.
+
+### Added
+
+- **Hook composition**: `Agent(hooks=[a, b, ...])` runs hooks in order via `HookChain`.
+- **Tool decisions**: `on_before_tool` may return `Deny(reason)` or `Rewrite(args)` besides
+  an injected str.
+- **Fail-closed hooks**: `HookError` always propagates out of `run()`; a hook class with
+  `critical = True` has its exceptions re-raised as `HookError`.
+- **Step API**: `Agent.start()`, `step()` (returns a `Turn`), `call_llm()`, `exec_tools()`
+  and `append()` let code drive the loop turn by turn. `run()` is built on them.
+- **`prepare_messages` hook**: replaces what is sent to the LLM without changing stored
+  history, for truncation, summaries and retrieval.
+- **`Message.meta`**: free-form dict for application data; never sent to the API.
+- **Event stream**: `Agent.events()` yields typed events (`RunStart`, `TurnStart`, `LLMDelta`,
+  `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`) tagged with `run_id` and turn index.
+  `run()` is built on it and yields the same messages as before. `LLMEnd` carries the message
+  after `on_after_llm`, the same message stored in history.
+- **End reason and usage**: `RunEnd` and `agent.last_run` report why a run ended and its summed
+  token usage; `stop(reason)` sets a custom reason; `agent.stop_reason`, `agent.run_id`.
+- **Tracing**: `Agent(trace="run.jsonl")` (or any callable) receives every event; CLI `--trace PATH`;
+  `AgentConfig.trace` and profile key `trace`; `read_trace()` loads a trace.
+- **Run context**: a tool parameter annotated `RunContext` receives the agent, the `ToolCall`,
+  `run_id`, `turn` and the run's live usage; it is left out of the tool schema.
+- **Sync tools**: plain `def` tools run in a worker thread.
+- **`parallel_safe`**: `@tool(parallel_safe=False)` serialises a tool's calls within an agent.
+- **`ToolResult`**: tools (and `on_before_tool`/`on_after_tool` hooks) may return
+  `ToolResult(content, data, is_error)`; tool messages carry `is_error` and `data`, which are
+  never sent to the API. Validation errors, timeouts and exceptions set `is_error`.
+- **Mutable tool set**: `agent.tools` is a public dict; `agent.add_tools()`; `agent.turn`,
+  `agent.run_usage`.
+- **Images**: `Message.attachments` with `ImagePart.from_path()` / `from_url()`, sent as content parts.
+- **Subagents**: `agent.fork(**overrides)` (same settings, empty history, linked child) and
+  `agent.as_tool(name, description, schema=, max_depth=3)` (a fresh fork per call). Children
+  roll their usage into the caller's run, receive the caller's `stop()`/`abort()`, and log
+  `RunStart.depth`, `parent_run_id` and `parent_call_id` (into the caller's trace when they
+  have none of their own).
+- **Code mode**: the built-in `"python"` tool / `make_code_tool()` runs a model-written script in a
+  subprocess where the agent's other tools are functions; each call goes back through the
+  agent's tool pipeline (hooks apply) and is traced. Not a sandbox. CLI `--tools python`.
+- **`agent.ask(prompt, schema=None)`**: run the loop and return the final text, or a validated
+  schema instance via one extra constrained call.
+- `run()`, `events()` and `start()` accept a prompt string.
+- **Retries**: requests that fail before streaming (HTTP 429/500/502/503/504, connection errors)
+  are re-sent with Retry-After or exponential backoff; `Agent(max_retries=2)`,
+  `AgentConfig.max_retries`, `complete(retries=2)`.
+- **History persistence**: `save_messages()` / `load_messages()` (JSONL).
+- `make_web_tools(max_chars=)` caps `web_fetch` output (CLI: `[config.tool.web_fetch] max_chars`).
+- Examples 15-22: step loop and approval gate, events and tracing, tool context and results,
+  images, memory with `prepare_messages` and saved history, code mode, code mode driving
+  subagents, and tool policy (`Rewrite`, `Deny`, cached results, a `critical` audit hook).
+  Example 12 (subagents) is rewritten around `fork()` and `as_tool()`.
 - **herdr support** — when the interactive REPL runs inside a [herdr](https://herdr.dev) pane
   (`HERDR_ENV=1`), it reports its state through `$HERDR_BIN_PATH`: `idle` at the prompt,
   `working` during a turn, and releases the pane on exit (including Ctrl+C mid-turn). Reports
   are fire-and-forget and failures are ignored. Outside herdr nothing happens. One-shot `-p`
   mode does not report, and no resume command is sent yet.
+
+### Fixed
+
+- `abort()` no longer leaks its cancellation into the caller when the loop ends before the
+  cancel is delivered (for example, abort from a hook with no await after it), on Python 3.12
+  as well as 3.13+.
+- herdr reports no longer share a `--seq` when sent within one clock tick (Windows before
+  Python 3.13), which made herdr drop the later report.
+
+### Changed
+
+- CI runs the test suite on Python 3.12, 3.13 and 3.14.
+- Package metadata: new description and keywords, a Changelog URL, and no deprecated license
+  classifier (`license = "MIT"` covers it, PEP 639).
+- A final assistant message with only reasoning (no content, no tool calls) takes the reasoning
+  as `content`, tagged `meta["content_from_reasoning"]`. qwen3.5 on Ollama sometimes streams its
+  whole answer as reasoning, which left `run()` with no answer.
+- Examples 1-3, 5 and 8-10 use prompt strings and `ask()` instead of filtering `run()` output;
+  example 2 shows continuing a conversation by passing `agent.messages` back. Example 13 caps
+  `web_fetch` at 8 000 chars so pages fit a small model's context.
+- `tests/test_ollama_integration.py` reads its endpoint from `CORELOOP_TEST_OLLAMA_URL`.
+- pytest sets `asyncio_default_fixture_loop_scope`, silencing pytest-asyncio's deprecation
+  warning.
 
 ## [0.1.6] — 2026-10-12
 

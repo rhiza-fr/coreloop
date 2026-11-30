@@ -8,7 +8,8 @@ is a no-op.
 Reports are spawned with ``subprocess.Popen`` and never awaited: the REPL
 blocks the event loop in ``typer.prompt``, so an asyncio task would not run
 until the user pressed enter.  Each report carries ``--seq`` set to
-``time.time_ns()``; herdr drops any report whose seq is not higher than the
+``time.time_ns()``, bumped past the previous value when the clock has not
+advanced (``time_ns`` ticks every ~16 ms on Windows before Python 3.13); herdr drops any report whose seq is not higher than the
 last one accepted, so reports that arrive out of order resolve to the latest.
 Failures are ignored so herdr can never slow or break the agent.
 """
@@ -20,6 +21,14 @@ import time
 _SOURCE = "coreloop"
 _AGENT = "coreloop"
 _RELEASE_TIMEOUT = 1.0
+_last_seq = 0
+
+
+def _next_seq() -> int:
+    """Wall-clock nanoseconds, strictly greater than the previous seq."""
+    global _last_seq
+    _last_seq = max(time.time_ns(), _last_seq + 1)
+    return _last_seq
 
 
 def _target() -> tuple[str, str] | None:
@@ -40,7 +49,7 @@ def _send(command: str, *args: str, wait: bool = False) -> None:
     bin_path, pane_id = target
     argv = [
         bin_path, "pane", command, pane_id,
-        "--source", _SOURCE, "--agent", _AGENT, "--seq", str(time.time_ns()),
+        "--source", _SOURCE, "--agent", _AGENT, "--seq", str(_next_seq()),
         *args,
     ]  # fmt: skip
     try:
