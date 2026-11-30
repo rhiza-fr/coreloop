@@ -111,7 +111,7 @@ class JsonlTrace:
         if isinstance(event, LLMDelta) and not self.deltas:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        line = event.model_dump_json(exclude_none=True)
+        line = event.model_dump_json(exclude_none=True, fallback=repr)
         with self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
 

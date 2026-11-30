@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from ..tool_registry import ToolInfo, _infer_parameters
+from ..tool_registry import ToolInfo, _context_param, _infer_parameters
 
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
 
@@ -60,4 +60,11 @@ def _make_tool_info(fn, **overrides) -> ToolInfo:
     desc = overrides.pop("description", (fn.__doc__ or "").strip())
     params = _infer_parameters(fn)
     params.update(overrides.pop("parameters", {}))
-    return ToolInfo(name=name, description=desc, parameters=params, fn=fn)
+    return ToolInfo(
+        name=name,
+        description=desc,
+        parameters=params,
+        fn=fn,
+        context_param=_context_param(fn),
+        parallel_safe=overrides.pop("parallel_safe", True),
+    )

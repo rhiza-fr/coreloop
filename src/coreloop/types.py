@@ -34,6 +34,19 @@ class ToolCall(BaseModel):
     function: FunctionCall
 
 
+class ToolResult(BaseModel):
+    """What a tool may return instead of a plain string.
+
+    *content* is what the LLM sees; *data* is structured output for code (kept on
+    the tool message, never sent); *is_error* marks a failure without relying on
+    an "Error:" prefix.
+    """
+
+    content: str
+    data: Any = None
+    is_error: bool = False
+
+
 class ImageUrl(BaseModel):
     """An image reference: an http(s) URL or a ``data:`` URI."""
 
@@ -82,6 +95,10 @@ class Message(BaseModel):
     DeepSeek).  It is **not** included in the conversation history sent
     back to the API (``_dump_messages`` omits it).
 
+    On tool messages, ``is_error`` and ``data`` come from the tool's ``ToolResult``
+    (errors from validation, timeouts and exceptions set ``is_error`` too). Neither
+    is sent to the API.
+
     ``meta`` is free-form application data (tags, provenance, "pinned", ...)
     for hooks and memory policies. Like ``reasoning``, it is never sent to the API.
 
@@ -104,6 +121,8 @@ class Message(BaseModel):
     model: str | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     meta: dict[str, Any] = Field(default_factory=dict)
+    is_error: bool = False
+    data: Any = None
 
 
 def _dump_messages(messages: list[Message]) -> list[dict]:

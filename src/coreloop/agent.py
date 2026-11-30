@@ -173,8 +173,12 @@ class Agent:
 
         # Resolve names ('read', 'web_search', a registered @tool) and ToolInfo
         # objects into this agent's tool set. The agent only has the tools listed
-        # here -- there is no implicit inclusion of the global registry.
-        self._tools: dict[str, ToolInfo] = _resolve_tools(tools, root) if tools else {}
+        # here -- there is no implicit inclusion of the global registry. Public and
+        # mutable: change it between turns (e.g. in on_before_turn) to vary the
+        # tools offered to the LLM.
+        self.tools: dict[str, ToolInfo] = _resolve_tools(tools, root) if tools else {}
+        # Serialises tools with parallel_safe=False.
+        self._serial_lock = asyncio.Lock()
 
         self._stop_event = asyncio.Event()
         self._current_task: asyncio.Task[None] | None = None
@@ -186,6 +190,7 @@ class Agent:
         self._run_usage = Usage()
         self._stop_reason: str | None = None
         self._end: RunEnd | None = None
+        self._cancel_requested = False
 
     @classmethod
     def from_profile(
@@ -270,7 +275,7 @@ class Agent:
         self._stop_reason = "aborted"
         self._stop_event.set()
         if self._current_task is not None and not self._current_task.done():
-            self._current_task.cancel()
+            self._cancel_requested = self._current_task.cancel()
 
     @property
     def stopped(self) -> bool:
@@ -281,6 +286,23 @@ class Agent:
     def stop_reason(self) -> str | None:
         """The reason given to stop() ("aborted" after abort()); None if not stopped."""
         return self._stop_reason if self._stop_event.is_set() else None
+
+    @property
+    def turn(self) -> int:
+        """Index of the current or last turn (1-based; 0 before the first)."""
+        return self._turn_index
+
+    @property
+    def run_usage(self) -> Usage:
+        """Live token usage of the current run (the object, not a copy)."""
+        return self._run_usage
+
+    def add_tools(self, *tools: str | ToolInfo) -> None:
+        """Add tools by name or ToolInfo, resolved like the constructor's ``tools``.
+
+        Remove one with ``agent.tools.pop(name)``.
+        """
+        self.tools.update(_resolve_tools(tools, self.root))
 
     @property
     def run_id(self) -> str:
@@ -301,6 +323,7 @@ class Agent:
         """
         self._stop_event.clear()
         self._aborted = False
+        self._cancel_requested = False
         self._stop_reason = None
         self._run_id = uuid.uuid4().hex
         self._turn_index = 0
@@ -396,7 +419,7 @@ class Agent:
         finally:
             if not self._aborted:
                 await _safe_hook(self.hooks, "on_after_agent", self)
-            self._current_task = None
+            self._release_task()
         yield self._finish(reason)
 
     async def step(self, *, usage: Usage | None = None) -> Turn:
@@ -435,10 +458,10 @@ class Agent:
     # -- tool registry ---------------------------------------------
 
     def _all_tools(self) -> list[ToolInfo]:
-        return list(self._tools.values())
+        return list(self.tools.values())
 
     def _resolve_tool(self, name: str) -> ToolInfo | None:
-        return self._tools.get(name)
+        return self.tools.get(name)
 
     # -- loop helpers ----------------------------------------------
 
@@ -462,6 +485,18 @@ class Agent:
         )
         return self._emit(self._end)
 
+    def _release_task(self) -> None:
+        """Forget the current task and withdraw abort()'s cancel request.
+
+        abort() cancels the task; when the loop swallows that (or ends before the
+        cancel is delivered), uncancel it so it does not leak into the caller.
+        """
+        task = self._current_task
+        if self._cancel_requested and task is not None and task.cancelling():
+            task.uncancel()
+        self._cancel_requested = False
+        self._current_task = None
+
     async def _guarded(self, gen: AsyncIterator[Event]) -> AsyncIterator[Event]:
         """Drive *gen* as the current task so abort() can cancel it; swallow that cancel."""
         self._current_task = asyncio.current_task()
@@ -472,7 +507,7 @@ class Agent:
             if not self._aborted:
                 raise
         finally:
-            self._current_task = None
+            self._release_task()
 
     async def _turn(self, usage: Usage | None, turn: Turn) -> AsyncIterator[Event]:
         """One turn, streamed; fills *turn* as it goes."""
@@ -515,13 +550,15 @@ class Agent:
         for tc in calls:
             yield self._emit(ToolStart(run_id=self._run_id, turn=self._turn_index, call=tc))
         results = await asyncio.gather(*[exec_tool(tc, self) for tc in calls])
-        for tc, result_content, tool_duration in results:
+        for tc, result, tool_duration in results:
             tool_msg = Message(
                 role="tool",
-                content=result_content,
+                content=result.content,
                 tool_call_id=tc.id,
                 name=tc.function.name,
                 duration=tool_duration,
+                is_error=result.is_error,
+                data=result.data,
             )
             self._messages.append(tool_msg)
             yield self._emit(
