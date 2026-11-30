@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from coreloop import Agent, AgentHooks, MaxTurnsHook, Message
+from coreloop import Agent, AgentHooks, MaxTurnsHook, Message, ToolDecision
 from coreloop.tool_registry import ToolInfo
 from coreloop.types import FunctionCall, ToolCall
 
@@ -64,13 +64,15 @@ class RecordingHook(AgentHooks):
         self.calls.append("after_llm")
         return None
 
-    async def on_before_tool(self, agent: Agent, name: str, args: dict[str, Any]) -> str | None:
+    async def on_before_tool(
+        self, agent: Agent, name: str, args: dict[str, Any], call: ToolCall
+    ) -> ToolDecision:
         """Record the before_tool event and return None (no injection)."""
         self.calls.append(f"before_tool:{name}")
         return None
 
     async def on_after_tool(
-        self, agent: Agent, name: str, args: dict[str, Any], result: str
+        self, agent: Agent, name: str, args: dict[str, Any], result: str, call: ToolCall
     ) -> None:
         """Record the after_tool event."""
         self.calls.append(f"after_tool:{name}")
@@ -191,8 +193,10 @@ async def test_on_before_tool_injection_skips_real_tool():
     )
 
     class InjectingToolHook(InjectingHook):
-        async def on_before_tool(self, agent: Agent, name: str, args: dict[str, Any]) -> str | None:
-            await super().on_before_tool(agent, name, args)
+        async def on_before_tool(
+            self, agent: Agent, name: str, args: dict[str, Any], call: ToolCall
+        ) -> ToolDecision:
+            await super().on_before_tool(agent, name, args, call)
             return "injected"
 
     hook = InjectingToolHook([_tool_msg("t"), _text_msg("done")])

@@ -117,7 +117,7 @@ Agent(
     http_request_timeout: float = 300.0,  # httpx per-chunk read timeout
     tool_timeout: float = 360.0,          # hard wall per tool call
     llm_timeout: float = 300.0,           # asyncio wall for the entire LLM turn
-    hooks: AgentHooks | None = None,
+    hooks: AgentHooks | list[AgentHooks] | None = None,
     llm_extra_body: dict | None = None,
     cache_dir: Path | str | None = "~/.cache/coreloop-llm-cache",
 )
@@ -140,6 +140,29 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | `reset()` | Clear history and stop flag |
 | `stopped` | `True` after `stop()` or `abort()` |
 | `messages` | Shallow copy of full chat history from the last `run()` |
+| `start(messages)` | Load history (adds system prompt) for driving the loop yourself |
+| `step(*, usage=None)` | One turn (LLM call + its tools); returns a `Turn` |
+| `call_llm(*, usage=None)` | One LLM call; appends and returns the assistant message |
+| `exec_tools(calls)` | Run tool calls (with hooks); appends and returns the results |
+| `append(*messages)` | Add messages to the history between steps |
+
+**Driving the loop yourself** — `run()` is `start()` plus `step()` until a turn is
+done. Write the loop to decide between turns (approval, routing, model switching):
+
+```python
+agent.start([Message(role="user", content="Fix the failing test")])
+while True:
+    turn = await agent.step()
+    if turn.done or agent.stopped:
+        break
+    if over_budget():
+        agent.model = "cheaper-model"
+```
+
+For finer control split a turn: `msg = await agent.call_llm()`, inspect
+`msg.tool_calls`, then `await agent.exec_tools(msg.tool_calls)`. Every tool call needs a
+result in the history before the next LLM call. `step()` fires the per-turn hooks only;
+`on_before_agent`/`on_after_agent` (and so `MaxTurnsHook`'s reset) belong to `run()`.
 
 **Restart pattern** — pass `agent.messages` to keep history across runs:
 
@@ -235,11 +258,12 @@ Subclass `AgentHooks` to observe or intercept any stage of the loop:
 from coreloop import AgentHooks
 
 class LogHook(AgentHooks):
-    async def on_before_tool(self, agent, name, args):
-        print(f"→ {name}({args})")
-        return None  # None = run the tool; return str to inject a result instead
+    async def on_before_tool(self, agent, name, args, call):
+        print(f"→ {name}({args}) [{call.id}]")
+        return None  # None = run the tool
 
 agent = Agent(..., hooks=LogHook())
+agent = Agent(..., hooks=[LogHook(), MaxTurnsHook(10)])  # a list composes hooks in order
 ```
 
 Hook firing order per turn:
@@ -247,18 +271,35 @@ Hook firing order per turn:
 ```
 on_before_turn
 on_before_llm   → return Message to skip the LLM call entirely
+prepare_messages → return list[Message] to send instead of the history (history unchanged)
   <LLM streams>
 on_after_llm    → return Message to replace before appending to history
   for each tool (in parallel):
-    on_before_tool  → return str to skip tool execution
+    on_before_tool  → str: inject result; Deny(reason): refuse; Rewrite(args): change args
       <tool runs>
     on_after_tool   → return str to replace result in history
 on_after_turn
 ```
 
 `on_before_agent` / `on_after_agent` bracket the entire `run()` call.
-`on_after_agent` is **not** called after `abort()`. Hook exceptions are logged and
-swallowed — they cannot crash the agent.
+`on_after_agent` is **not** called after `abort()`.
+
+With a list of hooks: notifications reach every hook; the first `on_before_llm` injection
+wins; `on_after_llm`, `on_after_tool` and `prepare_messages` form a pipeline;
+`on_before_tool` applies each `Rewrite` in turn and stops at the first str or `Deny`.
+
+Errors: hook exceptions are logged and swallowed, so an observer bug cannot crash the
+agent, except that:
+
+- an exception in `on_before_tool` **denies** the call (fail-closed), so a broken policy
+  hook never lets a tool run;
+- a hook class with `critical = True` has its exceptions re-raised as `HookError`, ending
+  the run;
+- any hook may raise `HookError` itself to end the run.
+
+`prepare_messages` is the seam for memory and context management (truncation,
+summaries, retrieval). `Message.meta` is a free-form dict that is never sent to the
+API; use it to tag messages (`pinned`, `source`) for such policies.
 
 `MaxTurnsHook(n)` calls `agent.stop()` after `n` turns; the counter resets on each
 `run()`, so it enforces a per-run limit, not a lifetime one.

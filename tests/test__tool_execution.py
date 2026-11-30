@@ -151,7 +151,7 @@ async def test_exec_tool_on_before_tool_injection_skips_real_tool():
     tool = _make_tool("t", fn=real_fn)
 
     class InjectHook(AgentHooks):
-        async def on_before_tool(self, agent, name, args):
+        async def on_before_tool(self, agent, name, args, call):
             """Inject a fixed result."""
             return "injected"
 
@@ -168,7 +168,7 @@ async def test_exec_tool_on_after_tool_can_replace_result():
     tool = _make_tool("t", fn=AsyncMock(return_value="original"))
 
     class ReplaceHook(AgentHooks):
-        async def on_after_tool(self, agent, name, args, result):
+        async def on_after_tool(self, agent, name, args, result, call):
             """Return a replacement result."""
             return "replaced"
 

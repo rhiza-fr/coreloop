@@ -35,7 +35,7 @@ async def main() -> None:
         model="qwen3.5:9b",
         tools=["ls"],
         root=".",  # Required: scopes filesystem tools to this directory
-        hooks=MaxTurnsHook(2),  # hooks= is a single hook instance, not a list
+        hooks=MaxTurnsHook(2),  # a single hook, or a list to compose several
     )
     async for msg in agent.run(
         [Message(role="user", content="List every file, then summarise the project.")]
@@ -46,25 +46,12 @@ async def main() -> None:
     # --- Combining hooks: MaxTurnsHook + TurnPrinter ---
     print("\n=== MaxTurnsHook(3) + TurnPrinter ===")
 
-    # Use multiple inheritance to compose hook behaviors -- MRO resolves
-    # TurnPrinter first (print on turn), then MaxTurnsHook (cap turns)
-    class BoundedWithLogging(TurnPrinter, MaxTurnsHook):
-        def __init__(self) -> None:
-            MaxTurnsHook.__init__(self, 3)  # Must explicitly init second base
-
-        async def on_after_turn(self, agent: Agent) -> None:
-            # Chain to MaxTurnsHook so it can check/trigger the turn limit
-            await MaxTurnsHook.on_after_turn(self, agent)
-
-        async def on_before_agent(self, agent: Agent) -> None:
-            # Chain to MaxTurnsHook so the counter resets per run
-            await MaxTurnsHook.on_before_agent(self, agent)
-
+    # A list of hooks runs them in order: TurnPrinter prints, MaxTurnsHook caps turns.
     agent = Agent(
         model="qwen3.5:9b",
         tools=["ls", "read"],
         root=".",
-        hooks=BoundedWithLogging(),
+        hooks=[TurnPrinter(), MaxTurnsHook(3)],
     )
     async for msg in agent.run([Message(role="user", content="What does pyproject.toml contain?")]):
         if not msg.partial and msg.role == "assistant" and msg.content:

@@ -11,7 +11,7 @@ import sys
 import time
 from typing import Any
 
-from coreloop import Agent, AgentHooks, Message, Usage
+from coreloop import Agent, AgentHooks, Message, ToolCall, Usage
 from coreloop._logging import setup_logging
 
 
@@ -53,12 +53,14 @@ class LoggingHook(AgentHooks):
                 "on_stream_chunk: %d completion tokens so far", chunk.usage.completion_tokens
             )
 
-    async def on_before_tool(self, agent: Agent, name: str, args: dict[str, Any]) -> str | None:
+    async def on_before_tool(
+        self, agent: Agent, name: str, args: dict[str, Any], call: ToolCall
+    ) -> str | None:
         self._log.debug("on_before_tool: %s(%s)", name, args)
         return None  # None = execute the tool normally
 
     async def on_after_tool(
-        self, agent: Agent, name: str, args: dict[str, Any], result: str
+        self, agent: Agent, name: str, args: dict[str, Any], result: str, call: ToolCall
     ) -> str | None:
         self._log.debug("on_after_tool: %s -> %s", name, result[:120].replace("\n", " "))
         return None  # None = keep the tool result unchanged
@@ -99,34 +101,6 @@ class UsageHook(AgentHooks):
         )
 
 
-class DemoHooks(LoggingHook, TimingHook, UsageHook):
-    """Compose multiple hooks via explicit delegation.
-
-    When two base classes both define the same hook method, only the first one
-    runs unless you override it here and call both explicitly. The overrides
-    below are the ones where that collision occurs. Methods unique to a single
-    base (on_before_tool, on_before_turn, on_after_turn) are inherited as-is.
-    """
-
-    def __init__(self) -> None:
-        LoggingHook.__init__(self)
-        TimingHook.__init__(self)
-        UsageHook.__init__(self)
-
-    async def on_before_agent(self, agent: Agent) -> None:
-        await LoggingHook.on_before_agent(self, agent)
-        await TimingHook.on_before_agent(self, agent)
-
-    async def on_after_llm(self, agent: Agent, message: Message) -> Message | None:
-        await LoggingHook.on_after_llm(self, agent, message)
-        return await UsageHook.on_after_llm(self, agent, message)
-
-    async def on_after_agent(self, agent: Agent) -> None:
-        await LoggingHook.on_after_agent(self, agent)
-        await TimingHook.on_after_agent(self, agent)
-        await UsageHook.on_after_agent(self, agent)
-
-
 async def main(prompt: str) -> None:
     setup_logging(logging.DEBUG)
     logging.getLogger("coreloop._execution").setLevel(
@@ -136,7 +110,8 @@ async def main(prompt: str) -> None:
         model="qwen3.5:9b",
         tools=["ls", "read", "grep"],
         root=".",
-        hooks=DemoHooks(),
+        # A list composes hooks in order; each one sees every event.
+        hooks=[LoggingHook(), TimingHook(), UsageHook()],
     )
 
     async for msg in agent.run([Message(role="user", content=prompt)]):

@@ -49,7 +49,7 @@ uv run core --profile openai -p "your prompt here"
 
 The library is a minimal, dependency-light agent loop built on top of any OpenAI-compatible API. The main layers:
 
-**`types.py`** — Pydantic models: `Message`, `ToolCall`, `FunctionCall`, `Usage`. These mirror the OpenAI chat format closely. `Message.reasoning` is a streaming-only field (for thinking models like DeepSeek/Qwen3) that is deliberately excluded when messages are sent back to the API. `Message.model` carries the model name reported by the API response.
+**`types.py`** — Pydantic models: `Message`, `ToolCall`, `FunctionCall`, `Usage`. These mirror the OpenAI chat format closely. `Message.reasoning` is a streaming-only field (for thinking models like DeepSeek/Qwen3) that is deliberately excluded when messages are sent back to the API. `Message.model` carries the model name reported by the API response. `Message.meta` is free-form application data, never sent to the API.
 
 **`config.py`** — `AgentConfig` dataclass: a portable, serialisable bundle of Agent constructor parameters (`model`, `base_url`, `api_key`, `system`, `tools`, `root`, timeouts, `llm_extra_body`, `cache_dir`). Use `Agent.from_config(cfg)` or `dataclasses.replace(cfg, ...)` to derive variants. Hooks are excluded — they are stateful runtime objects.
 
@@ -63,11 +63,11 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 
 **`_tool_execution.py`** — `exec_tool()`: parses tool-call arguments, runs `on_before_tool`/`on_after_tool` hooks, validates arguments against the tool's JSON Schema, and executes the tool with a timeout, formatting any error into the returned result string.
 
-**`agent.py`** — `Agent` class: the main loop. Accepts `tools` as a mixed list of tool name strings or `ToolInfo` objects — names are resolved to built-in file tools (scoped to `root`), web tools, bash tool, or globally registered `@tool` functions. Each `run()` call sends the message history → LLM → executes tool calls → loops until the LLM responds without tool calls. Yields `Message` objects as they arrive. `agent.stop()` requests a clean exit after the current turn; `agent.abort()` cancels immediately. `Agent.from_config(cfg, hooks=...)` is the preferred constructor.
+**`agent.py`** — `Agent` class: the main loop. Accepts `tools` as a mixed list of tool name strings or `ToolInfo` objects — names are resolved to built-in file tools (scoped to `root`), web tools, bash tool, or globally registered `@tool` functions. Each `run()` call sends the message history → LLM → executes tool calls → loops until the LLM responds without tool calls. Yields `Message` objects as they arrive. `agent.stop()` requests a clean exit after the current turn; `agent.abort()` cancels immediately. `run()` is `start(messages)` plus `step()` until `Turn.done`; callers can drive the loop themselves with `start`/`step`/`append`, or split a turn with `call_llm()` and `exec_tools(calls)`. `Agent.from_config(cfg, hooks=...)` is the preferred constructor.
 
 **`complete.py`** / **`structured.py`** — `complete()`: one-shot LLM call (no tools, no loop) with optional Pydantic `schema` for constrained, validated output; `structured.py` holds `to_strict_schema`.
 
-**`hooks.py`** — `AgentHooks` base class: lifecycle callbacks (`on_before_agent`, `on_before_turn`, `on_before_llm`, `on_after_llm`, `on_before_tool`, `on_after_tool`, `on_after_turn`, `on_after_agent`). `MaxTurnsHook` is a built-in hook that calls `agent.stop()` after N turns. All hooks are no-op by default and called via `_safe_hook`.
+**`hooks.py`** — `AgentHooks` base class: lifecycle callbacks (`on_before_agent`, `on_before_turn`, `on_before_llm`, `prepare_messages`, `on_after_llm`, `on_before_tool`, `on_after_tool`, `on_after_turn`, `on_after_agent`). `on_before_tool(agent, name, args, call)` returns a `ToolDecision`: `None`, a `str` to inject, `Deny(reason)`, or `Rewrite(args)`. `prepare_messages` returns the list to send to the LLM without changing stored history (the memory/context seam). `HookChain` composes a list (`Agent(hooks=[...])`). `_safe_hook` swallows exceptions except: `HookError` propagates, `critical = True` hooks re-raise as `HookError`, and a failing `on_before_tool` returns `Deny` (fail-closed). `MaxTurnsHook` calls `agent.stop()` after N turns.
 
 **`_cache.py`** — Disk cache (via `diskcache`) for LLM responses, keyed by a SHA-256 of the request. `Agent` enables it by default (`cache_dir`); pass `cache_dir=None` to disable.
 
@@ -77,7 +77,7 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 - `cli/_run.py` — `once()` (one-shot `-p` mode), `repl()` (interactive loop with `/new`, `/model`, `/root` commands), and `print_http_error()` display helper.
 - `cli/_herdr.py` — herdr pane state reporting (`report("idle"|"working")`, `release()`) via `$HERDR_BIN_PATH`. No-op unless `HERDR_ENV=1`. Uses fire-and-forget `subprocess.Popen` because `repl()` blocks the event loop in `typer.prompt`. Only `repl()` reports; `-p` mode does not.
 
-**`__init__.py`** — Public API exports: `Agent`, `AgentConfig`, `AgentHooks`, `MaxTurnsHook`, `Message`, `ToolCall`, `FunctionCall`, `Usage`, `ToolInfo`, `tool`, `get_tool`, `list_tools`, `clear_registry`, `make_tools`, `make_bash_tool`, `make_grep_tool`, `make_web_tools`, `complete`, `to_strict_schema`.
+**`__init__.py`** — Public API exports: `Agent`, `Turn`, `AgentConfig`, `AgentHooks`, `HookChain`, `HookError`, `Deny`, `Rewrite`, `ToolDecision`, `MaxTurnsHook`, `Message`, `ToolCall`, `FunctionCall`, `Usage`, `ToolInfo`, `tool`, `get_tool`, `list_tools`, `clear_registry`, `make_tools`, `make_bash_tool`, `make_grep_tool`, `make_web_tools`, `complete`, `to_strict_schema`.
 
 ### Tool registration
 
