@@ -2,7 +2,25 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `on_before_tool` and `on_after_tool` take a trailing `call: ToolCall` argument
+  (`on_before_tool(agent, name, args, call)`, `on_after_tool(agent, name, args, result, call)`),
+  so parallel calls can be correlated by `call.id`. Add the parameter to existing hooks.
+- A hook that raises in `on_before_tool` now denies the tool call instead of letting it run.
+
 ### Added
+
+- **Hook composition**: `Agent(hooks=[a, b, ...])` runs hooks in order via `HookChain`.
+- **Tool decisions**: `on_before_tool` may return `Deny(reason)` or `Rewrite(args)` besides
+  an injected str.
+- **Fail-closed hooks**: `HookError` always propagates out of `run()`; a hook class with
+  `critical = True` has its exceptions re-raised as `HookError`.
+- **Step API**: `Agent.start()`, `step()` (returns a `Turn`), `call_llm()`, `exec_tools()`
+  and `append()` let code drive the loop turn by turn. `run()` is built on them.
+- **`prepare_messages` hook**: replaces what is sent to the LLM without changing stored
+  history, for truncation, summaries and retrieval.
+- **`Message.meta`**: free-form dict for application data; never sent to the API.
 
 - **herdr support** — when the interactive REPL runs inside a [herdr](https://herdr.dev) pane
   (`HERDR_ENV=1`), it reports its state through `$HERDR_BIN_PATH`: `idle` at the prompt,

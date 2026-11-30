@@ -1,6 +1,7 @@
 """Message and tool-call type models matching OpenAI's chat format."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -40,6 +41,9 @@ class Message(BaseModel):
     DeepSeek).  It is **not** included in the conversation history sent
     back to the API (``_dump_messages`` omits it).
 
+    ``meta`` is free-form application data (tags, provenance, "pinned", ...)
+    for hooks and memory policies. Like ``reasoning``, it is never sent to the API.
+
     ``partial`` is True for incremental content delta messages emitted while
     the LLM is still generating.  The final assembled message for a turn has
     ``partial=False``.  Consumers that only want complete messages should skip
@@ -57,6 +61,7 @@ class Message(BaseModel):
     duration: float | None = None
     model: str | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 def _dump_messages(messages: list[Message]) -> list[dict]:

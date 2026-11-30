@@ -1,9 +1,9 @@
 """coreloop: a minimal LLM agent with tool-calling support."""
 
-from .agent import Agent
+from .agent import Agent, Turn
 from .complete import complete
 from .config import AgentConfig
-from .hooks import AgentHooks, MaxTurnsHook
+from .hooks import AgentHooks, Deny, HookChain, HookError, MaxTurnsHook, Rewrite, ToolDecision
 from .structured import to_strict_schema
 from .tool_registry import ToolInfo, clear_registry, get_tool, list_tools, tool
 from .tools import make_tools
@@ -16,11 +16,17 @@ __all__ = [
     "Agent",
     "AgentConfig",
     "AgentHooks",
+    "Deny",
     "FunctionCall",
+    "HookChain",
+    "HookError",
     "MaxTurnsHook",
     "Message",
+    "Rewrite",
     "ToolCall",
+    "ToolDecision",
     "ToolInfo",
+    "Turn",
     "Usage",
     "clear_registry",
     "complete",

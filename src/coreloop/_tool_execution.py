@@ -6,7 +6,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from .hooks import _safe_hook
+from .hooks import Deny, Rewrite, _safe_hook
 from .tool_registry import ToolInfo
 from .types import ToolCall
 
@@ -25,11 +25,20 @@ async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, str, float]
         logger.warning("Failed to parse arguments for tool '%s': %s", name, exc)
         return tc, f"Error: failed to parse arguments for '{name}': {exc}", 0.0
 
-    injected = await _safe_hook(agent.hooks, "on_before_tool", agent, name, args)
-    if injected is not None:
+    decision = await _safe_hook(agent.hooks, "on_before_tool", agent, name, args, tc)
+    if isinstance(decision, Rewrite):
+        logger.debug("Tool '%s' arguments rewritten by on_before_tool hook", name)
+        args = decision.args
+        decision = None
+    if isinstance(decision, Deny):
+        logger.debug("Tool '%s' denied by on_before_tool hook: %s", name, decision.reason)
+        decision = f"Error: tool '{name}' denied: {decision.reason}"
+    if decision is not None:
         logger.debug("Tool '%s' result injected by on_before_tool hook", name)
-        replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, injected)
-        return tc, replacement if replacement is not None else injected, 0.0
+        replacement = await _safe_hook(
+            agent.hooks, "on_after_tool", agent, name, args, decision, tc
+        )
+        return tc, replacement if replacement is not None else decision, 0.0
 
     info = agent._resolve_tool(name)
     if info is None:
@@ -38,7 +47,7 @@ async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, str, float]
             f"Error: unknown tool '{name}'. "
             f"Available tools: {', '.join(t.name for t in agent._all_tools())}"
         )
-        replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result)
+        replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result, tc)
         return tc, replacement if replacement is not None else result, 0.0
 
     logger.debug("Tool call: %s(%s)", name, json.dumps(args, ensure_ascii=False) if args else "")
@@ -47,7 +56,7 @@ async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, str, float]
     duration = time.perf_counter() - t0
     logger.debug("Tool '%s' completed in %.2fs", name, duration)
 
-    replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result)
+    replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result, tc)
     if replacement is not None:
         result = replacement
     return tc, result, duration
