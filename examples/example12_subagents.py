@@ -1,20 +1,18 @@
-"""Example showing subagents -- tools that themselves run an Agent.
+"""Example showing subagents -- agents used as tools, and forks driven from code.
 
-A subagent is just an async tool that instantiates an Agent, drains run(),
-and returns the final reply as a string. The parent sees it as an ordinary
-tool result.
+Pattern 1: agent.as_tool(name, description) turns an agent into a tool. Each
+call runs a fresh fork of it, so parallel calls do not share history. The
+child is linked to the caller: its usage is added to the caller's run, its
+events carry parent_run_id/depth (in the caller's trace if it has none of its
+own), and stop()/abort() on the caller reach it. With schema=..., the tool
+result's data is a validated instance.
 
-Parallelism comes for free: the agent loop runs all tool calls in a single
-LLM turn concurrently (asyncio.gather). If the LLM calls `delegate` twice
-in one response, both subagents run at the same time.
+Pattern 2: agent.fork() gives a child with the same settings and an empty
+history; await child.ask(...) runs it from your own code.
 
-You can also dispatch subagents explicitly by gathering them inside a single
-tool call -- useful when you want to guarantee parallel execution regardless
-of how the LLM structures its calls.
-
-Two things to watch:
-  - tool_timeout on the parent must be high enough for the subagent to finish.
-  - Each subagent uses its own LLM cache, so repeated identical subtasks are free.
+Parallelism comes from the agent loop: tool calls in one LLM turn run
+concurrently. The caller's tool_timeout bounds each subagent; max_depth (3 by
+default) stops runaway recursion.
 
 run this with
 
@@ -23,99 +21,53 @@ uv run examples/example12_subagents.py
 
 import asyncio
 
-from coreloop import Agent, MaxTurnsHook, Message, tool
+from pydantic import BaseModel
 
+from coreloop import Agent, MaxTurnsHook, tool
 
-def _make_subagent() -> Agent:
-    return Agent(
-        model="qwen3.5:9b",
-        system="Complete the given task concisely. One short paragraph max.",
-        hooks=MaxTurnsHook(3),  # Cap subagent at 3 turns to prevent runaway loops
-    )
-
-
-# --- Pattern 1: single-task delegation ---
+MODEL = "qwen3.5:9b"
 
 
 @tool
-async def delegate(task: str) -> str:
-    """Run a subtask with a dedicated agent and return its response."""
-    sub = _make_subagent()
-    result = ""
-    async for msg in sub.run([Message(role="user", content=task)]):
-        # Skip streaming partials -- we only want the final complete response
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            result = msg.content
-    return result or "(no response)"  # Fallback if subagent produces zero non-partial messages
+async def population(city: str) -> str:
+    """Population of a city in millions."""
+    return {"paris": "2.1", "tokyo": "14.0", "lagos": "15.4"}.get(city.lower(), "unknown")
 
 
-# --- Pattern 2: explicit parallel dispatch ---
-
-
-@tool
-async def delegate_parallel(tasks: list[str]) -> str:
-    """Run multiple independent subtasks in parallel and return all results.
-
-    Each task gets its own agent; all run concurrently via asyncio.gather.
-    Results are returned as a numbered list.
-    """
-
-    async def run_one(task: str) -> str:
-        sub = _make_subagent()
-        result = ""
-        async for msg in sub.run([Message(role="user", content=task)]):
-            if not msg.partial and msg.role == "assistant" and msg.content:
-                result = msg.content
-        return result or "(no response)"
-
-    # All subagents run concurrently via gather -- no explicit threading needed
-    results = await asyncio.gather(*[run_one(t) for t in tasks])
-    return "\n\n".join(f"[{i + 1}] {r}" for i, r in enumerate(results))
+class Facts(BaseModel):
+    city: str
+    population_millions: float
 
 
 async def main() -> None:
-    # --- Pattern 1: LLM decides to call delegate (possibly multiple times) ---
-    print("=== single delegate ===")
-    agent = Agent(
-        model="qwen3.5:9b",
-        tools=["delegate"],
-        tool_timeout=120.0,  # Subagents need extra time; default 60s may be too tight
-        system="Use the delegate tool to answer questions you cannot answer alone.",
+    # --- Pattern 1: an agent as a tool, with a structured result ---
+    print("=== as_tool ===")
+    researcher = Agent(
+        model=MODEL,
+        system="Answer using the population tool.",
+        tools=[population],
+        hooks=MaxTurnsHook(3),  # hooks are not copied into forks; pass them per agent
     )
-    async for msg in agent.run(
-        [
-            Message(
-                role="user",
-                content="Use delegate to ask: what is the capital of France?",
-            )
-        ]
-    ):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            print(msg.content)
+    lead = Agent(
+        model=MODEL,
+        tools=[researcher.as_tool("research", "Look up one city's population.", schema=Facts)],
+        tool_timeout=120.0,  # bounds each subagent call
+        system="Delegate lookups to the research tool, one call per city.",
+        trace="subagents.jsonl",  # parent and child runs, linked by parent_run_id
+    )
+    print(await lead.ask("Which is biggest: Paris, Tokyo or Lagos?"))
+    for m in lead.messages:
+        if m.role == "tool":
+            print(f"  [{m.name}] data={m.data!r}")
+    if lead.last_run:
+        print(f"  usage incl. subagents: {lead.last_run.usage.total_tokens} tokens")
 
-    # --- Pattern 2: explicit parallel dispatch in one tool call ---
-    print("\n=== parallel delegate ===")
-    agent = Agent(
-        model="qwen3.5:9b",
-        tools=["delegate_parallel"],
-        tool_timeout=120.0,  # Subagents need extra time; default 60s may be too tight
-        system="Use delegate_parallel to handle multiple subtasks at once.",
+    # --- Pattern 2: fork from code ---
+    print("\n=== fork ===")
+    summary = await lead.fork(tools=[], system="Be brief.").ask(
+        "Summarise in one sentence why cities grow."
     )
-    async for msg in agent.run(
-        [
-            Message(
-                role="user",
-                content=(
-                    "Use delegate_parallel to answer these three questions simultaneously: "
-                    "(1) What is photosynthesis? "
-                    "(2) What is the Pythagorean theorem? "
-                    "(3) What is the speed of light?"
-                ),
-            )
-        ]
-    ):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            print(msg.content)
+    print(summary)
 
 
 if __name__ == "__main__":

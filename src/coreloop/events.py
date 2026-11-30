@@ -28,10 +28,14 @@ class _Event(BaseModel):
 
 
 class RunStart(_Event):
-    """A run began."""
+    """A run began. For a subagent, *parent_run_id* and *parent_call_id* name the
+    run and tool call that started it, and *depth* is its nesting level (0 = top)."""
 
     kind: Literal["run_start"] = "run_start"
     model: str
+    depth: int = 0
+    parent_run_id: str | None = None
+    parent_call_id: str | None = None
 
 
 class TurnStart(_Event):

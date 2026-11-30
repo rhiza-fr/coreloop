@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Subagents**: `agent.fork(**overrides)` (same settings, empty history, linked child) and
+  `agent.as_tool(name, description, schema=, max_depth=3)` (a fresh fork per call). Children
+  roll their usage into the caller's run, receive the caller's `stop()`/`abort()`, and log
+  `RunStart.depth`, `parent_run_id` and `parent_call_id` (into the caller's trace when they
+  have none of their own).
+- **`agent.ask(prompt, schema=None)`**: run the loop and return the final text, or a validated
+  schema instance via one extra constrained call.
+- `run()`, `events()` and `start()` accept a prompt string.
+
 ## [0.2.0] — 2026-11-30
 
 ### Breaking
