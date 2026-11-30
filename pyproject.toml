@@ -1,18 +1,17 @@
 [project]
 name = "coreloop"
 version = "0.2.0"
-description = "A lightweight async tool-calling agent for any OpenAI-compatible API, usable as a library or CLI"
+description = "Minimal async agent loop for any OpenAI-compatible API: tool calling, composable hooks, typed events and JSONL tracing, subagents and code mode. Small enough for local models. Library and CLI."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
     { name = "Chris Kilner", email = "chris@rhiza.fr" }
 ]
-keywords = ["llm", "agent", "tool-calling", "openai", "ollama", "cli", "async", "streaming", "hooks", "httpx", "local-models"]
+keywords = ["llm", "agent", "tool-calling", "openai", "ollama", "cli", "async", "streaming", "hooks", "httpx", "local-models", "subagents", "tracing", "structured-output", "code-mode"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -35,6 +34,7 @@ dependencies = [
 Homepage = "https://github.com/rhiza-fr/coreloop"
 Repository = "https://github.com/rhiza-fr/coreloop"
 Issues = "https://github.com/rhiza-fr/coreloop/issues"
+Changelog = "https://github.com/rhiza-fr/coreloop/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 web = ["html-to-markdown>=3.23"]
