@@ -14,7 +14,7 @@ from ..agent import Agent
 from ..hooks import MaxTurnsHook
 from ..profiles import _load_merged_profile, config_path, get_config, resolve_profile
 from ._run import once, print_http_error, repl
-from ._tools import _ALL_TOOL_NAMES, build_tools
+from ._tools import _ALL_TOOL_NAMES, build_tools, default_system
 
 app = typer.Typer(
     name="core",
@@ -232,6 +232,8 @@ def main(
     if searxng_url is None:
         searxng_url = get_config("tool.web_search.url", raw) or os.environ.get("SEARXNG_URL")
     built_tools = build_tools(tools_opt, agent_cfg.root, searxng_url, raw)
+    if agent_cfg.system is None and built_tools:
+        agent_cfg.system = default_system(built_tools, agent_cfg.root)
 
     if max_turns is None:
         max_turns = int(

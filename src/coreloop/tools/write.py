@@ -1,0 +1,44 @@
+"""write.py -- atomic whole-file write tool for text files."""
+
+import os
+import tempfile
+from pathlib import Path
+
+from ..tool_registry import ToolInfo
+from ._shared import _fmt_size, _make_tool_info, _resolve_safe
+
+
+def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
+    """Build a write tool scoped to *root* with an atomic write via a temp file."""
+    root_path = Path(root).resolve()
+
+    async def write(path: str, content: str) -> str:
+        """Write content to a file, replacing it if it exists. Creates parent directories."""
+        try:
+            safe = Path(_resolve_safe(path, root_path))
+        except ValueError as exc:
+            return f"Error: {exc}"
+        data = content.encode("utf-8")
+        if len(data) > max_bytes:
+            return f"Error: content is too large ({_fmt_size(len(data))} > {_fmt_size(max_bytes)})"
+        if safe.is_dir():
+            return f"Error: {path!r} is a directory"
+        tmp_path = None
+        try:
+            safe.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                "wb", dir=safe.parent, delete=False, suffix=".tmp"
+            ) as tmp:
+                tmp.write(data)
+                tmp_path = tmp.name
+            os.replace(tmp_path, safe)
+        except OSError as exc:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return f"Error: cannot write {path!r}: {exc}"
+        return f"Wrote {len(data)} bytes to {path!r}"
+
+    return _make_tool_info(write)

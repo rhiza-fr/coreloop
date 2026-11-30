@@ -84,7 +84,8 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
                 return (
                     f"Error: {path!r} already has content. "
                     "Pass old_text with the exact text to replace. "
-                    "Empty old_text only works for creating new files."
+                    "Empty old_text only works for creating new files. "
+                    "To replace the whole file, use the write tool if it is available."
                 )
             idx = 0
         else:

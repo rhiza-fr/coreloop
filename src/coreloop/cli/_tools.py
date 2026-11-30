@@ -9,10 +9,32 @@ from ..profiles import get_config
 from ..tool_registry import ToolInfo
 from ..tools import make_tools
 
-_FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "grep"})
+_FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 _BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {"bash"}
 _ALL_TOOL_NAMES = _BUILTIN_TOOL_NAMES | _WEB_TOOL_NAMES
+
+# Rules for the default system prompt, included only when the tool they mention is enabled.
+_TOOL_RULES = {
+    "write": "To create a file or change a short file, write the whole new file with write.",
+    "edit": "Use edit for small changes to long files. old_text must match the file exactly, "
+    "including indentation, and appear exactly once.",
+    "bash": "Use bash to run code and tests and check your work.",
+}
+
+
+def default_system(tools: list[ToolInfo], root: str | None) -> str:
+    """System prompt for a CLI run with tools and no configured system prompt."""
+    names = [t.name for t in tools]
+    listing = "\n".join(f"- {t.name}: {t.description.splitlines()[0]}" for t in tools)
+    rules = "\n".join(f"- {rule}" for name, rule in _TOOL_RULES.items() if name in names)
+    where = str(Path(root).resolve()) if root else str(Path.cwd())
+    return (
+        f"You are a coding agent. You work on files under {where} using these tools:\n"
+        f"{listing}\n\nRules:\n{rules}\n"
+        "- Make changes only with tool calls. Code in a text reply is not saved.\n"
+        "- When the task is done, reply with a short summary."
+    )
 
 
 def build_tools(

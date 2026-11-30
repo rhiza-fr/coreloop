@@ -41,21 +41,61 @@ def print_http_error(exc: httpx.HTTPStatusError) -> None:
         typer.echo(f"  Hint: {hint}", err=True)
 
 
+_MAX_NUDGES = 2
+_NUDGE_EMPTY = (
+    "Your last reply was empty. If you meant to call a tool, the call was not valid JSON: "
+    "use double-quoted strings and escape quotes and newlines inside them. Try again."
+)
+_NUDGE_CODE = (
+    "Code in a text reply is not saved. Make the change with a tool call, "
+    "then reply with a short summary."
+)
+
+
+def nudge_for(agent: Agent) -> str | None:
+    """A follow-up prompt when a one-shot run ended on a reply that does no work.
+
+    Weak models often end a run with an empty reply (a malformed tool call the server
+    dropped) or with the solution as a code block instead of a tool call.
+    """
+    if agent.stopped or not agent.messages:
+        return None
+    last = agent.messages[-1]
+    if last.role != "assistant" or last.tool_calls:
+        return None
+    content = last.content or ""
+    if not content.strip():
+        return _NUDGE_EMPTY
+    can_write = any(t.name in ("write", "edit") for t in agent._all_tools())
+    if can_write and "```" in content:
+        return _NUDGE_CODE
+    return None
+
+
 async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> None:
-    """Run the agent once and print the final response."""
+    """Run the agent once and print the final response.
+
+    If the run ends on an empty reply or on code that was not saved, sends up to
+    ``_MAX_NUDGES`` follow-up prompts and continues the same conversation.
+    """
     messages = [Message(role="user", content=prompt)]
-    if json_out:
-        typer.echo(messages[0].model_dump_json(exclude_none=True))
+    final: str | None = None
+    for attempt in range(_MAX_NUDGES + 1):
+        if json_out:
+            typer.echo(messages[-1].model_dump_json(exclude_none=True))
         async for msg in agent.run(messages):
-            if not msg.partial:
+            if msg.partial:
+                continue
+            if json_out:
                 typer.echo(msg.model_dump_json(exclude_none=True))
-    else:
-        final: str | None = None
-        async for msg in agent.run(messages):
-            if msg.role == "assistant" and not msg.partial and msg.content:
+            elif msg.role == "assistant" and msg.content:
                 final = msg.content
-        if final is not None:
-            typer.echo(final)
+        nudge = nudge_for(agent) if attempt < _MAX_NUDGES else None
+        if nudge is None:
+            break
+        messages = agent.messages + [Message(role="user", content=nudge)]
+    if not json_out and final is not None:
+        typer.echo(final)
 
 
 async def repl(

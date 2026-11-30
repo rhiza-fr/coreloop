@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "coreloop-llm-cache"
 
-_FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "grep"})
+_FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 _BASH_TOOL_NAME = "bash"
 
@@ -267,7 +267,12 @@ class Agent:
         # selection by longest-common-prefix similarity), which can corrupt KV
         # state across independent requests that share a system prompt. The
         # nonce is constant within a run, so intra-conversation caching is kept.
-        if self.system_nonce and self._messages and self._messages[0].role == "system":
+        if (
+            self.system_nonce
+            and self._messages
+            and self._messages[0].role == "system"
+            and not (self._messages[0].content or "").startswith("[run:")  # continued run
+        ):
             sys0 = self._messages[0]
             nonce = f"[run:{uuid.uuid4().hex}]\n"
             self._messages[0] = sys0.model_copy(update={"content": nonce + (sys0.content or "")})

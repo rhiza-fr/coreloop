@@ -123,7 +123,7 @@ Agent(
 )
 ```
 
-`tools` accepts built-in names (`"read"`, `"ls"`, `"edit"`, `"grep"`, `"bash"`,
+`tools` accepts built-in names (`"read"`, `"ls"`, `"edit"`, `"write"`, `"grep"`, `"bash"`,
 `"web_search"`, `"web_fetch"`), names of `@tool`-registered functions, or `ToolInfo`
 objects. File tools are scoped to `root`; an unknown name raises `ValueError`. An agent
 has exactly the tools you list — there is no implicit inclusion of the global registry.

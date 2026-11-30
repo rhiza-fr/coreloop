@@ -4,6 +4,17 @@
 
 ### Added
 
+- **`write` tool**: writes a whole file atomically, creating it or replacing it. Small models
+  often fail to reproduce `old_text` exactly; `edit` now points them to `write` when they try
+  an empty `old_text` on an existing file.
+- **Default system prompt for CLI runs with tools.** When neither `--system` nor the profile
+  sets one, `core` sends a short prompt listing the enabled tools and rules for using them
+  (`write` for short files, exact `old_text` for `edit`, `bash` to check work, changes only
+  through tool calls). Before this, CLI runs sent no system message at all.
+- **Follow-up prompts in one-shot runs (`-p`).** A run that ends on an empty reply (usually a
+  malformed tool call the server dropped) or, with `write` or `edit` enabled, on a reply
+  containing a code block gets up to two follow-up prompts asking for a valid tool call.
+  Continued runs keep their system-prompt nonce instead of stacking a second one.
 - **herdr support** — when the interactive REPL runs inside a [herdr](https://herdr.dev) pane
   (`HERDR_ENV=1`), it reports its state through `$HERDR_BIN_PATH`: `idle` at the prompt,
   `working` during a turn, and releases the pane on exit (including Ctrl+C mid-turn). Reports

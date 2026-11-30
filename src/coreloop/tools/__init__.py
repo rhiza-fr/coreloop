@@ -6,6 +6,7 @@ from .edit import make_edit_tool
 from .grep import make_grep_tool
 from .ls import make_ls_tool
 from .read import make_read_tool
+from .write import make_write_tool
 
 
 def make_tools(
@@ -27,5 +28,6 @@ def make_tools(
         make_read_tool(root, max_lines=read_max_lines, max_bytes=read_max_bytes),
         make_ls_tool(root, max_entries=ls_max_entries),
         make_edit_tool(root, max_bytes=edit_max_bytes),
+        make_write_tool(root, max_bytes=edit_max_bytes),
         make_grep_tool(root, max_chars=search_max_chars, search_timeout=search_timeout),
     ]
