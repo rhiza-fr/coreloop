@@ -12,6 +12,20 @@
 - **`agent.ask(prompt, schema=None)`**: run the loop and return the final text, or a validated
   schema instance via one extra constrained call.
 - `run()`, `events()` and `start()` accept a prompt string.
+- **Retries**: requests that fail before streaming (HTTP 429/500/502/503/504, connection errors)
+  are re-sent with Retry-After or exponential backoff; `Agent(max_retries=2)`,
+  `AgentConfig.max_retries`, `complete(retries=2)`.
+- **History persistence**: `save_messages()` / `load_messages()` (JSONL).
+- Examples 15-19: step loop and approval gate, events and tracing, tool context and results,
+  images, memory with `prepare_messages` and saved history.
+
+### Changed
+
+- **Breaking**: `Agent` and `AgentConfig` no longer cache LLM responses by default
+  (`cache_dir=None`); pass `cache_dir` to enable. `complete()` still caches by default.
+- `tests/test_ollama_integration.py` reads its endpoint from `CORELOOP_TEST_OLLAMA_URL`.
+- pytest sets `asyncio_default_fixture_loop_scope`, silencing pytest-asyncio's deprecation
+  warning.
 
 ## [0.2.0] — 2026-11-30
 

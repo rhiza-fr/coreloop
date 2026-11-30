@@ -13,3 +13,8 @@ wheels/
 
 output/
 plans/
+
+# Files written by the examples
+example*_trace.jsonl
+example*_history.jsonl
+subagents.jsonl

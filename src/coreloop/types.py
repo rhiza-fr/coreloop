@@ -2,6 +2,7 @@
 
 import base64
 import mimetypes
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -123,6 +124,25 @@ class Message(BaseModel):
     meta: dict[str, Any] = Field(default_factory=dict)
     is_error: bool = False
     data: Any = None
+
+
+def save_messages(messages: Iterable[Message], path: str | Path) -> None:
+    """Write *messages* to *path* as JSONL (one message per line), replacing the file.
+
+    Everything round-trips through ``load_messages`` except tool ``data`` that is
+    not JSON-serialisable, which is saved as its ``repr``.
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("w", encoding="utf-8") as f:
+        for m in messages:
+            f.write(m.model_dump_json(exclude_none=True, fallback=repr) + "\n")
+
+
+def load_messages(path: str | Path) -> list[Message]:
+    """Read messages written by ``save_messages``."""
+    with Path(path).open(encoding="utf-8") as f:
+        return [Message.model_validate_json(line) for line in f if line.strip()]
 
 
 def _dump_messages(messages: list[Message]) -> list[dict]:

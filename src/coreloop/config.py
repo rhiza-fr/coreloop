@@ -13,7 +13,6 @@ Hooks are intentionally excluded -- they are stateful runtime objects, not confi
 """
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 
@@ -31,6 +30,7 @@ class AgentConfig:
     tool_timeout: float = 360.0
     llm_timeout: float = 300.0
     llm_extra_body: dict[str, Any] | None = None
-    cache_dir: str | None = str(Path.home() / ".cache" / "coreloop-llm-cache")
+    cache_dir: str | None = None
     system_nonce: bool = False
     trace: str | None = None
+    max_retries: int = 2

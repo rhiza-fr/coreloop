@@ -31,6 +31,8 @@ from .types import (
     ToolCall,
     ToolResult,
     Usage,
+    load_messages,
+    save_messages,
 )
 from .web_tools import make_web_tools
 
@@ -69,11 +71,13 @@ __all__ = [
     "complete",
     "get_tool",
     "list_tools",
+    "load_messages",
     "make_bash_tool",
     "make_grep_tool",
     "make_tools",
     "make_web_tools",
     "read_trace",
+    "save_messages",
     "to_strict_schema",
     "tool",
 ]

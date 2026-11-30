@@ -12,12 +12,14 @@ Built-in tools: path-scoped `read`, `ls`, `edit`, `grep`; a `bash` tool with
 best-effort guardrails (not a security sandbox — see below); optional `web_search`
 and `web_fetch` (via the `[web]` extra).
 
-- **Observability** — [hook into every stage of the loop](#hooks): before/after each turn, LLM call, and tool execution
-  — examples: [streaming](examples/example6_streaming.py) · [raw message stream](examples/example7_raw_messages.py) · [logging & timing hooks](examples/example8_hooks.py)
-- **Loop control** — [stop cleanly, abort immediately, or inject responses mid-run](#agent): `stop()`, `abort()`, `on_before_llm`
-  — examples: [lifecycle control](examples/example3_agent_lifecycle.py) · [intercept & replace results](examples/example9_intrusive_hooks.py)
-- **Extensibility** — [register custom async tools with `@tool`](#custom-tools): inferred JSON Schema, callable directly or by name
-  — examples: [custom tools](examples/example5_customtools.py) · [subagents](examples/example12_subagents.py)
+- **Observability** — [hook into every stage of the loop](#hooks) and [read typed events or a JSONL trace](#events-and-tracing): turns, tool calls, end reason, usage
+  — examples: [streaming](examples/example6_streaming.py) · [raw message stream](examples/example7_raw_messages.py) · [logging & timing hooks](examples/example8_hooks.py) · [events & trace](examples/example16_events_trace.py)
+- **Loop control** — [stop cleanly, abort immediately, inject responses, or drive the loop turn by turn](#agent): `stop()`, `abort()`, `step()`, `on_before_llm`
+  — examples: [lifecycle control](examples/example3_agent_lifecycle.py) · [intercept & replace results](examples/example9_intrusive_hooks.py) · [step loop & approval gate](examples/example15_step_loop.py)
+- **Extensibility** — [register custom tools with `@tool`](#custom-tools) (async or sync, with run context and structured results) and [use agents as tools](#subagents)
+  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py)
+- **Context and memory** — [shape what the LLM sees with `prepare_messages`](#hooks), [attach images](#images), [save and resume history](#saving-history)
+  — examples: [memory & persistence](examples/example19_memory.py) · [images](examples/example18_images.py)
 
 ## Install
 
@@ -122,8 +124,9 @@ Agent(
     llm_timeout: float = 300.0,           # asyncio wall for the entire LLM turn
     hooks: AgentHooks | list[AgentHooks] | None = None,
     llm_extra_body: dict | None = None,
-    cache_dir: Path | str | None = "~/.cache/coreloop-llm-cache",
+    cache_dir: Path | str | None = None,  # opt-in response cache
     trace: str | Path | Callable[[Event], None] | None = None,  # JSONL path or event sink
+    max_retries: int = 2,  # re-send on 429/5xx or connection errors before streaming
 )
 ```
 
@@ -513,11 +516,33 @@ extraction step.
 
 ## Caching
 
-LLM responses are disk-cached by default (`~/.cache/coreloop-llm-cache/`), keyed
-by SHA-256 of (model, messages, tools, extra_body). This replays identical requests
-without hitting the API — useful during development. Pass `cache_dir=None` to disable.
+`Agent` does not cache by default: an agent with side-effecting tools that replays a
+cached response would repeat the same tool calls. Pass `cache_dir` to enable a disk cache
+keyed by SHA-256 of (model, messages, tools, extra_body), which replays identical requests
+without hitting the API (useful in development and tests). Forks share the parent's cache.
+`complete()` (no tools) still caches in `~/.cache/coreloop-llm-cache/` by default; pass
+`cache_dir=None` to disable it there.
 
 ```python
-agent = Agent(model="...", cache_dir="/tmp/my-cache")  # custom location
-agent = Agent(model="...", cache_dir=None)  # disabled
+agent = Agent(model="...", cache_dir="~/.cache/coreloop-llm-cache")  # enable
+```
+
+## Retries
+
+A request that fails before streaming starts (HTTP 429, 500, 502, 503, 504, or a
+connection error) is re-sent up to `max_retries` times (default 2), waiting for
+`Retry-After` or 1, 2, 4... seconds (capped at 30). Errors after the first streamed chunk
+are not retried. `complete(..., retries=n)` does the same.
+
+## Saving history
+
+`save_messages(messages, path)` writes a conversation as JSONL and `load_messages(path)`
+reads it back, including `meta`, attachments, tool calls and tool `data` (non-JSON data
+is saved as its `repr`).
+
+```python
+from coreloop import load_messages, save_messages
+
+save_messages(agent.messages, "chat.jsonl")
+answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", content="Continue.")])
 ```
