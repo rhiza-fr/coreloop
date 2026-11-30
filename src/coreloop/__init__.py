@@ -21,6 +21,7 @@ from .structured import to_strict_schema
 from .tool_registry import RunContext, ToolInfo, clear_registry, get_tool, list_tools, tool
 from .tools import make_tools
 from .tools.bash import make_bash_tool
+from .tools.code import make_code_tool
 from .tools.grep import make_grep_tool
 from .types import (
     FunctionCall,
@@ -73,6 +74,7 @@ __all__ = [
     "list_tools",
     "load_messages",
     "make_bash_tool",
+    "make_code_tool",
     "make_grep_tool",
     "make_tools",
     "make_web_tools",

@@ -9,7 +9,8 @@ models; early exit via hooks and `stop()` makes high-throughput batch work fast 
 keeps token costs down.
 
 Built-in tools: path-scoped `read`, `ls`, `edit`, `grep`; a `bash` tool with
-best-effort guardrails (not a security sandbox — see below); optional `web_search`
+best-effort guardrails (not a security sandbox — see below); a `python` code-mode tool
+(also not a sandbox); optional `web_search`
 and `web_fetch` (via the `[web]` extra).
 
 - **Observability** — [hook into every stage of the loop](#hooks) and [read typed events or a JSONL trace](#events-and-tracing): turns, tool calls, end reason, usage
@@ -17,7 +18,7 @@ and `web_fetch` (via the `[web]` extra).
 - **Loop control** — [stop cleanly, abort immediately, inject responses, or drive the loop turn by turn](#agent): `stop()`, `abort()`, `step()`, `on_before_llm`
   — examples: [lifecycle control](examples/example3_agent_lifecycle.py) · [intercept & replace results](examples/example9_intrusive_hooks.py) · [step loop & approval gate](examples/example15_step_loop.py)
 - **Extensibility** — [register custom tools with `@tool`](#custom-tools) (async or sync, with run context and structured results) and [use agents as tools](#subagents)
-  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py)
+  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py) · [code mode](examples/example20_code_mode.py)
 - **Context and memory** — [shape what the LLM sees with `prepare_messages`](#hooks), [attach images](#images), [save and resume history](#saving-history)
   — examples: [memory & persistence](examples/example19_memory.py) · [images](examples/example18_images.py)
 
@@ -263,6 +264,29 @@ Message(
 The model must support vision. `content` stays a plain string, so code that reads
 messages is unaffected.
 
+## Code mode
+
+Add the built-in `"python"` tool (or `make_code_tool()`) and the model can write one Python
+script instead of many tool calls. Every other tool of the agent is a function in the
+script (keyword arguments, returns the result string, raises `ToolError` on failure).
+Each call goes back to the parent process and through the normal tool pipeline:
+validation, hooks (an `on_before_tool` policy can deny or rewrite it), `parallel_safe` and
+timeouts. Nested calls appear in the trace with ids like `call_abc:1`. Only what the
+script prints is returned to the LLM, so large intermediate results stay out of context.
+
+```python
+agent = Agent(model="...", tools=[list_items, stock_level, "python"], hooks=Policy())
+```
+
+`make_code_tool(name="python", tools=None, python=sys.executable, max_chars=20_000)`:
+`tools` limits which tools scripts may call. The agent's `tool_timeout` bounds the whole
+script, and the process is killed when it expires. Scripts run with `python -I` in the
+agent's `root`.
+
+> **`python` is not sandboxed.** The script runs with your user privileges and can read
+> and write files, start processes and use the network directly; only calls to the
+> agent's tools pass through hooks. Enable it only where you would enable `bash`.
+
 ## Built-in tools
 
 All file tools reject path traversal and are scoped to `root`.
@@ -274,6 +298,7 @@ All file tools reject path traversal and are scoped to `root`.
 | `edit` | Replace an exact string in a file; fails on ambiguous matches |
 | `grep` | Regex search via `rg`; supports `type`, `after_context`, `files_with_matches` |
 | `bash` | Run arbitrary shell commands via `bash -c`; kills the entire process group on timeout |
+| `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
 
 > **`bash` is not sandboxed.** It runs whatever the model sends with your full
 > user privileges. The `workdir` is scoped to `root`, but a command can still read,
