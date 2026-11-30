@@ -8,6 +8,12 @@ on:
 jobs:
   test:
     runs-on: python-test-image
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@v4
       - run: uv sync --frozen --all-extras
