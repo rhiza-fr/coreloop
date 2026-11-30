@@ -11,7 +11,7 @@ from ..tools import make_tools
 
 _FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-_BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {"bash"}
+_BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {"bash", "python"}
 _ALL_TOOL_NAMES = _BUILTIN_TOOL_NAMES | _WEB_TOOL_NAMES
 
 
@@ -63,6 +63,13 @@ def build_tools(
                 default_timeout=get_config("tool.bash.default_timeout", profile, 180),
                 max_timeout=get_config("tool.bash.max_timeout", profile, 300),
             )
+        )
+
+    if "python" in names:
+        from ..tools.code import make_code_tool
+
+        result.append(
+            make_code_tool(max_chars=get_config("tool.python.max_chars", profile, 20_000))
         )
 
     if names & _WEB_TOOL_NAMES:

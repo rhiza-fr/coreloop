@@ -15,6 +15,10 @@
 - **Retries**: requests that fail before streaming (HTTP 429/500/502/503/504, connection errors)
   are re-sent with Retry-After or exponential backoff; `Agent(max_retries=2)`,
   `AgentConfig.max_retries`, `complete(retries=2)`.
+- **Code mode**: the built-in `"python"` tool / `make_code_tool()` runs a model-written script in a
+  subprocess where the agent's other tools are functions; each call goes back through the
+  agent's tool pipeline (hooks apply) and is traced. Not a sandbox. CLI `--tools python`;
+  example 20.
 - **History persistence**: `save_messages()` / `load_messages()` (JSONL).
 - Examples 15-19: step loop and approval gate, events and tracing, tool context and results,
   images, memory with `prepare_messages` and saved history.

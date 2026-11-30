@@ -41,6 +41,7 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "coreloop-llm-cache"
 _FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 _BASH_TOOL_NAME = "bash"
+_CODE_TOOL_NAME = "python"
 
 _SCHEMA_PROMPT = (
     "Give your final answer to the task above as JSON matching the required schema. "
@@ -90,6 +91,10 @@ def _resolve_tools(
 
                 web_tools = {t.name: t for t in make_web_tools()}
             resolved[name] = web_tools[name]
+        elif name == _CODE_TOOL_NAME:
+            from .tools.code import make_code_tool
+
+            resolved[name] = make_code_tool()
         elif name == _BASH_TOOL_NAME:
             if bash_tool is None:
                 from .tools.bash import make_bash_tool
@@ -99,7 +104,9 @@ def _resolve_tools(
         else:
             info = get_tool(name)
             if info is None:
-                builtins = ", ".join(sorted(_FILE_TOOL_NAMES | _WEB_TOOL_NAMES | {_BASH_TOOL_NAME}))
+                builtins = ", ".join(
+                    sorted(_FILE_TOOL_NAMES | _WEB_TOOL_NAMES | {_BASH_TOOL_NAME, _CODE_TOOL_NAME})
+                )
                 raise ValueError(
                     f"Unknown tool {name!r}. Built-ins: {builtins}; or register one with @tool."
                 )
