@@ -42,10 +42,12 @@ agent = Agent(
     root="/tmp/sandbox",
 )
 
+
 async def main():
     async for msg in agent.run([Message(role="user", content="What files are here?")]):
         if msg.role == "assistant" and not msg.partial and msg.content:
             print(msg.content)
+
 
 asyncio.run(main())
 ```
@@ -142,6 +144,10 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | `stop_reason` | Reason given to `stop()` (`"aborted"` after `abort()`), else `None` |
 | `last_run` | `RunEnd` of the last `run()`/`events()`: `reason`, `usage`, `error` |
 | `run_id` | Id of the current or last run; tags every event |
+| `turn` | Index of the current or last turn (1-based) |
+| `run_usage` | Live token usage of the current run |
+| `tools` | Mutable `dict[str, ToolInfo]` of the tools offered to the LLM |
+| `add_tools(*tools)` | Add tools by name or `ToolInfo` |
 | `abort()` | Cancel immediately; `on_after_agent` is not called |
 | `reset()` | Clear history and stop flag |
 | `stopped` | `True` after `stop()` or `abort()` |
@@ -214,8 +220,9 @@ print(agent.last_run.reason, agent.last_run.usage)
 ```python
 from coreloop import ImagePart
 
-Message(role="user", content="What is in this picture?",
-        attachments=[ImagePart.from_path("photo.jpg")])   # or ImagePart.from_url(url)
+Message(
+    role="user", content="What is in this picture?", attachments=[ImagePart.from_path("photo.jpg")]
+)  # or ImagePart.from_url(url)
 ```
 
 The model must support vision. `content` stays a plain string, so code that reads
@@ -258,11 +265,14 @@ docker run -d -p 8080:8080 searxng/searxng
 ```python
 from coreloop import tool
 
+
 @tool
 async def read_env(name: str) -> str:
     """Read an environment variable."""
     import os
+
     return os.environ.get(name, "(not set)")
+
 
 # Attach by name or pass the ToolInfo object directly
 agent = Agent(model="...", tools=["read_env"])
@@ -275,25 +285,57 @@ warning. Override name or description:
 
 ```python
 @tool(name="my_read", description="Read a local file")
-async def _impl(path: str) -> str:
-    ...
+async def _impl(path: str) -> str: ...
 
-@tool(allow_override=True)   # re-register if a tool with that name already exists
-async def read_env(name: str) -> str:
-    ...
+
+@tool(allow_override=True)  # re-register if a tool with that name already exists
+async def read_env(name: str) -> str: ...
 ```
 
 The decorated object is both a `ToolInfo` and directly callable (`await my_tool(...)`
 works alongside registration).
+
+**Sync tools.** A plain `def` works too; it runs in a worker thread so it does not block
+the loop. On timeout the thread is abandoned, not killed.
+
+**Run context.** Annotate a parameter as `RunContext` to receive the run: it is left out of
+the schema and filled in by the agent.
+
+```python
+from coreloop import RunContext, ToolResult, tool
+
+
+@tool
+async def search(query: str, ctx: RunContext) -> ToolResult:
+    """Search the index."""
+    hits = index.search(query)
+    if not hits:
+        ctx.agent.stop("nothing_found")  # also: ctx.call.id, ctx.run_id, ctx.turn, ctx.usage
+    return ToolResult(content=format_hits(hits), data=hits, is_error=not hits)
+```
+
+**Structured results.** Return a `ToolResult` instead of a string: `content` is what the
+LLM sees, `data` stays on the tool message for your code, and `is_error` flags failure.
+Validation errors, timeouts and exceptions set `is_error` too. Both are on the tool
+`Message` and the `ToolEnd` event; neither is sent to the API.
+
+**Concurrency.** Tool calls from one LLM turn run in parallel. Pass
+`@tool(parallel_safe=False)` for tools that must not overlap; unsafe calls run one at a
+time in call order while safe ones stay parallel. The built-in `edit` and `bash` are
+unsafe.
+
+**Changing the tool set.** `agent.tools` is a plain `dict[str, ToolInfo]`; change it
+between turns (for example in `on_before_turn`) to vary what the LLM is offered.
+`agent.add_tools("read", my_tool)` resolves names like the constructor does.
 
 Registry helpers:
 
 ```python
 from coreloop import list_tools, get_tool, clear_registry
 
-list_tools()          # list[ToolInfo] — all globally registered tools
+list_tools()  # list[ToolInfo] — all globally registered tools
 get_tool("read_env")  # ToolInfo | None
-clear_registry()      # remove all tools (useful in tests)
+clear_registry()  # remove all tools (useful in tests)
 ```
 
 ## Hooks
@@ -303,10 +345,12 @@ Subclass `AgentHooks` to observe or intercept any stage of the loop:
 ```python
 from coreloop import AgentHooks
 
+
 class LogHook(AgentHooks):
     async def on_before_tool(self, agent, name, args, call):
         print(f"→ {name}({args}) [{call.id}]")
         return None  # None = run the tool
+
 
 agent = Agent(..., hooks=LogHook())
 agent = Agent(..., hooks=[LogHook(), MaxTurnsHook(10)])  # a list composes hooks in order
@@ -321,9 +365,9 @@ prepare_messages → return list[Message] to send instead of the history (histor
   <LLM streams>
 on_after_llm    → return Message to replace before appending to history
   for each tool (in parallel):
-    on_before_tool  → str: inject result; Deny(reason): refuse; Rewrite(args): change args
+    on_before_tool  → str/ToolResult: inject result; Deny(reason): refuse; Rewrite(args): change args
       <tool runs>
-    on_after_tool   → return str to replace result in history
+    on_after_tool   → return str/ToolResult to replace result in history
 on_after_turn
 ```
 
@@ -389,9 +433,11 @@ via `response_format: {"type": "json_schema"}` and validated before it is return
 from pydantic import BaseModel
 from coreloop import complete
 
+
 class Triage(BaseModel):
     category: str
     urgent: bool
+
 
 result = await complete("Kettle broke again.", model="qwen3:8b", schema=Triage)
 # -> Triage(category='...', urgent=True)
@@ -430,6 +476,8 @@ extraction step.
 | `duration` | `float \| None` | Seconds elapsed for the LLM turn or tool call |
 | `timestamp` | `datetime` | UTC creation time |
 | `meta` | `dict` | Application data (tags, provenance). Not sent to the API. |
+| `is_error` | `bool` | Tool messages: the call failed. Not sent to the API. |
+| `data` | `Any` | Tool messages: `ToolResult.data`. Not sent to the API. |
 
 ## Caching
 
@@ -439,5 +487,5 @@ without hitting the API — useful during development. Pass `cache_dir=None` to 
 
 ```python
 agent = Agent(model="...", cache_dir="/tmp/my-cache")  # custom location
-agent = Agent(model="...", cache_dir=None)             # disabled
+agent = Agent(model="...", cache_dir=None)  # disabled
 ```

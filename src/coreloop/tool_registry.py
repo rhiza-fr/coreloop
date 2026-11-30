@@ -4,9 +4,38 @@ import inspect
 import types
 import typing
 import warnings
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, overload
+from typing import TYPE_CHECKING, Any, overload
+
+from .types import ToolCall, Usage
+
+if TYPE_CHECKING:
+    from .agent import Agent
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """Passed to a tool that declares a parameter annotated ``RunContext``.
+
+    The parameter is left out of the tool's JSON Schema; the agent fills it in::
+
+        @tool
+        async def delegate(task: str, ctx: RunContext) -> str:
+            ctx.agent.stop("handed off")   # or read ctx.call.id, ctx.run_id, ...
+    """
+
+    agent: "Agent"
+    call: ToolCall
+    run_id: str
+    """Id of the run this call belongs to."""
+    turn: int
+    """Index of the turn this call belongs to (1-based)."""
+
+    @property
+    def usage(self) -> Usage:
+        """The run's live token usage; add a subagent's usage here to roll it up."""
+        return self.agent.run_usage
 
 
 @dataclass
@@ -16,10 +45,15 @@ class ToolInfo:
     name: str
     description: str
     parameters: dict[str, Any]  # JSON Schema
-    fn: Callable[..., Coroutine[Any, Any, str]]
-    """The async callable that executes this tool."""
+    fn: Callable[..., Any]
+    """The callable that executes this tool: async, or sync (run in a thread).
+    Returns a str (or anything str() accepts) or a ToolResult."""
+    context_param: str | None = None
+    """Name of the parameter that receives the RunContext, if any."""
+    parallel_safe: bool = True
+    """False: never run at the same time as another unsafe call of the same agent."""
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Coroutine[Any, Any, str]:
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Invoke the wrapped tool function.
 
         ``@tool`` returns the ``ToolInfo``, so making it callable keeps the
@@ -33,10 +67,26 @@ class ToolInfo:
 _TOOL_REGISTRY: dict[str, ToolInfo] = {}
 
 
+def _is_context_hint(hint: Any) -> bool:
+    if hint is RunContext:
+        return True
+    return isinstance(hint, str) and hint.rsplit(".", 1)[-1] == "RunContext"
+
+
+def _context_param(fn: Callable) -> str | None:
+    """Name of *fn*'s parameter annotated RunContext, or None."""
+    hints = getattr(fn, "__annotations__", {}) or {}
+    return next((k for k, v in hints.items() if k != "return" and _is_context_hint(v)), None)
+
+
 def _infer_parameters(fn: Callable) -> dict[str, Any]:
-    """Build a JSON Schema for *fn* from its type annotations."""
+    """Build a JSON Schema for *fn* from its type annotations.
+
+    A parameter annotated ``RunContext`` is injected by the agent and left out.
+    """
     sig = inspect.signature(fn)
     hints = {k: v for k, v in (getattr(fn, "__annotations__", {}) or {}).items() if k != "return"}
+    ctx_name = _context_param(fn)
 
     properties: dict[str, dict[str, Any]] = {}
     required: list[str] = []
@@ -46,6 +96,8 @@ def _infer_parameters(fn: Callable) -> dict[str, Any]:
             continue
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue  # *args, **kwargs not supported yet
+        if name == ctx_name:
+            continue
         if param.default is inspect.Parameter.empty:
             required.append(name)
         type_hint = hints.get(name)
@@ -107,11 +159,12 @@ def _pytype_to_jsonschema(tp: type) -> dict[str, Any]:
 
 @overload
 def tool(
-    fn: Callable[..., Coroutine[Any, Any, str]],
+    fn: Callable[..., Any],
     *,
     name: str | None = None,
     description: str | None = None,
     allow_override: bool = False,
+    parallel_safe: bool = True,
 ) -> ToolInfo:
     """Use as @tool directly on a function."""
 
@@ -122,18 +175,20 @@ def tool(
     name: str | None = None,
     description: str | None = None,
     allow_override: bool = False,
-) -> Callable[[Callable[..., Coroutine[Any, Any, str]]], ToolInfo]:
+    parallel_safe: bool = True,
+) -> Callable[[Callable[..., Any]], ToolInfo]:
     """Use as @tool(...) with keyword arguments."""
 
 
 def tool(
-    fn: Callable[..., Coroutine[Any, Any, str]] | None = None,
+    fn: Callable[..., Any] | None = None,
     *,
     name: str | None = None,
     description: str | None = None,
     allow_override: bool = False,
-) -> ToolInfo | Callable[[Callable[..., Coroutine[Any, Any, str]]], ToolInfo]:
-    """Decorator to register an async function as a tool.
+    parallel_safe: bool = True,
+) -> ToolInfo | Callable[[Callable[..., Any]], ToolInfo]:
+    """Decorator to register a function (async, or sync to run in a thread) as a tool.
 
     Usage::
 
@@ -145,11 +200,15 @@ def tool(
         async def my_read(path: str) -> str:
             ...
 
+    Pass ``parallel_safe=False`` for tools that must not run concurrently with
+    other unsafe calls (they then run one at a time, in call order). Annotate a
+    parameter as ``RunContext`` to receive the run context.
+
     Raises ``ValueError`` if a tool with the same name is already registered,
     unless ``allow_override=True`` is passed.
     """
 
-    def register(f: Callable[..., Coroutine[Any, Any, str]]) -> ToolInfo:
+    def register(f: Callable[..., Any]) -> ToolInfo:
         """Build and register a ToolInfo for the decorated function."""
         tool_name = name or getattr(f, "__name__", "")
         if tool_name in _TOOL_REGISTRY and not allow_override:
@@ -163,6 +222,8 @@ def tool(
             description=tool_desc,
             parameters=_infer_parameters(f),
             fn=f,
+            context_param=_context_param(f),
+            parallel_safe=parallel_safe,
         )
         _TOOL_REGISTRY[tool_name] = info
         return info

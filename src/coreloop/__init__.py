@@ -18,11 +18,20 @@ from .events import (
 )
 from .hooks import AgentHooks, Deny, HookChain, HookError, MaxTurnsHook, Rewrite, ToolDecision
 from .structured import to_strict_schema
-from .tool_registry import ToolInfo, clear_registry, get_tool, list_tools, tool
+from .tool_registry import RunContext, ToolInfo, clear_registry, get_tool, list_tools, tool
 from .tools import make_tools
 from .tools.bash import make_bash_tool
 from .tools.grep import make_grep_tool
-from .types import FunctionCall, ImagePart, ImageUrl, Message, Role, ToolCall, Usage
+from .types import (
+    FunctionCall,
+    ImagePart,
+    ImageUrl,
+    Message,
+    Role,
+    ToolCall,
+    ToolResult,
+    Usage,
+)
 from .web_tools import make_web_tools
 
 __all__ = [
@@ -43,12 +52,14 @@ __all__ = [
     "Message",
     "Rewrite",
     "Role",
+    "RunContext",
     "RunEnd",
     "RunStart",
     "ToolCall",
     "ToolDecision",
     "ToolEnd",
     "ToolInfo",
+    "ToolResult",
     "ToolStart",
     "Turn",
     "TurnEnd",
@@ -67,4 +78,4 @@ __all__ = [
     "tool",
 ]
 
-__version__ = "0.1.6"
+__version__ = "0.2.0"

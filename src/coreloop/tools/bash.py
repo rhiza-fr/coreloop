@@ -169,7 +169,7 @@ def make_bash_tool(
 
         return output.rstrip("\n")
 
-    return _make_tool_info(bash)
+    return _make_tool_info(bash, parallel_safe=False)
 
 
 # ---------------------------------------------------------------------------

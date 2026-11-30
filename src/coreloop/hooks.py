@@ -27,12 +27,12 @@ Hooks fire in this order during a single agent.run() call:
         if the LLM requested tool calls:
             for each tool (in parallel):
                 on_before_tool(agent, name, args, call) -> ToolDecision
-                    # None: run the tool. str: inject it as the result (tool
-                    # is skipped). Deny(reason): refuse the call. Rewrite(args):
+                    # None: run the tool. str or ToolResult: inject it as the
+                    # result (tool is skipped). Deny(reason): refuse the call. Rewrite(args):
                     # run the tool with these arguments instead.
                 <tool executes>
-                on_after_tool(agent, name, args, result, call) -> str | None
-                    # Return a str to replace the result in conversation history.
+                on_after_tool(agent, name, args, result, call) -> str | ToolResult | None
+                    # Return a str or ToolResult to replace the result in history.
                     # Return None to use the result as-is.
 
         on_after_turn(agent)            # fires every turn, with or without tools
@@ -64,6 +64,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from .types import ToolResult
+
 if TYPE_CHECKING:
     from .agent import Agent
     from .types import Message, ToolCall
@@ -89,7 +91,7 @@ class Rewrite:
     args: dict[str, Any]
 
 
-type ToolDecision = str | Deny | Rewrite | None
+type ToolDecision = str | ToolResult | Deny | Rewrite | None
 
 
 class AgentHooks:
@@ -143,19 +145,20 @@ class AgentHooks:
         *call* is the LLM's ToolCall; use ``call.id`` to correlate with
         on_after_tool when tools run in parallel.
 
-        Return None to run the tool, a str to inject as the result (the tool
-        is skipped), ``Deny(reason)`` to refuse the call, or ``Rewrite(args)``
+        Return None to run the tool, a str or ``ToolResult`` to inject as the
+        result (the tool is skipped), ``Deny(reason)`` to refuse the call, or ``Rewrite(args)``
         to run it with different arguments (validated against the schema).
         """
         return None
 
     async def on_after_tool(
         self, agent: Agent, name: str, args: dict[str, Any], result: str, call: ToolCall
-    ) -> str | None:
+    ) -> str | ToolResult | None:
         """Called after a tool executes (or is injected or denied) with its result.
 
-        *args* are the arguments the tool ran with (after any Rewrite).
-        Return a str to replace the result that gets appended to conversation
+        *result* is the text the LLM will see; *args* are the arguments the tool
+        ran with (after any Rewrite). Return a str (keeps the original
+        ``is_error``/``data``) or a ``ToolResult`` to replace the result in
         history.  Return None to use the result as-is.
         """
         return None
@@ -259,13 +262,12 @@ class HookChain(AgentHooks):
 
     async def on_after_tool(
         self, agent: Agent, name: str, args: dict[str, Any], result: str, call: ToolCall
-    ) -> str | None:
+    ) -> str | ToolResult | None:
         """Pipe the result through every hook."""
-        current: str | None = None
+        current: str | ToolResult | None = None
         for h in self.hooks:
-            r = await _safe_hook(
-                h, "on_after_tool", agent, name, args, result if current is None else current, call
-            )
+            text = result if current is None else _content(current)
+            r = await _safe_hook(h, "on_after_tool", agent, name, args, text, call)
             if r is not None:
                 current = r
         return current
@@ -295,6 +297,10 @@ class MaxTurnsHook(AgentHooks):
         self._turns += 1
         if self._turns >= self._n:
             agent.stop("max_turns")
+
+
+def _content(value: str | ToolResult) -> str:
+    return value.content if isinstance(value, ToolResult) else value
 
 
 def as_hooks(hooks: AgentHooks | Sequence[AgentHooks] | None) -> AgentHooks:

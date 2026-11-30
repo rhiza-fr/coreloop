@@ -1,14 +1,15 @@
 """Tool execution -- argument validation, timeout handling, and error formatting."""
 
 import asyncio
+import inspect
 import json
 import logging
 import time
 from typing import TYPE_CHECKING, Any
 
 from .hooks import Deny, Rewrite, _safe_hook
-from .tool_registry import ToolInfo
-from .types import ToolCall
+from .tool_registry import RunContext, ToolInfo
+from .types import ToolCall, ToolResult
 
 if TYPE_CHECKING:
     from .agent import Agent
@@ -16,14 +17,30 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, str, float]:
+def _error(text: str) -> ToolResult:
+    return ToolResult(content=text, is_error=True)
+
+
+async def _after(
+    agent: "Agent", name: str, args: dict[str, Any], result: ToolResult, tc: ToolCall
+) -> ToolResult:
+    """Run on_after_tool; a str replacement keeps the original is_error/data."""
+    r = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result.content, tc)
+    if isinstance(r, ToolResult):
+        return r
+    if isinstance(r, str):
+        return result.model_copy(update={"content": r})
+    return result
+
+
+async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, ToolResult, float]:
     """Execute a single tool call and return (call, result, duration)."""
     name = tc.function.name
     try:
         args: dict[str, Any] = json.loads(tc.function.arguments) if tc.function.arguments else {}
     except json.JSONDecodeError as exc:
         logger.warning("Failed to parse arguments for tool '%s': %s", name, exc)
-        return tc, f"Error: failed to parse arguments for '{name}': {exc}", 0.0
+        return tc, _error(f"Error: failed to parse arguments for '{name}': {exc}"), 0.0
 
     decision = await _safe_hook(agent.hooks, "on_before_tool", agent, name, args, tc)
     if isinstance(decision, Rewrite):
@@ -32,58 +49,77 @@ async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, str, float]
         decision = None
     if isinstance(decision, Deny):
         logger.debug("Tool '%s' denied by on_before_tool hook: %s", name, decision.reason)
-        decision = f"Error: tool '{name}' denied: {decision.reason}"
+        decision = _error(f"Error: tool '{name}' denied: {decision.reason}")
     if decision is not None:
         logger.debug("Tool '%s' result injected by on_before_tool hook", name)
-        replacement = await _safe_hook(
-            agent.hooks, "on_after_tool", agent, name, args, decision, tc
-        )
-        return tc, replacement if replacement is not None else decision, 0.0
+        injected = decision if isinstance(decision, ToolResult) else ToolResult(content=decision)
+        return tc, await _after(agent, name, args, injected, tc), 0.0
 
     info = agent._resolve_tool(name)
     if info is None:
         logger.warning("Unknown tool requested: '%s'", name)
-        result = (
+        result = _error(
             f"Error: unknown tool '{name}'. "
             f"Available tools: {', '.join(t.name for t in agent._all_tools())}"
         )
-        replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result, tc)
-        return tc, replacement if replacement is not None else result, 0.0
+        return tc, await _after(agent, name, args, result, tc), 0.0
 
     logger.debug("Tool call: %s(%s)", name, json.dumps(args, ensure_ascii=False) if args else "")
+    ctx = RunContext(agent=agent, call=tc, run_id=agent.run_id, turn=agent.turn)
     t0 = time.perf_counter()
-    result = await run_tool(info, args, agent.tool_timeout)
+    if info.parallel_safe:
+        result = await run_tool(info, args, agent.tool_timeout, ctx)
+    else:
+        async with agent._serial_lock:
+            result = await run_tool(info, args, agent.tool_timeout, ctx)
     duration = time.perf_counter() - t0
     logger.debug("Tool '%s' completed in %.2fs", name, duration)
 
-    replacement = await _safe_hook(agent.hooks, "on_after_tool", agent, name, args, result, tc)
-    if replacement is not None:
-        result = replacement
-    return tc, result, duration
+    return tc, await _after(agent, name, args, result, tc), duration
 
 
-async def run_tool(info: ToolInfo, args: dict[str, Any], timeout: float) -> str:
-    """Validate arguments and execute a tool with timeout."""
+async def _call(info: ToolInfo, args: dict[str, Any]) -> Any:
+    """Await an async tool; run a sync one in a worker thread."""
+    if inspect.iscoroutinefunction(info.fn):
+        return await info.fn(**args)
+    result = await asyncio.to_thread(info.fn, **args)
+    if inspect.isawaitable(result):  # a sync callable that returned a coroutine
+        result = await result
+    return result
+
+
+async def run_tool(
+    info: ToolInfo, args: dict[str, Any], timeout: float, ctx: RunContext | None = None
+) -> ToolResult:
+    """Validate arguments and execute a tool with timeout.
+
+    A sync tool runs in a worker thread; on timeout the thread is abandoned,
+    not killed, so it may still finish in the background.
+    """
     allowed = set(info.parameters.get("properties", {}).keys())
     required = set(info.parameters.get("required", []))
     missing = required - set(args.keys())
     unknown = set(args.keys()) - allowed
     if missing:
-        return f"Error: tool '{info.name}' missing required arguments: {', '.join(sorted(missing))}"
+        return _error(
+            f"Error: tool '{info.name}' missing required arguments: {', '.join(sorted(missing))}"
+        )
     if unknown:
-        return (
+        return _error(
             f"Error: tool '{info.name}' received unexpected arguments: {', '.join(sorted(unknown))}"
         )
+    if info.context_param is not None:
+        args = {**args, info.context_param: ctx}
 
     try:
         async with asyncio.timeout(timeout):
-            result = await info.fn(**args)
-        return str(result)
+            result = await _call(info, args)
     except TimeoutError:
         logger.error("Tool '%s' timed out after %.1fs", info.name, timeout)
-        return f"Error: tool '{info.name}' timed out after {timeout}s"
+        return _error(f"Error: tool '{info.name}' timed out after {timeout}s")
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 -- tool failures are reported to the LLM, not raised
         logger.error("Tool '%s' raised %s: %s", info.name, type(exc).__name__, exc)
-        return f"Error in tool '{info.name}': {exc}"
+        return _error(f"Error in tool '{info.name}': {exc}")
+    return result if isinstance(result, ToolResult) else ToolResult(content=str(result))

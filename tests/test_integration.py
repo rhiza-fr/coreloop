@@ -181,7 +181,7 @@ async def test_registered_tool_executes():
     info = get_tool("read")
     assert info is not None
     result = await run_tool(info, {"path": "foo.txt"}, timeout=5.0)
-    assert result == "contents of foo.txt"
+    assert result.content == "contents of foo.txt"
 
 
 # -- Serialization test -----------------------------------------

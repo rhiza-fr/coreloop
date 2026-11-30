@@ -1,13 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] — 2026-11-30
 
 ### Breaking
 
 - `Message.role` is now `Literal["system", "user", "assistant", "tool"]`; other values fail
   validation.
+- The built-in `edit` and `bash` tools are `parallel_safe=False`: several calls in one turn now
+  run one at a time instead of concurrently.
 - `MaxTurnsHook` stops with reason `"max_turns"` (`agent.stop_reason`), not a bare `stop()`.
-
 - `on_before_tool` and `on_after_tool` take a trailing `call: ToolCall` argument
   (`on_before_tool(agent, name, args, call)`, `on_after_tool(agent, name, args, result, call)`),
   so parallel calls can be correlated by `call.id`. Add the parameter to existing hooks.
@@ -32,13 +33,26 @@
   token usage; `stop(reason)` sets a custom reason; `agent.stop_reason`, `agent.run_id`.
 - **Tracing**: `Agent(trace="run.jsonl")` (or any callable) receives every event; CLI `--trace PATH`;
   `AgentConfig.trace` and profile key `trace`; `read_trace()` loads a trace.
+- **Run context**: a tool parameter annotated `RunContext` receives the agent, the `ToolCall`,
+  `run_id`, `turn` and the run's live usage; it is left out of the tool schema.
+- **Sync tools**: plain `def` tools run in a worker thread.
+- **`parallel_safe`**: `@tool(parallel_safe=False)` serialises a tool's calls within an agent.
+- **`ToolResult`**: tools (and `on_before_tool`/`on_after_tool` hooks) may return
+  `ToolResult(content, data, is_error)`; tool messages carry `is_error` and `data`, which are
+  never sent to the API. Validation errors, timeouts and exceptions set `is_error`.
+- **Mutable tool set**: `agent.tools` is a public dict; `agent.add_tools()`; `agent.turn`,
+  `agent.run_usage`.
 - **Images**: `Message.attachments` with `ImagePart.from_path()` / `from_url()`, sent as content parts.
-
 - **herdr support** — when the interactive REPL runs inside a [herdr](https://herdr.dev) pane
   (`HERDR_ENV=1`), it reports its state through `$HERDR_BIN_PATH`: `idle` at the prompt,
   `working` during a turn, and releases the pane on exit (including Ctrl+C mid-turn). Reports
   are fire-and-forget and failures are ignored. Outside herdr nothing happens. One-shot `-p`
   mode does not report, and no resume command is sent yet.
+
+### Fixed
+
+- `abort()` no longer leaks its cancellation into the caller when the loop ends before the
+  cancel is delivered (for example, abort from a hook with no await after it).
 
 ## [0.1.6] — 2026-10-12
 
