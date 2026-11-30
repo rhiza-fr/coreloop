@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sys
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -419,7 +420,7 @@ class Agent:
         finally:
             if not self._aborted:
                 await _safe_hook(self.hooks, "on_after_agent", self)
-            self._release_task()
+            await self._release_task()
         yield self._finish(reason)
 
     async def step(self, *, usage: Usage | None = None) -> Turn:
@@ -485,17 +486,26 @@ class Agent:
         )
         return self._emit(self._end)
 
-    def _release_task(self) -> None:
+    async def _release_task(self) -> None:
         """Forget the current task and withdraw abort()'s cancel request.
 
         abort() cancels the task; when the loop swallows that (or ends before the
         cancel is delivered), uncancel it so it does not leak into the caller.
+        Before Python 3.13, uncancel() leaves an undelivered cancel pending, so
+        absorb it here with one checkpoint.
         """
         task = self._current_task
-        if self._cancel_requested and task is not None and task.cancelling():
-            task.uncancel()
+        withdraw = self._cancel_requested and task is not None and task.cancelling() > 0
         self._cancel_requested = False
         self._current_task = None
+        if not withdraw or task is None:
+            return
+        task.uncancel()
+        if sys.version_info < (3, 13):
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                pass
 
     async def _guarded(self, gen: AsyncIterator[Event]) -> AsyncIterator[Event]:
         """Drive *gen* as the current task so abort() can cancel it; swallow that cancel."""
@@ -507,7 +517,7 @@ class Agent:
             if not self._aborted:
                 raise
         finally:
-            self._release_task()
+            await self._release_task()
 
     async def _turn(self, usage: Usage | None, turn: Turn) -> AsyncIterator[Event]:
         """One turn, streamed; fills *turn* as it goes."""

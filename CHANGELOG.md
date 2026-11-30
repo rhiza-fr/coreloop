@@ -52,7 +52,14 @@
 ### Fixed
 
 - `abort()` no longer leaks its cancellation into the caller when the loop ends before the
-  cancel is delivered (for example, abort from a hook with no await after it).
+  cancel is delivered (for example, abort from a hook with no await after it), on Python 3.12
+  as well as 3.13+.
+- herdr reports no longer share a `--seq` when sent within one clock tick (Windows before
+  Python 3.13), which made herdr drop the later report.
+
+### Changed
+
+- CI runs the test suite on Python 3.12, 3.13 and 3.14.
 
 ## [0.1.6] — 2026-10-12
 
