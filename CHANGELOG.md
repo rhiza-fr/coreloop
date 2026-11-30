@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- GitHub workflows use Node 24 actions: `actions/checkout@v7`, `actions/setup-python@v7`,
+  `actions/upload-artifact@v7`, `actions/download-artifact@v8` and `astral-sh/setup-uv@v7`;
+  the publish workflow no longer needs `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`.
+
 ## [0.2.0] — 2026-11-30
 
 ### Breaking
