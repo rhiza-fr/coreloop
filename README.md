@@ -16,9 +16,9 @@ and `web_fetch` (via the `[web]` extra).
 - **Observability** — [hook into every stage of the loop](#hooks) and [read typed events or a JSONL trace](#events-and-tracing): turns, tool calls, end reason, usage
   — examples: [streaming](examples/example6_streaming.py) · [raw message stream](examples/example7_raw_messages.py) · [logging & timing hooks](examples/example8_hooks.py) · [events & trace](examples/example16_events_trace.py)
 - **Loop control** — [stop cleanly, abort immediately, inject responses, or drive the loop turn by turn](#agent): `stop()`, `abort()`, `step()`, `on_before_llm`
-  — examples: [lifecycle control](examples/example3_agent_lifecycle.py) · [intercept & replace results](examples/example9_intrusive_hooks.py) · [step loop & approval gate](examples/example15_step_loop.py)
+  — examples: [lifecycle control](examples/example3_agent_lifecycle.py) · [intercept & replace results](examples/example9_intrusive_hooks.py) · [step loop & approval gate](examples/example15_step_loop.py) · [tool policy & fail-closed hooks](examples/example22_policy.py)
 - **Extensibility** — [register custom tools with `@tool`](#custom-tools) (async or sync, with run context and structured results) and [use agents as tools](#subagents)
-  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py) · [code mode](examples/example20_code_mode.py)
+  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py) · [code mode](examples/example20_code_mode.py) · [code mode driving subagents](examples/example21_orchestrator.py)
 - **Context and memory** — [shape what the LLM sees with `prepare_messages`](#hooks), [attach images](#images), [save and resume history](#saving-history)
   — examples: [memory & persistence](examples/example19_memory.py) · [images](examples/example18_images.py)
 
@@ -232,8 +232,8 @@ tagged with `run_id`, `turn` and `time`:
 RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
 ```
 
-`ToolStart` arrives before the tool runs; `TurnEnd.assistant` is the message stored in
-history (after `on_after_llm`); `RunStart` carries `depth`, `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
+`ToolStart` arrives before the tool runs; `LLMEnd.message` and `TurnEnd.assistant` are the
+message stored in history (after `on_after_llm`), so `run()` yields hook replacements; `RunStart` carries `depth`, `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
 `"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
 the run's summed `usage`, and `error`. `step()` emits the turn events only.
 
@@ -318,7 +318,7 @@ docker run -d -p 8080:8080 searxng/searxng
 | Tool | Description |
 |------|-------------|
 | `web_search` | Search via SearXNG; returns titles, URLs, snippets; supports `max_results`, `domain_filter`, `recency` |
-| `web_fetch` | Fetch a URL; `extract_mode`: `markdown` (default), `raw`, `metadata` |
+| `web_fetch` | Fetch a URL; `extract_mode`: `markdown` (default), `raw`, `metadata`. Output is capped at 100 000 chars (raw: 50 000); `make_web_tools(max_chars=...)` or `[config.tool.web_fetch] max_chars` lowers it for small-context models |
 
 ## Custom tools
 
@@ -529,7 +529,7 @@ extraction step.
 | `tool_calls` | `list[ToolCall] \| None` | Tool calls emitted by the assistant |
 | `tool_call_id` | `str \| None` | Links a `"tool"` message to its call |
 | `name` | `str \| None` | Tool name on `role="tool"` messages |
-| `reasoning` | `str \| None` | Thinking-model scratchpad (Qwen3, DeepSeek). Not sent back to the API. |
+| `reasoning` | `str \| None` | Thinking-model scratchpad (Qwen3, DeepSeek). Not sent back to the API. A final message with only reasoning (no content, no tool calls) takes it as `content` and gets `meta["content_from_reasoning"] = True`. |
 | `partial` | `bool` | `True` for streaming delta chunks |
 | `usage` | `Usage \| None` | Token counts from the model |
 | `model` | `str \| None` | Model name reported by the API |

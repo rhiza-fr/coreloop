@@ -76,7 +76,10 @@ def build_tools(
         try:
             from ..web_tools import make_web_tools
 
-            web_tools = make_web_tools(searxng_url=searxng_url)
+            web_tools = make_web_tools(
+                searxng_url=searxng_url,
+                max_chars=get_config("tool.web_fetch.max_chars", profile, None),
+            )
         except ImportError:
             typer.echo(
                 "To use web_search or web_fetch, install web extras: pip install coreloop[web]",

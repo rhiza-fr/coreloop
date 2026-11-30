@@ -8,7 +8,7 @@ uv run examples/example1_minimal.py what is your name?
 import asyncio
 import sys
 
-from coreloop import Agent, Message
+from coreloop import Agent
 
 
 async def main(prompt: str) -> None:
@@ -17,15 +17,13 @@ async def main(prompt: str) -> None:
         # No base_url -> defaults to http://localhost:11434/v1 (Ollama)
     )
 
-    async for msg in agent.run([Message(role="user", content=prompt)]):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            # Only print final messages -- skip streaming partials and tool results
-            print(msg.content)
+    # ask() runs the loop and returns the final answer; see example 6 for streaming
+    print(await agent.ask(prompt))
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python example_minimal.py <prompt>", file=sys.stderr)
+        print("Usage: python example1_minimal.py <prompt>", file=sys.stderr)
         sys.exit(1)
     try:
         asyncio.run(main(" ".join(sys.argv[1:])))

@@ -781,11 +781,11 @@ class Agent:
         self._llm_last_chunk = None
         injected = await _safe_hook(self.hooks, "on_before_llm", self)
         if injected is not None:
-            self._llm_last_chunk = injected
-            yield self._emit(LLMEnd(run_id=self._run_id, turn=self._turn_index, message=injected))
             replacement = await _safe_hook(self.hooks, "on_after_llm", self, injected)
-            if replacement is not None:
-                self._llm_last_chunk = replacement
+            self._llm_last_chunk = injected if replacement is None else replacement
+            yield self._emit(
+                LLMEnd(run_id=self._run_id, turn=self._turn_index, message=self._llm_last_chunk)
+            )
             return
         view = await _safe_hook(self.hooks, "prepare_messages", self, list(self._messages))
         try:
@@ -816,16 +816,16 @@ class Agent:
                             self._run_usage.prompt_tokens += chunk.usage.prompt_tokens
                             self._run_usage.completion_tokens += chunk.usage.completion_tokens
                             self._run_usage.total_tokens += chunk.usage.total_tokens
+                        replacement = await _safe_hook(self.hooks, "on_after_llm", self, chunk)
+                        if replacement is not None:
+                            self._llm_last_chunk = replacement
                         yield self._emit(
                             LLMEnd(
                                 run_id=self._run_id,
                                 turn=self._turn_index,
-                                message=chunk.model_copy(),
+                                message=self._llm_last_chunk.model_copy(),
                             )
                         )
-                        replacement = await _safe_hook(self.hooks, "on_after_llm", self, chunk)
-                        if replacement is not None:
-                            self._llm_last_chunk = replacement
         except asyncio.CancelledError:
             if self._stop_event.is_set():
                 return
