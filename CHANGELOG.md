@@ -23,6 +23,18 @@
   containing a code block gets up to two follow-up prompts asking for a valid tool call.
   Continued runs keep their system-prompt nonce instead of stacking a second one.
 
+### Fixed
+
+- **Tool descriptions sent to the model are clean.** A tool's description is now the dedented,
+  unwrapped text before its numpy-style sections; it used to be the whole docstring, with
+  `Parameters` and `----------` blocks and their indentation. Text from the `Parameters`
+  section goes into each JSON Schema property's `description` instead (`parse_docstring`).
+  The `bash` description no longer mentions internals such as the agent-level `tool_timeout`.
+- **`edit` and `write` agree on when to use `write`.** `write` is for creating a file or
+  replacing a short file's whole content; `edit` is for small changes to long files and points
+  to `write` for new files. Before, `edit` told the model to create files with an empty
+  `old_text`, contradicting the default system prompt. Empty `old_text` still creates a file.
+
 ## [0.2.0] — 2026-11-30
 
 ### Breaking

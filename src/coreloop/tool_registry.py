@@ -1,6 +1,7 @@
 """Tool registration via the ``@tool`` decorator."""
 
 import inspect
+import re
 import types
 import typing
 import warnings
@@ -79,12 +80,57 @@ def _context_param(fn: Callable) -> str | None:
     return next((k for k, v in hints.items() if k != "return" and _is_context_hint(v)), None)
 
 
+_SECTION = re.compile(r"^(\w[\w ]*)\n-{3,}\n", re.MULTILINE)
+
+
+def parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
+    """Split a numpy-style docstring into the tool description and per-parameter text.
+
+    The description is the dedented text before the first section (``Parameters``,
+    ``Returns``, ...), with hard-wrapped lines joined. Parameter text comes from the
+    ``Parameters`` section, joined into one line each. RST double backticks become
+    single backticks.
+    """
+    text = inspect.cleandoc(doc or "").replace("``", "`")
+    sections = list(_SECTION.finditer(text))
+    if not sections:
+        return _unwrap(text), {}
+    params: dict[str, list[str]] = {}
+    for i, m in enumerate(sections):
+        if m.group(1) != "Parameters":
+            continue
+        end = sections[i + 1].start() if i + 1 < len(sections) else len(text)
+        name = None
+        for line in text[m.end() : end].splitlines():
+            if line and not line[0].isspace():
+                name = line.split(":", 1)[0].strip()
+                params[name] = []
+            elif name and line.strip():
+                params[name].append(line.strip())
+    return _unwrap(text[: sections[0].start()]), {k: " ".join(v) for k, v in params.items() if v}
+
+
+def _unwrap(text: str) -> str:
+    """Join hard-wrapped lines within paragraphs; list items keep their own lines."""
+    out: list[str] = []
+    for line in text.strip().splitlines():
+        s = line.strip()
+        if out and out[-1] and s and not s.startswith(("- ", "* ")):
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    return "\n".join(out)
+
+
 def _infer_parameters(fn: Callable) -> dict[str, Any]:
-    """Build a JSON Schema for *fn* from its type annotations.
+    """Build a JSON Schema for *fn* from its type annotations and docstring.
 
     A parameter annotated ``RunContext`` is injected by the agent and left out.
+    Parameter text from a numpy-style ``Parameters`` section becomes each
+    property's ``description``.
     """
     sig = inspect.signature(fn)
+    docs = parse_docstring(fn.__doc__)[1]
     hints = {k: v for k, v in (getattr(fn, "__annotations__", {}) or {}).items() if k != "return"}
     ctx_name = _context_param(fn)
 
@@ -103,6 +149,8 @@ def _infer_parameters(fn: Callable) -> dict[str, Any]:
         type_hint = hints.get(name)
         js_type = _pytype_to_jsonschema(type_hint) if type_hint else {}
         prop: dict[str, Any] = js_type.copy()
+        if name in docs:
+            prop["description"] = docs[name]
         if param.default is not inspect.Parameter.empty:
             prop["default"] = param.default
         properties[name] = prop
@@ -216,7 +264,7 @@ def tool(
                 f"Tool {tool_name!r} is already registered. "
                 "Use a different name or pass allow_override=True."
             )
-        tool_desc = description or (f.__doc__ and f.__doc__.strip()) or ""
+        tool_desc = description or parse_docstring(f.__doc__)[0]
         info = ToolInfo(
             name=tool_name,
             description=tool_desc,

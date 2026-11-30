@@ -46,7 +46,7 @@ def test_default_system_lists_only_enabled_tools(tmp_path):
     tools = build_tools("read,write", str(tmp_path))
     assert tools is not None
     system = default_system(tools, str(tmp_path))
-    assert "- write: Write content to a file" in system
+    assert "- write: Use this to create a file" in system
     assert "write the whole new file with write" in system
     assert "old_text" not in system  # edit is not enabled
     assert str(tmp_path.resolve()) in system

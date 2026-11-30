@@ -75,26 +75,18 @@ def make_bash_tool(
         timeout: int | None = default_timeout,
         workdir: str | None = None,
     ) -> str:
-        """Execute a shell command via bash and return combined stdout+stderr.
+        """Run a shell command with bash and return its combined stdout and stderr.
 
-        Safety features:
-
-        - Dangerous command patterns are blocked with a clear error.
-        - Working directory is validated to stay inside the allowed root.
-        - Output is capped at 10,000 chars with middle truncation
-          (preserves first 40% and last 40%, removes the middle).
+        Very long output is shortened in the middle.
 
         Parameters
         ----------
         command :
-            Shell command to execute via ``bash -c``.
+            Shell command to run.
         timeout :
-            Max seconds to wait for completion (default 180, max 300).
-            The outer agent-level ``tool_timeout`` also applies as an
-            additional safety net.
+            Seconds before the command is killed (at most 300).
         workdir :
-            Working directory for the command.  Defaults to the project
-            root.  Must resolve within the allowed root.
+            Directory to run the command in, inside the project root. Defaults to the root.
         """
         # --- dangerous command guard ---
         for pattern in _patterns:

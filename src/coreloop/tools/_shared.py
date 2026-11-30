@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from ..tool_registry import ToolInfo, _context_param, _infer_parameters
+from ..tool_registry import ToolInfo, _context_param, _infer_parameters, parse_docstring
 
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
 
@@ -57,7 +57,7 @@ def _fmt_size(size: float) -> str:
 def _make_tool_info(fn, **overrides) -> ToolInfo:
     """Build a ToolInfo from a function, inferring name, description, and schema."""
     name = overrides.pop("name", fn.__name__)
-    desc = overrides.pop("description", (fn.__doc__ or "").strip())
+    desc = overrides.pop("description", parse_docstring(fn.__doc__)[0])
     params = _infer_parameters(fn)
     params.update(overrides.pop("parameters", {}))
     return ToolInfo(

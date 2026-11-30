@@ -18,20 +18,19 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
         old_text: str,
         new_text: str,
     ) -> str:
-        """Use this to make a targeted edit to a file by replacing an exact string. To create a new file, pass old_text as an empty string.
+        """Use this for a small change to a long file: replace one exact piece of text.
 
-        To create a new file, pass ``old_text=""`` - the file must not already
-        exist.  Parent directories are created automatically.
+        To create a file or replace a short file's whole content, use write instead.
+        If write is not available, pass an empty old_text to create a new file.
 
         Parameters
         ----------
         path :
             Relative or absolute path to the file.
         old_text :
-            Exact text to search for (must appear exactly once).
-            Pass ``""`` to create a new file.
+            Exact text to replace, including indentation. It must appear exactly once in the file.
         new_text :
-            Replacement text (or full content when creating a new file).
+            Text to put in its place.
         """
         if not old_text:
             try:

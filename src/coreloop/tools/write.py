@@ -13,7 +13,18 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
     root_path = Path(root).resolve()
 
     async def write(path: str, content: str) -> str:
-        """Write content to a file, replacing it if it exists. Creates parent directories."""
+        """Use this to create a file or to replace a short file's whole content.
+
+        Replaces the file if it exists and creates parent directories. For a small
+        change to a long file, use edit if it is available.
+
+        Parameters
+        ----------
+        path :
+            Relative or absolute path to the file.
+        content :
+            The complete new content of the file.
+        """
         try:
             safe = Path(_resolve_safe(path, root_path))
         except ValueError as exc:
