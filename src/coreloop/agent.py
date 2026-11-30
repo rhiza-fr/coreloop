@@ -4,10 +4,13 @@ import asyncio
 import logging
 import sys
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
+
+from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from .config import AgentConfig
@@ -28,8 +31,8 @@ from .events import (
     TurnStart,
 )
 from .hooks import AgentHooks, _safe_hook, as_hooks
-from .tool_registry import ToolInfo, get_tool
-from .types import Message, ToolCall, Usage
+from .tool_registry import RunContext, ToolInfo, get_tool
+from .types import Message, ToolCall, ToolResult, Usage
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,21 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "coreloop-llm-cache"
 _FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "grep"})
 _WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 _BASH_TOOL_NAME = "bash"
+
+_SCHEMA_PROMPT = (
+    "Give your final answer to the task above as JSON matching the required schema. "
+    "Use only information from this conversation."
+)
+
+
+def _add_usage(dst: Usage, src: Usage) -> None:
+    dst.prompt_tokens += src.prompt_tokens
+    dst.completion_tokens += src.completion_tokens
+    dst.total_tokens += src.total_tokens
+
+
+def _as_messages(prompt: "str | list[Message]") -> list[Message]:
+    return [Message(role="user", content=prompt)] if isinstance(prompt, str) else list(prompt)
 
 
 def _resolve_tools(
@@ -192,6 +210,11 @@ class Agent:
         self._stop_reason: str | None = None
         self._end: RunEnd | None = None
         self._cancel_requested = False
+        # Subagent links: set by fork() / as_tool(); used for events and stop/abort.
+        self.depth = 0
+        self._parent: Agent | None = None
+        self._parent_call_id: str | None = None
+        self._children: weakref.WeakSet[Agent] = weakref.WeakSet()
 
     @classmethod
     def from_profile(
@@ -265,6 +288,8 @@ class Agent:
         if self._stop_reason is None:
             self._stop_reason = reason
         self._stop_event.set()
+        for child in self._running_children():
+            child.stop(reason)
 
     def abort(self) -> None:
         """Halt immediately, abandoning in-flight tools.
@@ -275,6 +300,8 @@ class Agent:
         self._aborted = True
         self._stop_reason = "aborted"
         self._stop_event.set()
+        for child in self._running_children():
+            child.abort()
         if self._current_task is not None and not self._current_task.done():
             self._cancel_requested = self._current_task.cancel()
 
@@ -315,8 +342,9 @@ class Agent:
         """The ``RunEnd`` of the last ``run()``/``events()``: reason, usage, error."""
         return self._end
 
-    def start(self, messages: list[Message]) -> None:
-        """Load *messages* as the history and prepare a run, without calling the LLM.
+    def start(self, messages: str | list[Message]) -> None:
+        """Load *messages* (or a prompt string) as the history and prepare a run,
+        without calling the LLM.
 
         Clears the stop flag, inserts the system prompt (and nonce) as ``run()``
         does. Use before driving the loop yourself with ``step()`` or
@@ -329,7 +357,7 @@ class Agent:
         self._run_id = uuid.uuid4().hex
         self._turn_index = 0
         self._run_usage = Usage()
-        self._messages = list(messages)
+        self._messages = _as_messages(messages)
 
         if self.system and not (self._messages and self._messages[0].role == "system"):
             self._messages.insert(0, Message(role="system", content=self.system))
@@ -350,7 +378,7 @@ class Agent:
 
     async def run(
         self,
-        messages: list[Message],
+        messages: str | list[Message],
         *,
         usage: Usage | None = None,
     ) -> AsyncIterator[Message]:
@@ -379,7 +407,7 @@ class Agent:
 
     async def events(
         self,
-        messages: list[Message],
+        messages: str | list[Message],
         *,
         usage: Usage | None = None,
     ) -> AsyncIterator[Event]:
@@ -394,7 +422,15 @@ class Agent:
         self._current_task = asyncio.current_task()
 
         logger.debug("Agent.run starting: model=%s base_url=%s", self.model, self._base_url)
-        yield self._emit(RunStart(run_id=self._run_id, model=self.model))
+        yield self._emit(
+            RunStart(
+                run_id=self._run_id,
+                model=self.model,
+                depth=self.depth,
+                parent_run_id=self._parent.run_id if self._parent is not None else None,
+                parent_call_id=self._parent_call_id,
+            )
+        )
         await _safe_hook(self.hooks, "on_before_agent", self)
         reason = "done"
         try:
@@ -422,6 +458,128 @@ class Agent:
                 await _safe_hook(self.hooks, "on_after_agent", self)
             await self._release_task()
         yield self._finish(reason)
+
+    @overload
+    async def ask(
+        self, prompt: str | list[Message], *, schema: None = None, usage: Usage | None = None
+    ) -> str: ...
+
+    @overload
+    async def ask[T: BaseModel](
+        self, prompt: str | list[Message], *, schema: type[T], usage: Usage | None = None
+    ) -> T: ...
+
+    async def ask[T: BaseModel](
+        self,
+        prompt: str | list[Message],
+        *,
+        schema: type[T] | None = None,
+        usage: Usage | None = None,
+    ) -> str | T:
+        """Run the full loop on *prompt* and return the answer.
+
+        Without *schema*: the text of the last assistant message ("" if none).
+        With *schema*: one extra LLM call, constrained to the schema, turns the
+        conversation into a validated instance (its usage is added to
+        ``last_run.usage``). Validation errors propagate.
+        """
+        async for _ in self.events(prompt, usage=usage):
+            pass
+        if schema is None:
+            return next(
+                (
+                    m.content
+                    for m in reversed(self._messages)
+                    if m.role == "assistant" and m.content
+                ),
+                "",
+            )
+        from .complete import complete  # complete imports this module
+
+        extra = Usage()
+        result = await complete(
+            [*self._messages, Message(role="user", content=_SCHEMA_PROMPT)],
+            model=self.model,
+            base_url=self._base_url,
+            api_key=self._api_key,
+            schema=schema,
+            timeout=self.llm_timeout,
+            llm_extra_body=self.llm_extra_body,
+            usage=extra,
+            cache_dir=None,
+            backend=self.backend,
+        )
+        for dst in (self._run_usage, usage, self._end.usage if self._end else None):
+            if dst is not None:
+                _add_usage(dst, extra)
+        return result
+
+    def fork(self, **overrides: Any) -> "Agent":
+        """A child agent with this agent's settings and an empty history.
+
+        Copies model, endpoint, key, system prompt, tools, root, timeouts,
+        ``llm_extra_body``, backend, cache and trace sink; hooks are not copied
+        (they hold per-run state) unless passed. Any constructor argument can be
+        overridden. The child is linked to this agent: its events carry
+        ``parent_run_id`` and ``depth``, and ``stop()``/``abort()`` on this
+        agent reach it while it runs.
+        """
+        child = self._spawn(**overrides)
+        child._link(self)
+        return child
+
+    def as_tool(
+        self,
+        name: str,
+        description: str,
+        *,
+        schema: type[BaseModel] | None = None,
+        max_depth: int = 3,
+    ) -> ToolInfo:
+        """Expose this agent as a tool that runs a fresh copy of it per call.
+
+        The tool takes one ``task`` string. Each call forks this agent (so
+        parallel calls do not share history), links the child to the calling
+        agent and call, runs ``ask(task, schema=schema)``, and adds the child's
+        usage to the caller's run. With *schema*, the result's ``data`` is the
+        validated instance. Without its own trace sink, the child writes to the
+        caller's. Calls deeper than *max_depth* levels return an error result
+        instead of running. The caller's ``tool_timeout`` bounds the child.
+        """
+        template = self
+
+        async def run_subagent(task: str, ctx: RunContext) -> ToolResult:
+            parent = ctx.agent
+            if parent.depth >= max_depth:
+                return ToolResult(
+                    content=f"Error: subagent depth limit ({max_depth}) reached; "
+                    "do this task yourself.",
+                    is_error=True,
+                )
+            sub = template._spawn()
+            sub._link(parent, ctx.call.id)
+            if sub.trace is None:  # keep the subagent tree in the caller's trace
+                sub.trace = parent.trace
+            answer = await sub.ask(task, schema=schema)
+            end = sub.last_run
+            if end is not None:
+                _add_usage(ctx.usage, end.usage)
+            failed = end is None or end.reason in ("error", "cancelled", "aborted")
+            if isinstance(answer, BaseModel):
+                return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
+            return ToolResult(content=answer or "(no answer)", is_error=failed)
+
+        return ToolInfo(
+            name=name,
+            description=description,
+            parameters={
+                "type": "object",
+                "properties": {"task": {"type": "string", "description": "The task to delegate."}},
+                "required": ["task"],
+            },
+            fn=run_subagent,
+            context_param="ctx",
+        )
 
     async def step(self, *, usage: Usage | None = None) -> Turn:
         """Run one turn on the current history: one LLM call plus its tool calls.
@@ -485,6 +643,38 @@ class Agent:
             error=error,
         )
         return self._emit(self._end)
+
+    def _spawn(self, **overrides: Any) -> "Agent":
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "base_url": self._base_url,
+            "api_key": self._api_key,
+            "system": self.system,
+            "tools": list(self.tools.values()),
+            "root": self.root,
+            "http_request_timeout": self.http_request_timeout,
+            "tool_timeout": self.tool_timeout,
+            "llm_timeout": self.llm_timeout,
+            "llm_extra_body": self.llm_extra_body,
+            "cache_dir": None,
+            "backend": self.backend,
+            "system_nonce": self.system_nonce,
+            "trace": self.trace,
+        }
+        kwargs.update(overrides)
+        child = Agent(**kwargs)
+        if "cache_dir" not in overrides:
+            child._cache = self._cache
+        return child
+
+    def _link(self, parent: "Agent", call_id: str | None = None) -> None:
+        self._parent = parent
+        self._parent_call_id = call_id
+        self.depth = parent.depth + 1
+        parent._children.add(self)
+
+    def _running_children(self) -> list["Agent"]:
+        return [c for c in self._children if c._current_task is not None]
 
     async def _release_task(self) -> None:
         """Forget the current task and withdraw abort()'s cancel request.

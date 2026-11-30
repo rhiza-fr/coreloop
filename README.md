@@ -138,7 +138,10 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 
 | Method / property | Description |
 |---|---|
-| `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects |
+| `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects; `messages` may be a prompt string |
+| `ask(prompt, *, schema=None)` | Run the loop and return the final text, or a validated `schema` instance |
+| `fork(**overrides)` | Child agent with the same settings, empty history, linked to this one |
+| `as_tool(name, description, *, schema=None, max_depth=3)` | This agent as a tool; each call runs a fresh fork |
 | `events(messages, *, usage=None)` | Same loop, yielding typed events (see [Events and tracing](#events-and-tracing)) |
 | `stop(reason="stopped")` | Finish the current turn cleanly, then exit. Safe from a hook or tool. |
 | `stop_reason` | Reason given to `stop()` (`"aborted"` after `abort()`), else `None` |
@@ -187,6 +190,35 @@ async for msg in agent.run(agent.messages + [Message(role="user", content="Now d
     ...
 ```
 
+## Subagents
+
+`agent.as_tool(name, description)` turns an agent into a tool. Each call runs a fresh fork,
+so parallel calls do not share history.
+
+```python
+researcher = Agent(model="...", tools=[population], system="Answer using the tool.")
+lead = Agent(
+    model="...",
+    tools=[researcher.as_tool("research", "Look up a city", schema=Facts)],
+    trace="run.jsonl",
+)
+answer = await lead.ask("Which is bigger, Paris or Tokyo?")
+```
+
+- The child is linked to the calling agent: its usage is added to the caller's run,
+  `stop()`/`abort()` on the caller reach it, and its `RunStart` carries `depth`,
+  `parent_run_id` and `parent_call_id`. A child without its own trace sink writes to the
+  caller's, so one JSONL file holds the whole tree.
+- With `schema`, the tool result's `data` is the validated instance and `content` its JSON.
+- Calls deeper than `max_depth` (default 3) return an error result instead of running.
+- The caller's `tool_timeout` bounds each child.
+- `fork(**overrides)` copies model, endpoint, key, system prompt, tools, root, timeouts,
+  `llm_extra_body`, backend, cache and trace sink, but not hooks (they hold per-run state).
+
+`ask(prompt, schema=Model)` runs the full tool loop, then makes one extra LLM call
+constrained to the schema and returns a validated instance; that call's usage is added to
+`last_run.usage` but is not part of the traced `RunEnd`.
+
 ## Events and tracing
 
 `agent.events(messages)` runs the same loop as `run()` and yields typed events, all
@@ -197,7 +229,7 @@ RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> Tu
 ```
 
 `ToolStart` arrives before the tool runs; `TurnEnd.assistant` is the message stored in
-history (after `on_after_llm`); `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
+history (after `on_after_llm`); `RunStart` carries `depth`, `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
 `"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
 the run's summed `usage`, and `error`. `step()` emits the turn events only.
 
