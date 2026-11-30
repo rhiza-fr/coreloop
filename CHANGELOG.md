@@ -6,7 +6,8 @@
 
 - GitHub workflows use Node 24 actions: `actions/checkout@v7`, `actions/setup-python@v7`,
   `actions/upload-artifact@v7`, `actions/download-artifact@v8` and `astral-sh/setup-uv@v7`;
-  the publish workflow no longer needs `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`.
+  the publish workflow no longer needs `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`. The Gitea workflow
+  uses `actions/checkout@v7` too.
 
 ## [0.2.0] — 2026-11-30
 
