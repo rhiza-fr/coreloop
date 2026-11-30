@@ -138,6 +138,13 @@ def main(
     json_out: bool = typer.Option(
         False, "--json", help="Output all non-partial messages as JSONL", rich_help_panel=_O
     ),
+    trace: str | None = typer.Option(
+        None,
+        "--trace",
+        metavar="PATH",
+        help="Append run events (turns, tool calls, end reason, usage) as JSONL to PATH",
+        rich_help_panel=_O,
+    ),
     log_level: str | None = typer.Option(
         None,
         "--log-level",
@@ -208,6 +215,8 @@ def main(
         agent_cfg.tool_timeout = tool_timeout
     if http_request_timeout is not None:
         agent_cfg.http_request_timeout = http_request_timeout
+    if trace is not None:
+        agent_cfg.trace = trace
     if no_cache:
         agent_cfg.cache_dir = None
     elif cache_dir is not None:

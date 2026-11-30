@@ -294,7 +294,7 @@ class MaxTurnsHook(AgentHooks):
         """Increment the counter and stop the agent when the budget is exhausted."""
         self._turns += 1
         if self._turns >= self._n:
-            agent.stop()
+            agent.stop("max_turns")
 
 
 def as_hooks(hooks: AgentHooks | Sequence[AgentHooks] | None) -> AgentHooks:

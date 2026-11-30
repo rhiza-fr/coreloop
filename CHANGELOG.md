@@ -4,6 +4,10 @@
 
 ### Breaking
 
+- `Message.role` is now `Literal["system", "user", "assistant", "tool"]`; other values fail
+  validation.
+- `MaxTurnsHook` stops with reason `"max_turns"` (`agent.stop_reason`), not a bare `stop()`.
+
 - `on_before_tool` and `on_after_tool` take a trailing `call: ToolCall` argument
   (`on_before_tool(agent, name, args, call)`, `on_after_tool(agent, name, args, result, call)`),
   so parallel calls can be correlated by `call.id`. Add the parameter to existing hooks.
@@ -21,6 +25,14 @@
 - **`prepare_messages` hook**: replaces what is sent to the LLM without changing stored
   history, for truncation, summaries and retrieval.
 - **`Message.meta`**: free-form dict for application data; never sent to the API.
+- **Event stream**: `Agent.events()` yields typed events (`RunStart`, `TurnStart`, `LLMDelta`,
+  `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`) tagged with `run_id` and turn index.
+  `run()` is built on it and yields the same messages as before.
+- **End reason and usage**: `RunEnd` and `agent.last_run` report why a run ended and its summed
+  token usage; `stop(reason)` sets a custom reason; `agent.stop_reason`, `agent.run_id`.
+- **Tracing**: `Agent(trace="run.jsonl")` (or any callable) receives every event; CLI `--trace PATH`;
+  `AgentConfig.trace` and profile key `trace`; `read_trace()` loads a trace.
+- **Images**: `Message.attachments` with `ImagePart.from_path()` / `from_url()`, sent as content parts.
 
 - **herdr support** — when the interactive REPL runs inside a [herdr](https://herdr.dev) pane
   (`HERDR_ENV=1`), it reports its state through `$HERDR_BIN_PATH`: `idle` at the prompt,

@@ -33,3 +33,4 @@ class AgentConfig:
     llm_extra_body: dict[str, Any] | None = None
     cache_dir: str | None = str(Path.home() / ".cache" / "coreloop-llm-cache")
     system_nonce: bool = False
+    trace: str | None = None
