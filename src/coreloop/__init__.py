@@ -3,13 +3,26 @@
 from .agent import Agent, Turn
 from .complete import complete
 from .config import AgentConfig
+from .events import (
+    Event,
+    JsonlTrace,
+    LLMDelta,
+    LLMEnd,
+    RunEnd,
+    RunStart,
+    ToolEnd,
+    ToolStart,
+    TurnEnd,
+    TurnStart,
+    read_trace,
+)
 from .hooks import AgentHooks, Deny, HookChain, HookError, MaxTurnsHook, Rewrite, ToolDecision
 from .structured import to_strict_schema
 from .tool_registry import ToolInfo, clear_registry, get_tool, list_tools, tool
 from .tools import make_tools
 from .tools.bash import make_bash_tool
 from .tools.grep import make_grep_tool
-from .types import FunctionCall, Message, ToolCall, Usage
+from .types import FunctionCall, ImagePart, ImageUrl, Message, Role, ToolCall, Usage
 from .web_tools import make_web_tools
 
 __all__ = [
@@ -17,16 +30,29 @@ __all__ = [
     "AgentConfig",
     "AgentHooks",
     "Deny",
+    "Event",
     "FunctionCall",
     "HookChain",
     "HookError",
+    "ImagePart",
+    "ImageUrl",
+    "JsonlTrace",
+    "LLMDelta",
+    "LLMEnd",
     "MaxTurnsHook",
     "Message",
     "Rewrite",
+    "Role",
+    "RunEnd",
+    "RunStart",
     "ToolCall",
     "ToolDecision",
+    "ToolEnd",
     "ToolInfo",
+    "ToolStart",
     "Turn",
+    "TurnEnd",
+    "TurnStart",
     "Usage",
     "clear_registry",
     "complete",
@@ -36,6 +62,7 @@ __all__ = [
     "make_grep_tool",
     "make_tools",
     "make_web_tools",
+    "read_trace",
     "to_strict_schema",
     "tool",
 ]

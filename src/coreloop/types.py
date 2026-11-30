@@ -1,9 +1,14 @@
 """Message and tool-call type models matching OpenAI's chat format."""
 
+import base64
+import mimetypes
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+type Role = Literal["system", "user", "assistant", "tool"]
 
 
 class Usage(BaseModel):
@@ -29,6 +34,37 @@ class ToolCall(BaseModel):
     function: FunctionCall
 
 
+class ImageUrl(BaseModel):
+    """An image reference: an http(s) URL or a ``data:`` URI."""
+
+    url: str
+    detail: Literal["auto", "low", "high"] | None = None
+
+
+class ImagePart(BaseModel):
+    """An image segment of multi-part message content (OpenAI ``image_url`` shape)."""
+
+    type: Literal["image_url"] = "image_url"
+    image_url: ImageUrl
+
+    @classmethod
+    def from_url(
+        cls, url: str, detail: Literal["auto", "low", "high"] | None = None
+    ) -> "ImagePart":
+        """Reference an image by URL (or an existing ``data:`` URI)."""
+        return cls(image_url=ImageUrl(url=url, detail=detail))
+
+    @classmethod
+    def from_path(
+        cls, path: str | Path, detail: Literal["auto", "low", "high"] | None = None
+    ) -> "ImagePart":
+        """Embed a local image file as a base64 ``data:`` URI."""
+        p = Path(path)
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        data = base64.b64encode(p.read_bytes()).decode("ascii")
+        return cls.from_url(f"data:{mime};base64,{data}", detail)
+
+
 class Message(BaseModel):
     """A single message in the conversation, OpenAI-compatible shape.
 
@@ -36,6 +72,11 @@ class Message(BaseModel):
         Message(role="user", content="Hello")
         Message(role="assistant", content=None, tool_calls=[...])
         Message(role="tool", content="result", tool_call_id="...", name="read")
+        Message(role="user", content="What is this?",
+                attachments=[ImagePart.from_path("cat.png")])
+
+    ``attachments`` carries non-text input (images). When set, the message is
+    sent as multi-part content: the text of ``content`` first, then each attachment.
 
     ``reasoning`` is a streaming-only field used by thinking models (Qwen3,
     DeepSeek).  It is **not** included in the conversation history sent
@@ -50,8 +91,9 @@ class Message(BaseModel):
     messages where ``partial is True``.
     """
 
-    role: str
+    role: Role
     content: str | None = None
+    attachments: list[ImagePart] | None = None
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
     name: str | None = None
@@ -69,7 +111,10 @@ def _dump_messages(messages: list[Message]) -> list[dict]:
     result: list[dict] = []
     for m in messages:
         d: dict = {"role": m.role}
-        if m.content is not None:
+        if m.attachments:
+            text = [{"type": "text", "text": m.content}] if m.content else []
+            d["content"] = text + [a.model_dump(exclude_none=True) for a in m.attachments]
+        elif m.content is not None:
             d["content"] = m.content
         elif not m.tool_calls:
             # OpenAI-compatible servers (e.g. Ollama) reject a message with

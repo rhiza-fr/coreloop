@@ -99,6 +99,7 @@ core --think -p "Explain this step by step" --model qwen3-14b
 | `-n, --max-turns` | `20` | Maximum loop iterations |
 | `-p, --prompt` | — | Run once and print final response |
 | `--json` | off | Output all non-partial messages as JSONL |
+| `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
 | `-l, --log-level` | — | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
 REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
@@ -120,6 +121,7 @@ Agent(
     hooks: AgentHooks | list[AgentHooks] | None = None,
     llm_extra_body: dict | None = None,
     cache_dir: Path | str | None = "~/.cache/coreloop-llm-cache",
+    trace: str | Path | Callable[[Event], None] | None = None,  # JSONL path or event sink
 )
 ```
 
@@ -135,7 +137,11 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | Method / property | Description |
 |---|---|
 | `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects |
-| `stop()` | Finish the current turn cleanly, then exit. Safe from a hook or tool. |
+| `events(messages, *, usage=None)` | Same loop, yielding typed events (see [Events and tracing](#events-and-tracing)) |
+| `stop(reason="stopped")` | Finish the current turn cleanly, then exit. Safe from a hook or tool. |
+| `stop_reason` | Reason given to `stop()` (`"aborted"` after `abort()`), else `None` |
+| `last_run` | `RunEnd` of the last `run()`/`events()`: `reason`, `usage`, `error` |
+| `run_id` | Id of the current or last run; tags every event |
 | `abort()` | Cancel immediately; `on_after_agent` is not called |
 | `reset()` | Clear history and stop flag |
 | `stopped` | `True` after `stop()` or `abort()` |
@@ -174,6 +180,46 @@ agent.model = "stronger-model"
 async for msg in agent.run(agent.messages + [Message(role="user", content="Now do X")]):
     ...
 ```
+
+## Events and tracing
+
+`agent.events(messages)` runs the same loop as `run()` and yields typed events, all
+tagged with `run_id`, `turn` and `time`:
+
+```
+RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
+```
+
+`ToolStart` arrives before the tool runs; `TurnEnd.assistant` is the message stored in
+history (after `on_after_llm`); `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
+`"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
+the run's summed `usage`, and `error`. `step()` emits the turn events only.
+
+`Agent(trace="run.jsonl")` appends every event except `LLMDelta` to a JSONL file; pass
+any callable instead to receive `Event` objects (`trace=events.append`). A run that
+raises still writes its `RunEnd` (reason `"error"`) first. A failing sink is logged and
+ignored. `read_trace(path)` loads a trace back.
+
+```python
+async for ev in agent.events([Message(role="user", content="...")]):
+    if ev.kind == "tool_start":
+        print("running", ev.call.function.name)
+print(agent.last_run.reason, agent.last_run.usage)
+```
+
+## Images
+
+`Message.attachments` takes images, sent as OpenAI-style content parts after the text:
+
+```python
+from coreloop import ImagePart
+
+Message(role="user", content="What is in this picture?",
+        attachments=[ImagePart.from_path("photo.jpg")])   # or ImagePart.from_url(url)
+```
+
+The model must support vision. `content` stays a plain string, so code that reads
+messages is unaffected.
 
 ## Built-in tools
 
@@ -371,8 +417,9 @@ extraction step.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `role` | `str` | `"user"`, `"assistant"`, `"system"`, `"tool"` |
+| `role` | `Role` | `"user"`, `"assistant"`, `"system"`, `"tool"`; anything else fails validation |
 | `content` | `str \| None` | Text content; `None` when `tool_calls` is set |
+| `attachments` | `list[ImagePart] \| None` | Images, sent as content parts after the text |
 | `tool_calls` | `list[ToolCall] \| None` | Tool calls emitted by the assistant |
 | `tool_call_id` | `str \| None` | Links a `"tool"` message to its call |
 | `name` | `str \| None` | Tool name on `role="tool"` messages |
@@ -382,6 +429,7 @@ extraction step.
 | `model` | `str \| None` | Model name reported by the API |
 | `duration` | `float \| None` | Seconds elapsed for the LLM turn or tool call |
 | `timestamp` | `datetime` | UTC creation time |
+| `meta` | `dict` | Application data (tags, provenance). Not sent to the API. |
 
 ## Caching
 
