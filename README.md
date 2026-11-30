@@ -367,7 +367,7 @@ on_after_llm    → return Message to replace before appending to history
   for each tool (in parallel):
     on_before_tool  → str/ToolResult: inject result; Deny(reason): refuse; Rewrite(args): change args
       <tool runs>
-    on_after_tool   → return str to replace result in history
+    on_after_tool   → return str/ToolResult to replace result in history
 on_after_turn
 ```
 
