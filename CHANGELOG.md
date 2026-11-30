@@ -22,9 +22,23 @@
 - **History persistence**: `save_messages()` / `load_messages()` (JSONL).
 - Examples 15-19: step loop and approval gate, events and tracing, tool context and results,
   images, memory with `prepare_messages` and saved history.
+- Example 21: a code-mode script fans out to `as_tool` subagents under a budget hook, with the
+  run tree read back from the trace. Example 22: tool policy with `Rewrite`, `Deny`, results
+  served from a cache, and a `critical` audit hook that ends the run with `HookError`.
+- Examples 1-3, 5 and 8-10 use prompt strings and `ask()` instead of filtering `run()` output;
+  example 2 shows continuing a conversation by passing `agent.messages` back.
 
 ### Changed
 
+- `LLMEnd` (and so `run()`) now carries the assistant message after `on_after_llm`, the same
+  message stored in history. Before, a hook's replacement reached history but `run()` yielded
+  the original.
+- A final assistant message with only reasoning (no content, no tool calls) takes the reasoning
+  as `content`, tagged `meta["content_from_reasoning"]`. qwen3.5 on Ollama sometimes streams its
+  whole answer as reasoning, which left `run()` and `ask()` with no answer.
+- `make_web_tools(max_chars=)` caps `web_fetch` output (CLI: `[config.tool.web_fetch] max_chars`);
+  example 13 uses 8 000 so pages fit a small model's context.
+- `subagents.jsonl` (written by example 12) is no longer tracked.
 - **Breaking**: `Agent` and `AgentConfig` no longer cache LLM responses by default
   (`cache_dir=None`); pass `cache_dir` to enable. `complete()` still caches by default.
 - `tests/test_ollama_integration.py` reads its endpoint from `CORELOOP_TEST_OLLAMA_URL`.

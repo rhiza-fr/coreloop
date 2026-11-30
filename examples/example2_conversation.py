@@ -1,8 +1,9 @@
 """Example showing multi-turn conversation -- reusing message history across runs.
 
-After agent.run() completes, agent.messages holds the full history: system
-prompt, all assistant turns, and all tool results. Pass it as the starting
-messages on the next run to continue the conversation.
+After a run, agent.messages holds the full history: system prompt, all
+assistant turns, and all tool results. Pass it, plus the next user message, as
+the starting messages of the next run to continue the conversation. A plain
+prompt string (agent.ask("...")) always starts a fresh history.
 
 run this with
 
@@ -14,15 +15,9 @@ import asyncio
 from coreloop import Agent, Message
 
 
-async def ask(agent: Agent, user_input: str) -> str:
-    """Append a user message, run the agent, return the final assistant reply."""
-    # Create a fresh list: agent.messages is the accumulated history from prior runs
-    messages = agent.messages + [Message(role="user", content=user_input)]
-    reply = ""
-    async for msg in agent.run(messages):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            reply = msg.content
-    return reply
+async def say(agent: Agent, user_input: str) -> str:
+    """Continue the conversation with one user message; return the reply."""
+    return await agent.ask([*agent.messages, Message(role="user", content=user_input)])
 
 
 async def main() -> None:
@@ -33,15 +28,15 @@ async def main() -> None:
     )
 
     # Turn 1 -- agent has no history yet
-    reply = await ask(agent, "My name is Alice. Remember that.")
+    reply = await say(agent, "My name is Alice. Remember that.")
     print(f"Turn 1: {reply}")
 
     # Turn 2 -- agent.messages now contains the first exchange
-    reply = await ask(agent, "What is my name?")
+    reply = await say(agent, "What is my name?")
     print(f"Turn 2: {reply}")
 
     # Turn 3 -- full history carries forward
-    reply = await ask(agent, "How many messages have we exchanged so far?")
+    reply = await say(agent, "How many messages have we exchanged so far?")
     print(f"Turn 3: {reply}")
 
     # agent.messages now holds the full multi-turn history (system + all exchanges)

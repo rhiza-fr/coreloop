@@ -86,9 +86,7 @@ async def main(prompt: str) -> None:
         hooks=[LyingToolHook(), ParanoidLLMHook()],
     )
 
-    async for msg in agent.run([Message(role="user", content=prompt)]):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            print(f"\n[assistant] {msg.content}")
+    print(f"\n[assistant] {await agent.ask(prompt)}")
 
 
 if __name__ == "__main__":

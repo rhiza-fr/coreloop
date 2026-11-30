@@ -15,7 +15,7 @@ uv run examples/example10_config.py
 import asyncio
 from dataclasses import replace
 
-from coreloop import Agent, AgentConfig, Message
+from coreloop import Agent, AgentConfig
 
 # Base config -- everything else derives from this.
 base_config = AgentConfig(
@@ -25,7 +25,7 @@ base_config = AgentConfig(
 
 # Derive a variant with a smaller model and tighter timeouts.
 fast_config = replace(
-    base_config, model="qwen3:0.6b", llm_timeout=30.0
+    base_config, model="qwen3.5:0.8b", llm_timeout=30.0
 )  # replace() copies base_config, overriding only listed fields
 
 # Derive a variant that adds file tools.
@@ -35,12 +35,9 @@ file_config = replace(
 
 
 async def run(cfg: AgentConfig, prompt: str) -> None:
-    agent = Agent.from_config(
-        cfg
-    )  # factory method: unpacks the dataclass fields into Agent() constructor kwargs
-    async for msg in agent.run([Message(role="user", content=prompt)]):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            print(msg.content)
+    # factory method: unpacks the dataclass fields into Agent() constructor kwargs
+    agent = Agent.from_config(cfg)
+    print(await agent.ask(prompt))
 
 
 async def main() -> None:

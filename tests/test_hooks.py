@@ -180,6 +180,18 @@ async def test_on_after_llm_replaces_history():
 
 
 @pytest.mark.asyncio
+async def test_on_after_llm_replacement_is_what_run_yields():
+    """run() yields the on_after_llm replacement, never the original message."""
+
+    class ReplacingHook(InjectingHook):
+        async def on_after_llm(self, agent: Agent, message: Message) -> Message | None:
+            return _text_msg("replaced")
+
+    collected = [m async for m in _agent(ReplacingHook([_text_msg("original")])).run("hi")]
+    assert [m.content for m in collected] == ["replaced"]
+
+
+@pytest.mark.asyncio
 async def test_on_before_tool_injection_skips_real_tool():
     """Returning a str from on_before_tool skips execution; on_after_tool still fires."""
     executed: list[str] = []

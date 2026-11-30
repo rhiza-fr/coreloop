@@ -259,7 +259,7 @@ Lower-level constructors returning `list[ToolInfo]`:
 from coreloop import make_tools, make_web_tools, make_bash_tool
 
 file_tools = make_tools(root="/my/project")  # read, ls, edit, grep
-web_tools = make_web_tools()                 # web_search, web_fetch
+web_tools = make_web_tools(max_chars=8000)   # web_search, web_fetch (fetch capped at 8000 chars)
 bash = make_bash_tool("/my/project")
 
 agent = Agent(model="qwen3:8b", tools=[*file_tools, bash])

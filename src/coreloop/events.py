@@ -52,7 +52,7 @@ class LLMDelta(_Event):
 
 
 class LLMEnd(_Event):
-    """The assembled assistant message as received (before on_after_llm)."""
+    """The assembled assistant message, after on_after_llm (as stored in history)."""
 
     kind: Literal["llm_end"] = "llm_end"
     message: Message

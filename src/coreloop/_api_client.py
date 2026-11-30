@@ -263,16 +263,31 @@ class OpenAIBackend:
                 )
 
         if pending_message is not None:
-            yield pending_message.model_copy(update={"usage": captured_usage})
+            yield _promote_reasoning(pending_message.model_copy(update={"usage": captured_usage}))
         else:
-            yield Message(
-                role="assistant",
-                content=accumulated_content or None,
-                tool_calls=accumulated_tool_calls,
-                reasoning=accumulated_reasoning or None,
-                usage=captured_usage,
-                model=model,
+            yield _promote_reasoning(
+                Message(
+                    role="assistant",
+                    content=accumulated_content or None,
+                    tool_calls=accumulated_tool_calls,
+                    reasoning=accumulated_reasoning or None,
+                    usage=captured_usage,
+                    model=model,
+                )
             )
+
+
+def _promote_reasoning(msg: Message) -> Message:
+    """Use the reasoning as content when a final message has neither content nor tool calls.
+
+    Some models (qwen3.5 on Ollama) now and then stream their whole answer as reasoning.
+    The message is tagged ``meta["content_from_reasoning"] = True``.
+    """
+    if msg.content or msg.tool_calls or not msg.reasoning:
+        return msg
+    return msg.model_copy(
+        update={"content": msg.reasoning, "meta": {**msg.meta, "content_from_reasoning": True}}
+    )
 
 
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})

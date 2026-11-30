@@ -115,6 +115,15 @@ async def test_web_fetch_returns_content():
 
 
 @pytest.mark.asyncio
+async def test_web_fetch_respects_max_chars():
+    client = _mock_client(text="<p>" + "x" * 500 + "</p>")
+    with patch("coreloop.web_tools.httpx.AsyncClient", return_value=client):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com")
+    assert len(result) == 100
+
+
+@pytest.mark.asyncio
 async def test_web_fetch_returns_error_on_exception():
     with patch("coreloop.web_tools.httpx.AsyncClient", side_effect=RuntimeError("timeout")):
         tool = next(t for t in make_web_tools() if t.name == "web_fetch")

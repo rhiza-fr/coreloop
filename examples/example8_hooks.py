@@ -103,7 +103,7 @@ class UsageHook(AgentHooks):
 
 async def main(prompt: str) -> None:
     setup_logging(logging.DEBUG)
-    logging.getLogger("coreloop._execution").setLevel(
+    logging.getLogger("coreloop._tool_execution").setLevel(
         logging.WARNING
     )  # suppress verbose internal execution logs so only hook output is visible
     agent = Agent(
@@ -114,9 +114,7 @@ async def main(prompt: str) -> None:
         hooks=[LoggingHook(), TimingHook(), UsageHook()],
     )
 
-    async for msg in agent.run([Message(role="user", content=prompt)]):
-        if not msg.partial and msg.role == "assistant" and msg.content:
-            print(msg.content)
+    print(await agent.ask(prompt))
 
 
 if __name__ == "__main__":
