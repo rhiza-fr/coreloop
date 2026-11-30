@@ -164,10 +164,11 @@ class Agent:
         llm_timeout: float = 300.0,
         hooks: AgentHooks | Sequence[AgentHooks] | None = None,
         llm_extra_body: dict[str, Any] | None = None,
-        cache_dir: Path | str | None = _DEFAULT_CACHE_DIR,
+        cache_dir: Path | str | None = None,
         backend: Backend | None = None,
         system_nonce: bool = False,
         trace: str | Path | Callable[[Event], None] | None = None,
+        max_retries: int = 2,
     ) -> None:
         # Public -- safe to read/write between runs
         self.model = model
@@ -179,6 +180,8 @@ class Agent:
         self.llm_timeout = llm_timeout
         self.hooks = as_hooks(hooks)
         self.llm_extra_body = llm_extra_body
+        # Retries for requests that fail before streaming (429/5xx, connection errors).
+        self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
         # Event sink: a JSONL path, or any callable taking an Event.
         self.trace: Callable[[Event], None] | None = (
@@ -508,6 +511,7 @@ class Agent:
             usage=extra,
             cache_dir=None,
             backend=self.backend,
+            retries=self.max_retries,
         )
         for dst in (self._run_usage, usage, self._end.usage if self._end else None):
             if dst is not None:
@@ -660,6 +664,7 @@ class Agent:
             "backend": self.backend,
             "system_nonce": self.system_nonce,
             "trace": self.trace,
+            "max_retries": self.max_retries,
         }
         kwargs.update(overrides)
         child = Agent(**kwargs)
@@ -789,6 +794,7 @@ class Agent:
                     usage=usage,
                     cache=self._cache,
                     backend=self.backend,
+                    retries=self.max_retries,
                 ):
                     if self._stop_event.is_set():
                         return

@@ -340,19 +340,19 @@ def test_cli_does_not_override_profile_reasoning_when_think_unset():
         llm_extra_body={"reasoning_effort": "high"},
     )
 
-    # Reproduce the CLI branch (cli/__init__.py lines 216-226)
-    llm_extra_body_cli_flag = None  # --extra not passed
-    think = None  # --think/--no-think not passed
+    # Reproduce the CLI branch (cli/__init__.py, --extra / --think handling)
+    def apply_cli(llm_extra_body_cli_flag: str | None, think: bool | None) -> None:
+        extra_body = None
+        if llm_extra_body_cli_flag:
+            import json
 
-    extra_body = None
-    if llm_extra_body_cli_flag:
-        import json
+            extra_body = json.loads(llm_extra_body_cli_flag)
+        if think is not None:
+            extra_body = (extra_body or {}) | {"reasoning_effort": "medium" if think else "none"}
+        if extra_body is not None:
+            agent_cfg.llm_extra_body = extra_body
 
-        extra_body = json.loads(llm_extra_body_cli_flag)
-    if think is not None:
-        extra_body = (extra_body or {}) | {"reasoning_effort": "medium" if think else "none"}
-    if extra_body is not None:
-        agent_cfg.llm_extra_body = extra_body
+    apply_cli(None, None)  # neither --extra nor --think/--no-think passed
 
     assert agent_cfg.llm_extra_body == {"reasoning_effort": "high"}
 
