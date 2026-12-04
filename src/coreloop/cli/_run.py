@@ -12,12 +12,12 @@ from rich.console import Console
 from ..agent import Agent
 from ..config import AgentConfig
 from ..hooks import MaxTurnsHook
+from ..profiles import get_config
 from ..types import Message
 from . import _herdr
 from ._tools import _ALL_TOOL_NAMES, build_tools
 
 _console = Console()
-_TOOL_RESULT_PREVIEW = 300
 _COMMAND_STYLE = "magenta"
 _HTTP_ERROR_BODY_PREVIEW = 500
 
@@ -125,6 +125,7 @@ async def repl(
     _console.print(f"Commands: {cmds}\n", style="bright_black")
 
     current_agent = agent
+    preview_chars = int(get_config("ui.core.tool_result_preview", raw_profile, 300))
     _herdr.report("idle")
 
     try:
@@ -192,8 +193,10 @@ async def repl(
                         elif msg.content and not msg.partial:
                             _console.print(f"  {msg.content}")
                     elif msg.role == "tool":
-                        display = (msg.content or "")[:_TOOL_RESULT_PREVIEW]
-                        _console.print(f"  [{msg.name}] {display}", style="bright_black")
+                        display = (msg.content or "")[:preview_chars]
+                        _console.print(
+                            f"  [{msg.name}] {display}", style="bright_black", markup=False
+                        )
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
                 current_agent.reset()

@@ -245,9 +245,7 @@ def main(
         agent_cfg.system = default_system(built_tools, agent_cfg.root)
 
     if max_turns is None:
-        max_turns = int(
-            get_config("ui.core.max_turns", raw) or get_config("ui.ma.max_turns", raw, 20)
-        )
+        max_turns = int(get_config("ui.core.max_turns", raw, 20))
 
     try:
         agent = Agent.from_config(agent_cfg, hooks=MaxTurnsHook(max_turns), tools=built_tools)

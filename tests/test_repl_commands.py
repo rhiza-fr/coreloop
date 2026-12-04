@@ -22,6 +22,7 @@ class _Agent:
 
     async def run(self, messages: list[Message]) -> AsyncIterator[Message]:
         self.prompts.append(messages[-1].content or "")
+        yield Message(role="tool", name="read", content="abcdefghij")
         yield Message(role="assistant", content="hi")
 
     def reset(self) -> None:
@@ -58,3 +59,16 @@ async def test_tools_lists_enabled_tools(
     assert "  read: " in out
     assert "  ls: " in out
     assert "Available (enable with --tools): bash, edit, grep, python, web_fetch," in out
+
+
+@pytest.mark.asyncio
+async def test_tool_result_preview_from_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["hello", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    raw = {"config": {"ui": {"core": {"tool_result_preview": 4}}}}
+    agent = _Agent(str(tmp_path))
+    await _run.repl(cast("Any", agent), AgentConfig(model="m"), "default", None, None, 5, raw)
+    out = capsys.readouterr().out
+    assert "[read] abcd\n" in out

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **`[config.ui.ma]` is no longer read.** `core` takes `max_turns` only from
+  `[config.ui.core]`; rename the section in `~/.coreloop.toml` if yours still uses `ui.ma`.
+- **REPL slash command output prints in its own style** (magenta) so it stands apart from the
+  conversation.
 - GitHub workflows use Node 24 actions: `actions/checkout@v7`, `actions/setup-python@v7`,
   `actions/upload-artifact@v7`, `actions/download-artifact@v8` and `astral-sh/setup-uv@v7`;
   the publish workflow no longer needs `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`. The Gitea workflow
@@ -11,6 +15,10 @@
 
 ### Added
 
+- **`/tools` REPL command**: lists the enabled tools with their descriptions and the other
+  names `--tools` accepts.
+- **`[config.ui.core] tool_result_preview`** sets how many characters of each tool result the
+  REPL shows (default 300). The key was in the bundled config but never read.
 - **`write` tool**: writes a whole file atomically, creating it or replacing it. Small models
   often fail to reproduce `old_text` exactly; `edit` now points them to `write` when they try
   an empty `old_text` on an existing file.
@@ -25,6 +33,12 @@
 
 ### Fixed
 
+- **Ctrl-C exits `core` cleanly.** At the REPL prompt it quits like `/quit`; during a run it
+  exits with code 130. It used to print `Aborted.` and exit with code 1.
+- **`/model` and `/root` without an argument** show the current value instead of being sent
+  to the model as chat.
+- **The REPL shows tool names on tool results** again (`[read] ...`); Rich took `[read]` as
+  markup and dropped it.
 - **Tool descriptions sent to the model are clean.** A tool's description is now the dedented,
   unwrapped text before its numpy-style sections; it used to be the whole docstring, with
   `Parameters` and `----------` blocks and their indentation. Text from the `Parameters`
