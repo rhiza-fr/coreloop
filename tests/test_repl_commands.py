@@ -7,6 +7,7 @@ from typing import Any, cast
 import pytest
 
 from coreloop.cli import _run
+from coreloop.cli._tools import build_tools
 from coreloop.config import AgentConfig
 from coreloop.types import Message
 
@@ -17,6 +18,7 @@ class _Agent:
         self.model = "m"
         self.root = root
         self.prompts: list[str] = []
+        self.tools: dict[str, Any] = {}
 
     async def run(self, messages: list[Message]) -> AsyncIterator[Message]:
         self.prompts.append(messages[-1].content or "")
@@ -40,3 +42,19 @@ async def test_bare_model_and_root_are_not_sent_to_the_model(
     out = capsys.readouterr().out
     assert "Model: m" in out
     assert "Root: " in out
+
+
+@pytest.mark.asyncio
+async def test_tools_lists_enabled_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["/tools", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+    agent.tools = {t.name: t for t in build_tools("read,ls", str(tmp_path), None) or []}
+    await _run.repl(cast("Any", agent), AgentConfig(model="m"), "default", "read,ls", None, 5)
+    assert agent.prompts == []
+    out = capsys.readouterr().out
+    assert "  read: " in out
+    assert "  ls: " in out
+    assert "Available (enable with --tools): bash, edit, grep, python, web_fetch," in out

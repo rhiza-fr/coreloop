@@ -14,10 +14,11 @@ from ..config import AgentConfig
 from ..hooks import MaxTurnsHook
 from ..types import Message
 from . import _herdr
-from ._tools import build_tools
+from ._tools import _ALL_TOOL_NAMES, build_tools
 
 _console = Console()
 _TOOL_RESULT_PREVIEW = 300
+_COMMAND_STYLE = "magenta"
 _HTTP_ERROR_BODY_PREVIEW = 500
 
 _HTTP_HINTS: dict[int, str] = {
@@ -98,6 +99,11 @@ async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> None:
         typer.echo(final)
 
 
+def _command_output(text: str) -> None:
+    """Print a slash command's output, styled apart from the conversation."""
+    _console.print(text, style=_COMMAND_STYLE, markup=False, highlight=False)
+
+
 async def repl(
     agent: Agent,
     agent_cfg: AgentConfig,
@@ -113,7 +119,7 @@ async def repl(
     if tools_opt:
         header += f"  tools={tools_opt}  root={cwd_display}"
     _console.print(header, style="cyan")
-    cmds = "/quit  /new  /model <name>"
+    cmds = "/quit  /new  /model <name>  /tools"
     if tools_opt:
         cmds += "  /root <path>"
     _console.print(f"Commands: {cmds}\n", style="bright_black")
@@ -134,21 +140,30 @@ async def repl(
                 break
             if cmd == "/new":
                 current_agent.reset()
-                _console.print("Started new conversation.", style="green")
+                _command_output("Started new conversation.")
+                continue
+            if cmd == "/tools":
+                _command_output("Enabled:" if current_agent.tools else "No tools enabled.")
+                for t in current_agent.tools.values():
+                    summary = t.description.strip().split("\n", 1)[0]
+                    _command_output(f"  {t.name}: {summary}")
+                available = sorted(_ALL_TOOL_NAMES - current_agent.tools.keys())
+                if available:
+                    _command_output(f"Available (enable with --tools): {', '.join(available)}")
                 continue
             if cmd == "/model" or cmd.startswith("/model "):
                 new_model = user_input.strip()[6:].strip()
                 if new_model:
                     current_agent.model = new_model
-                    _console.print(f"Model changed to {new_model}", style="green")
+                    _command_output(f"Model changed to {new_model}")
                 else:
-                    _console.print(f"Model: {current_agent.model}  (/model <name> to change)")
+                    _command_output(f"Model: {current_agent.model}  (/model <name> to change)")
                 continue
             if tools_opt and (cmd == "/root" or cmd.startswith("/root ")):
                 new_root = user_input.strip()[5:].strip()
                 if not new_root:
                     root_now = Path(current_agent.root or os.getcwd()).resolve()
-                    _console.print(f"Root: {root_now}  (/root <path> to change)")
+                    _command_output(f"Root: {root_now}  (/root <path> to change)")
                 else:
                     new_cfg = dataclasses.replace(agent_cfg, root=new_root)
                     current_agent = Agent.from_config(
@@ -156,7 +171,7 @@ async def repl(
                         hooks=MaxTurnsHook(max_turns),
                         tools=build_tools(tools_opt, new_root, searxng_url, raw_profile),
                     )
-                    _console.print(f"Root changed to {Path(new_root).resolve()}", style="green")
+                    _command_output(f"Root changed to {Path(new_root).resolve()}")
                 continue
             if not user_input.strip():
                 continue
