@@ -5,13 +5,12 @@ from typing import Any
 
 import typer
 
+from ..agent import _BASH_TOOL_NAME, _CODE_TOOL_NAME, _FILE_TOOL_NAMES, _WEB_TOOL_NAMES
 from ..profiles import get_config
 from ..tool_registry import ToolInfo
 from ..tools import make_tools
 
-_FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
-_WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-_BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {"bash", "python"}
+_BUILTIN_TOOL_NAMES = _FILE_TOOL_NAMES | {_BASH_TOOL_NAME, _CODE_TOOL_NAME}
 _ALL_TOOL_NAMES = _BUILTIN_TOOL_NAMES | _WEB_TOOL_NAMES
 
 # Rules for the default system prompt, included only when the tool they mention is enabled.

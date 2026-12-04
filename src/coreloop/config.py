@@ -6,7 +6,7 @@ Use with Agent.from_config(), or use dataclasses.replace() to derive variants:
     from coreloop import AgentConfig
 
     base = AgentConfig(model="qwen3:8b")
-    fast = replace(base, model="qwen3:0.6b", timeout=10.0)
+    fast = replace(base, model="qwen3:0.6b", llm_timeout=10.0)
     agent = Agent.from_config(fast)
 
 Hooks are intentionally excluded -- they are stateful runtime objects, not config.

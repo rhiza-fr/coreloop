@@ -81,6 +81,74 @@ async def test_run_tool_unknown_arg():
     assert not called
 
 
+def _typed_tool(props: dict, fn=None) -> ToolInfo:
+    """Build a ToolInfo whose parameters are *props*, all optional."""
+    return ToolInfo(
+        name="t",
+        description="",
+        parameters={"type": "object", "properties": props},
+        fn=fn or AsyncMock(return_value="ok"),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "value", "expected"),
+    [
+        ({"type": "integer"}, "2", "must be integer, got string"),
+        ({"type": "integer"}, True, "must be integer, got boolean"),
+        ({"type": "integer"}, 1.5, "must be integer, got number"),
+        ({"type": "number"}, False, "must be number, got boolean"),
+        ({"type": "boolean"}, "false", "must be boolean, got string"),
+        ({"type": "string"}, 3, "must be string, got integer"),
+        ({"type": "array", "items": {"type": "string"}}, "a", "must be array, got string"),
+        ({"type": "array", "items": {"type": "integer"}}, [1, "x"], "'a[1]' must be integer"),
+        ({"type": "object"}, [], "must be object, got array"),
+        ({"type": "string", "enum": ["x", "y"]}, "z", "must be one of ['x', 'y']"),
+        ({"type": ["string", "null"]}, 1, "must be string or null, got integer"),
+    ],
+)
+async def test_run_tool_rejects_wrong_type(schema, value, expected):
+    """A value that does not match the schema returns an error without calling the tool."""
+    fn = AsyncMock(return_value="ok")
+    result = await run_tool(_typed_tool({"a": schema}, fn), {"a": value}, timeout=5.0)
+    assert result.is_error
+    assert expected in result.content
+    fn.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "value"),
+    [
+        ({"type": "integer"}, 2),
+        ({"type": "number"}, 2),
+        ({"type": "number"}, 2.5),
+        ({"type": "boolean"}, False),
+        ({"type": "array", "items": {"type": "integer"}}, [1, 2]),
+        ({"type": "object"}, {"k": 1}),
+        ({"type": "integer", "enum": [1, 2]}, 2),
+        ({"enum": ["x", 1]}, 1),
+        ({"type": ["string", "null"]}, None),
+        ({"type": "integer"}, None),  # optional argument sent as null
+        ({}, object()),  # no type: not checked
+    ],
+)
+async def test_run_tool_accepts_matching_type(schema, value):
+    """A value that matches the schema reaches the tool."""
+    result = await run_tool(_typed_tool({"a": schema}), {"a": value}, timeout=5.0)
+    assert not result.is_error, result.content
+
+
+@pytest.mark.asyncio
+async def test_run_tool_rejects_null_for_required_arg():
+    """A required argument sent as null is a type error."""
+    tool = _make_tool("t", required=["path"])
+    result = await run_tool(tool, {"path": None}, timeout=5.0)
+    assert result.is_error
+    assert "must be string, got null" in result.content
+
+
 @pytest.mark.asyncio
 async def test_run_tool_timeout():
     """A tool that exceeds its timeout returns a timeout error."""

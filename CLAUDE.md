@@ -5,24 +5,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-# Install dependencies
-uv sync
-
-# Run tests
-uv run pytest
-
-# Run a single test file
-uv run pytest tests/test_integration.py
-
-# Run a single test by name
-uv run pytest tests/test_integration.py::test_stream_chat_text
-
-# Lint
-uv run ruff check .
-
-# Format
-uv run ruff format --check .
-
 # Run the CLI (interactive REPL) — model is required
 uv run core --model qwen3.5:9b
 
@@ -65,7 +47,7 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 
 **`tool_registry.py`** — `@tool` decorator that registers functions (async, or sync to run in a worker thread) into a global `_TOOL_REGISTRY`; `@tool(parallel_safe=False)` serialises a tool's calls. Infers JSON Schema parameters from Python type annotations automatically. Defines the `ToolInfo` dataclass (`context_param`, `parallel_safe`) and `RunContext` (agent, call, run_id, turn, live usage), injected into a parameter annotated `RunContext` and left out of the schema. Also exposes `get_tool(name)`, `list_tools()`, `clear_registry()`.
 
-**`tools/`** — Built-in file tools (one module each): `read`, `ls`, `edit`, `grep`. `make_tools(allowed_root)` in `tools/__init__.py` returns those four as a list of `ToolInfo`. `edit` and `bash` are `parallel_safe=False`. All are constructed with closures so the allowed root is captured per-call and path traversal is enforced. `make_grep_tool` wraps `rg` (ripgrep). `make_bash_tool` in `tools/bash.py` runs shell commands via `bash -c` with dangerous-pattern blocking, working-directory scoping, output truncation, and timeout/process-group kill; it is built separately (not via `make_tools`) and accepts config parameters (`max_chars`, `default_timeout`, etc.) from `[config.tool.bash]`. `make_code_tool` in `tools/code.py` is code mode (built-in name `"python"`): it runs a script in a `python -I` subprocess where the agent's other tools are stub functions; each call is sent back over a JSON-lines stdin/stdout protocol and executed via `exec_tool` (hooks apply) and traced as nested `ToolStart`/`ToolEnd` with ids `<call>:<n>`; only printed output returns. Not a sandbox. `web_tools.py` provides the optional `make_web_tools` (`web_search`, `web_fetch`) behind the `[web]` extra. Both tools are implemented directly (no third-party wrapper): `web_search` calls the SearXNG JSON API via `httpx`; `web_fetch` fetches with `httpx` and converts HTML to markdown with `html_to_markdown` (Rust-backed, no ML deps). `extract_mode` options: `markdown` (default), `raw`, `metadata`. `make_web_tools(max_chars=)` caps `web_fetch` output (default 100 000 markdown / 50 000 raw; CLI: `[config.tool.web_fetch] max_chars`).
+**`tools/`** — Built-in file tools (one module each): `read`, `ls`, `edit`, `write`, `grep`. `make_tools(allowed_root)` in `tools/__init__.py` returns those five as a list of `ToolInfo`. `edit`, `write`, and `bash` are `parallel_safe=False`. All are constructed with closures so the allowed root is captured per-call and path traversal is enforced. `make_grep_tool` wraps `rg` (ripgrep). `make_bash_tool` in `tools/bash.py` runs shell commands via `bash -c` with dangerous-pattern blocking, working-directory scoping, output truncation, and timeout/process-group kill; it is built separately (not via `make_tools`) and accepts config parameters (`max_chars`, `default_timeout`, etc.) from `[config.tool.bash]`. `make_code_tool` in `tools/code.py` is code mode (built-in name `"python"`): it runs a script in a `python -I` subprocess where the agent's other tools are stub functions; each call is sent back over a JSON-lines stdin/stdout protocol and executed via `exec_tool` (hooks apply) and traced as nested `ToolStart`/`ToolEnd` with ids `<call>:<n>`; only printed output returns. Not a sandbox. `web_tools.py` provides the optional `make_web_tools` (`web_search`, `web_fetch`) behind the `[web]` extra. Both tools are implemented directly (no third-party wrapper): `web_search` calls the SearXNG JSON API via `httpx`; `web_fetch` fetches with `httpx` and converts HTML to markdown with `html_to_markdown` (Rust-backed, no ML deps). `extract_mode` options: `markdown` (default), `raw`, `metadata`. `make_web_tools(max_chars=)` caps `web_fetch` output (default 100 000 markdown / 50 000 raw; CLI: `[config.tool.web_fetch] max_chars`).
 
 **`_tool_execution.py`** — `exec_tool()`: parses tool-call arguments, runs `on_before_tool`/`on_after_tool` hooks, validates arguments against the tool's JSON Schema, injects `RunContext`, and executes the tool with a timeout (sync tools in a worker thread; `parallel_safe=False` tools under the agent's lock). Always produces a `ToolResult` (`content`, `data`, `is_error`); errors set `is_error`.
 
@@ -79,23 +61,4 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 
 **`_cache.py`** — Disk cache (via `diskcache`) for LLM responses, keyed by a SHA-256 of the request. Opt-in for `Agent`/`AgentConfig` (`cache_dir` defaults to `None`; forks share the parent's cache); `complete()` still defaults to `~/.cache/coreloop-llm-cache`.
 
-**`cli/`** — Typer CLI (`core`), split across four modules:
-- `cli/__init__.py` — `app = Typer(...)` and the `main()` callback; reads `~/.coreloop.toml` via `resolve_profile()` / `_load_merged_profile()`, applies CLI flag overrides, then dispatches to `once()` or `repl()`.
-- `cli/_tools.py` — `build_tools()`: constructs pre-scoped `ToolInfo` objects (file tools, bash, web) from a comma-separated name string and profile config; bash is built with `[config.tool.bash]` settings.
-- `cli/_run.py` — `once()` (one-shot `-p` mode), `repl()` (interactive loop with `/new`, `/model`, `/root`, `/tools` commands), and `print_http_error()` display helper.
-- `cli/_herdr.py` — herdr pane state reporting (`report("idle"|"working")`, `release()`) via `$HERDR_BIN_PATH`. No-op unless `HERDR_ENV=1`. Uses fire-and-forget `subprocess.Popen` because `repl()` blocks the event loop in `typer.prompt`. Only `repl()` reports; `-p` mode does not.
-
-**`__init__.py`** — Public API exports: `Agent`, `Turn`, `save_messages`, `load_messages`, `RunContext`, `ToolResult`, `Event` and the event classes, `JsonlTrace`, `read_trace`, `ImagePart`, `ImageUrl`, `Role`, `AgentConfig`, `AgentHooks`, `HookChain`, `HookError`, `Deny`, `Rewrite`, `ToolDecision`, `MaxTurnsHook`, `Message`, `ToolCall`, `FunctionCall`, `Usage`, `ToolInfo`, `tool`, `get_tool`, `list_tools`, `clear_registry`, `make_tools`, `make_bash_tool`, `make_code_tool`, `make_grep_tool`, `make_web_tools`, `complete`, `to_strict_schema`.
-
-### Tool registration
-
-Two ways to provide tools to `Agent`:
-
-1. **Global registry** via `@tool` decorator — auto-discovered by all `Agent` instances when referenced by name.
-2. **Per-agent tools** via `tools=[...]` constructor arg — accepts tool name strings (`"read"`, `"grep"`, `"bash"`) or `ToolInfo` objects. Name strings are resolved lazily to built-in tools scoped to `root`.
-
-When both exist, per-agent tools take name-priority over global ones.
-
-### Provider configuration
-
-`coreloop.toml` uses `[profiles.<name>]` sections (inheriting from `[profiles.default]`) and a `[config]` tree for app/tool settings. Read by `profiles.py` with priority `$CORELOOP_CONFIG` > `~/.coreloop.toml` > package-local > repo root. String values support `{{VAR_NAME}}` env var interpolation.
+Per-agent tools (`tools=[...]`) take name-priority over globally registered `@tool` functions. The `cli/` package has its own `src/coreloop/cli/CLAUDE.md`.

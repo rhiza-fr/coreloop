@@ -1,5 +1,8 @@
 """coreloop: a minimal LLM agent with tool-calling support."""
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _distribution_version
+
 from .agent import Agent, Turn
 from .complete import complete
 from .config import AgentConfig
@@ -84,4 +87,8 @@ __all__ = [
     "tool",
 ]
 
-__version__ = "0.2.0"
+try:
+    __version__ = _distribution_version("coreloop")
+except PackageNotFoundError:
+    # Running from an uninstalled source tree (no dist-info); pyproject.toml holds the version.
+    __version__ = "0+unknown"

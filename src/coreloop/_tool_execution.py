@@ -21,6 +21,47 @@ def _error(text: str) -> ToolResult:
     return ToolResult(content=text, is_error=True)
 
 
+_JSON_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "array": (list,),
+    "object": (dict,),
+    "null": (type(None),),
+}
+
+
+def _json_type(value: Any) -> str:
+    """The JSON Schema type name of a parsed JSON value."""
+    if isinstance(value, bool):  # an int in Python, not an integer in JSON
+        return "boolean"
+    return next((n for n, ts in _JSON_TYPES.items() if isinstance(value, ts)), type(value).__name__)
+
+
+def _check(value: Any, schema: dict[str, Any], path: str) -> str | None:
+    """Describe the first mismatch between *value* and *schema*, or return None.
+
+    Covers what `_pytype_to_jsonschema` emits: `type` (a name or a list), `enum`
+    and array `items`. Other keywords are not checked.
+    """
+    types = schema.get("type")
+    if types is not None:
+        types = types if isinstance(types, list) else [types]
+        accepted = set(types) | ({"integer"} if "number" in types else set())
+        actual = _json_type(value)
+        if all(t in _JSON_TYPES for t in types) and actual not in accepted:
+            return f"argument '{path}' must be {' or '.join(types)}, got {actual}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"argument '{path}' must be one of {schema['enum']}, got {value!r}"
+    items = schema.get("items")
+    if isinstance(value, list) and isinstance(items, dict):
+        for i, item in enumerate(value):
+            if err := _check(item, items, f"{path}[{i}]"):
+                return err
+    return None
+
+
 async def _after(
     agent: "Agent", name: str, args: dict[str, Any], result: ToolResult, tc: ToolCall
 ) -> ToolResult:
@@ -108,6 +149,12 @@ async def run_tool(
         return _error(
             f"Error: tool '{info.name}' received unexpected arguments: {', '.join(sorted(unknown))}"
         )
+    properties = info.parameters.get("properties", {})
+    for key, value in args.items():
+        if value is None and key not in required:
+            continue  # an optional argument sent as null keeps its default
+        if err := _check(value, properties[key], key):
+            return _error(f"Error: tool '{info.name}' {err}")
     if info.context_param is not None:
         args = {**args, info.context_param: ctx}
 
