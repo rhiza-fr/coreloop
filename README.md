@@ -108,7 +108,8 @@ core --think -p "Explain this step by step" --model qwen3-14b
 | `-l, --log-level` | — | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
 REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
-`/model <name>` to switch models; `/root <path>` to change the file-tool root.
+`/model <name>` to switch models; `/root <path>` to change the file-tool root;
+`/tools` to list the enabled tools and the others `--tools` can enable. `/model` and `/root` alone show the current value.
 
 ## `Agent`
 
