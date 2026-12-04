@@ -258,6 +258,9 @@ def main(
     if prompt is not None:
         try:
             asyncio.run(once(agent, prompt, json_out=json_out))
+        except KeyboardInterrupt:
+            typer.echo(err=True)
+            raise typer.Exit(130)
         except httpx.HTTPStatusError as exc:
             print_http_error(exc)
             raise typer.Exit(1)
@@ -274,6 +277,9 @@ def main(
     else:
         try:
             asyncio.run(repl(agent, agent_cfg, profile, tools_opt, searxng_url, max_turns, raw))
+        except KeyboardInterrupt:
+            typer.echo(err=True)
+            raise typer.Exit(130)
         except httpx.HTTPStatusError as exc:
             print_http_error(exc)
             raise typer.Exit(1)

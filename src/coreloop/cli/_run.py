@@ -125,7 +125,8 @@ async def repl(
         while True:
             try:
                 user_input = typer.prompt("You")
-            except (EOFError, KeyboardInterrupt):
+            except (EOFError, KeyboardInterrupt, typer.Abort):
+                typer.echo()
                 break
 
             cmd = user_input.strip().lower()
@@ -135,15 +136,20 @@ async def repl(
                 current_agent.reset()
                 _console.print("Started new conversation.", style="green")
                 continue
-            if cmd.startswith("/model "):
-                new_model = user_input[7:].strip()
+            if cmd == "/model" or cmd.startswith("/model "):
+                new_model = user_input.strip()[6:].strip()
                 if new_model:
                     current_agent.model = new_model
                     _console.print(f"Model changed to {new_model}", style="green")
+                else:
+                    _console.print(f"Model: {current_agent.model}  (/model <name> to change)")
                 continue
-            if tools_opt and cmd.startswith("/root "):
-                new_root = user_input[6:].strip()
-                if new_root:
+            if tools_opt and (cmd == "/root" or cmd.startswith("/root ")):
+                new_root = user_input.strip()[5:].strip()
+                if not new_root:
+                    root_now = Path(current_agent.root or os.getcwd()).resolve()
+                    _console.print(f"Root: {root_now}  (/root <path> to change)")
+                else:
                     new_cfg = dataclasses.replace(agent_cfg, root=new_root)
                     current_agent = Agent.from_config(
                         new_cfg,
