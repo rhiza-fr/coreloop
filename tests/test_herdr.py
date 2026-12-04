@@ -151,3 +151,15 @@ async def test_repl_releases_on_interrupt_mid_turn(
             cast("Any", _FakeAgent(fail=True)), AgentConfig(model="m"), "default", None, None, 5
         )
     assert _states(spawned) == ["idle", "working", "release"]
+
+
+@pytest.mark.asyncio
+async def test_repl_ctrl_c_at_prompt_quits(
+    in_herdr: None, monkeypatch: pytest.MonkeyPatch, spawned: list[_FakePopen]
+):
+    def interrupted(_label: str) -> str:
+        raise _run.typer.Abort()
+
+    monkeypatch.setattr(_run.typer, "prompt", interrupted)
+    await _run.repl(cast("Any", _FakeAgent()), AgentConfig(model="m"), "default", None, None, 5)
+    assert _states(spawned) == ["idle", "release"]
