@@ -258,7 +258,7 @@ Lower-level constructors returning `list[ToolInfo]`:
 ```python
 from coreloop import make_tools, make_web_tools, make_bash_tool
 
-file_tools = make_tools(root="/my/project")  # read, ls, edit, grep
+file_tools = make_tools(root="/my/project")  # read, ls, edit, write, grep
 web_tools = make_web_tools(max_chars=8000)   # web_search, web_fetch (fetch capped at 8000 chars)
 bash = make_bash_tool("/my/project")
 
