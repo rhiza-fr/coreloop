@@ -112,9 +112,29 @@ REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
 `/tools` to list the enabled tools and the others `--tools` can enable. `/model` and `/root` alone show the current value.
 
-Add your own tools to `core` without writing a CLI: put `@tool` functions in a module and
-load it with `--plugin mypkg.tools` or a profile key `plugins = ["mypkg.tools"]`, then name
-the tools in `--tools`.
+Add your own tools and slash commands to `core` without writing a CLI: put them in a
+module and load it with `--plugin mypkg.plugin` or a profile key
+`plugins = ["mypkg.plugin"]`. Tools are opt-in: name them in `--tools` or the profile's
+`tools`. Commands appear in the REPL straight away.
+
+```python
+# mypkg/plugin.py
+from coreloop import Agent, tool
+from coreloop.cli import commands
+
+
+@tool
+def now() -> str:
+    """Current local date and time."""
+    ...
+
+
+def usage(agent: Agent, arg: str) -> str:  # return text to print, or None
+    return f"prompt tokens: {agent.run_usage.prompt_tokens}"
+
+
+commands["/usage"] = usage
+```
 
 A run that stops at `--max-turns` before a final answer, or ends on an empty reply, is
 reported (on stderr with `-p`, which then exits 1). There is no turn limit by default; set one
@@ -166,14 +186,14 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
 `commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`); map a
 name to None to remove one. A command may be async.
 
-To keep all of `core`'s options and add subcommands instead, import its Typer app and
-point your own entry point at it:
+Plugins cover tools and slash commands. To add shell subcommands as well, keep all of
+`core`'s options by importing its Typer app and pointing your own entry point at it:
 
 ```python
 # mypkg/cli.py, with [project.scripts] mycore = "mypkg.cli:app"
 from coreloop.cli import app
 
-from . import tools  # registers @tool functions for --tools
+from . import plugin  # registers its tools and commands, as --plugin would
 
 
 @app.command()
