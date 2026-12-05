@@ -73,6 +73,41 @@ def nudge_for(agent: Agent) -> str | None:
     return None
 
 
+def end_note(agent: Agent) -> str | None:
+    """Why the last run ended without a final answer, or None if it ended with one.
+
+    Without this, a run cut short by max_turns (common in long sessions with many
+    tool calls) or ending on an empty reply shows nothing at all.
+    """
+    end = agent.last_run
+    if end is None:
+        return None
+    if end.reason == "max_turns":
+        return (
+            f"Stopped after {end.turn} turns (max_turns) before a final answer. "
+            "Raise the limit with --max-turns or [config.ui.core] max_turns."
+        )
+    if end.reason != "done":
+        return f"Run ended: {end.reason}"
+    last = agent.messages[-1] if agent.messages else None
+    if last is not None and last.role == "assistant" and not (last.content or "").strip():
+        return "The model returned an empty reply."
+    return None
+
+
+def timeout_message(exc: Exception, cfg: AgentConfig) -> str:
+    """Explain an LLM timeout: the whole reply (llm_timeout) or one read (http_request_timeout)."""
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            f"Error: {cfg.model} sent no data for {cfg.http_request_timeout}s"
+            " (increase with --http-request-timeout)"
+        )
+    return (
+        f"Error: {cfg.model} did not finish its reply within {cfg.llm_timeout}s"
+        " (increase with --llm-timeout)"
+    )
+
+
 async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> None:
     """Run the agent once and print the final response.
 
@@ -97,6 +132,8 @@ async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> None:
         messages = agent.messages + [Message(role="user", content=nudge)]
     if not json_out and final is not None:
         typer.echo(final)
+    if note := end_note(agent):
+        typer.echo(note, err=True)
 
 
 def _command_output(text: str) -> None:
@@ -200,16 +237,15 @@ async def repl(
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
                 current_agent.reset()
-            except httpx.TimeoutException:
-                _console.print(
-                    f"Error: {agent_cfg.model} did not respond within {agent_cfg.llm_timeout}s"
-                    " (increase with --llm-timeout)",
-                    style="red",
-                )
+            except (httpx.TimeoutException, TimeoutError) as exc:
+                _console.print(timeout_message(exc, agent_cfg), style="red", markup=False)
                 current_agent.reset()
             except httpx.RequestError as exc:
                 _console.print(f"Error: request failed: {exc}", style="red")
                 current_agent.reset()
+            else:
+                if note := end_note(current_agent):
+                    _console.print(f"  {note}", style="yellow", markup=False)
             typer.echo()
             _herdr.report("idle")
     finally:

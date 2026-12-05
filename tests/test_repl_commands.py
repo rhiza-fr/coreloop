@@ -19,6 +19,7 @@ class _Agent:
         self.root = root
         self.prompts: list[str] = []
         self.tools: dict[str, Any] = {}
+        self.last_run = None
 
     async def run(self, messages: list[Message]) -> AsyncIterator[Message]:
         self.prompts.append(messages[-1].content or "")

@@ -51,3 +51,30 @@ async def test_no_code_nudge_without_write_tools(monkeypatch, tmp_path):
     seen = _script(monkeypatch, ["```python\nx = 1\n```"])
     await once(_agent(tmp_path, tools="read"), "task")
     assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_max_turns_stop_is_reported(monkeypatch, tmp_path, capsys):
+    """A run cut short by max_turns says so instead of ending silently."""
+    from coreloop import MaxTurnsHook
+    from coreloop.types import FunctionCall, ToolCall
+
+    async def fake_stream_chat(**_: Any) -> AsyncIterator[Message]:
+        call = ToolCall(id="c", function=FunctionCall(name="read", arguments='{"path": "."}'))
+        yield Message(role="assistant", tool_calls=[call], usage=Usage())
+
+    monkeypatch.setattr(agent_mod, "stream_chat", fake_stream_chat)
+    agent = _agent(tmp_path)
+    agent.hooks = MaxTurnsHook(2)
+    await once(agent, "task")
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "Stopped after 2 turns (max_turns)" in out.err
+
+
+@pytest.mark.asyncio
+async def test_empty_reply_is_reported(monkeypatch, tmp_path, capsys):
+    """A run that still ends on an empty reply after the nudges says so."""
+    _script(monkeypatch, ["", "", ""])
+    await once(_agent(tmp_path), "task")
+    assert "empty reply" in capsys.readouterr().err

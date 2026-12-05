@@ -33,6 +33,26 @@
 
 ### Fixed
 
+- **`core` no longer ends a run silently.** A run cut short by `--max-turns` (default 20,
+  easily reached when exploring a codebase) or ending on an empty reply now says so: on stderr
+  with `-p`, in yellow in the REPL. Before, it printed nothing.
+- **Tool calls are kept when a stream ends without a `finish_reason`.** They were dropped,
+  so the run ended as if the model had answered with an empty reply.
+- **Tool arguments that are not a JSON object** (`[]`, `null`, a string) are an error result
+  for the model instead of an exception that ended the run.
+- **An optional tool argument sent as `null` gets its default.** It was passed as `None`,
+  so for example `read(path, limit=null)` failed.
+- **`edit` keeps line endings.** On Windows it rewrote LF files as CRLF; CRLF files now stay
+  CRLF and match an `old_text` written with `\n`. Files it creates get `new_text` unchanged.
+- **`cache_dir` expands `~`**; `cache_dir="~/.cache/..."` created a folder named `~`.
+- **`core` reports an `llm_timeout` expiry** as an error instead of crashing with a
+  traceback, and names the right setting for each timeout (`--llm-timeout` for the whole
+  reply, `--http-request-timeout` for a stalled read).
+- **Docs**: `write` and `python` are listed with the built-in tools; the config file is
+  `.coreloop.toml`; llms.txt matches the current hook signatures, `cache_dir` default and
+  `make_tools` arguments. The bundled config gives the Together, Groq, OpenRouter and DeepSeek
+  profiles a model (they inherited `qwen3.5:9b`) and lists `[config.tool.python]`.
+
 - **Ctrl-C exits `core` cleanly.** At the REPL prompt it quits like `/quit`; during a run it
   exits with code 130. It used to print `Aborted.` and exit with code 1.
 - **`/model` and `/root` without an argument** show the current value instead of being sent

@@ -95,7 +95,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         except Exception as exc:  # noqa: BLE001 -- any search failure becomes a tool error string
             msg = str(exc)
             if "SearXNG URL not configured" in msg:
-                msg += " or set searxng_url in ~/coreloop.toml"
+                msg += " or set [config.tool.web_search] url in ~/.coreloop.toml"
             return f"Error: {msg}"
 
         results = data.get("results", [])[:max_results]

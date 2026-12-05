@@ -41,7 +41,12 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
                 try:
                     Path(safe).parent.mkdir(parents=True, exist_ok=True)
                     with tempfile.NamedTemporaryFile(
-                        "w", dir=Path(safe).parent, delete=False, encoding="utf-8", suffix=".tmp"
+                        "w",
+                        dir=Path(safe).parent,
+                        delete=False,
+                        encoding="utf-8",
+                        newline="",
+                        suffix=".tmp",
                     ) as tmp:
                         tmp.write(new_text)
                         tmp_path = tmp.name
@@ -68,7 +73,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
             )
 
         def _read_all() -> str:
-            with open(safe, encoding="utf-8", errors="strict") as f:
+            with open(safe, encoding="utf-8", errors="strict", newline="") as f:
                 return f.read()
 
         try:
@@ -77,6 +82,13 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
             return f"Error: {path!r} contains non-UTF-8 bytes; cannot edit"
         except OSError as exc:
             return f"Error: cannot read {path!r}: {exc}"
+
+        # Match and write a CRLF file in LF form, then restore its line endings.
+        crlf = "\r\n" in content and "\n" not in content.replace("\r\n", "")
+        if crlf:
+            content = content.replace("\r\n", "\n")
+            old_text = old_text.replace("\r\n", "\n")
+            new_text = new_text.replace("\r\n", "\n")
 
         if not old_text:
             if content:
@@ -102,11 +114,18 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
                 )
 
         new_content = content[:idx] + new_text + content[idx + len(old_text) :]
+        if crlf:
+            new_content = new_content.replace("\n", "\r\n")
 
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(
-                "w", dir=Path(safe).parent, delete=False, encoding="utf-8", suffix=".tmp"
+                "w",
+                dir=Path(safe).parent,
+                delete=False,
+                encoding="utf-8",
+                newline="",
+                suffix=".tmp",
             ) as tmp:
                 tmp.write(new_content)
                 tmp_path = tmp.name

@@ -13,7 +13,7 @@ from .._logging import setup_logging
 from ..agent import Agent
 from ..hooks import MaxTurnsHook
 from ..profiles import _load_merged_profile, config_path, get_config, resolve_profile
-from ._run import once, print_http_error, repl
+from ._run import once, print_http_error, repl, timeout_message
 from ._tools import _ALL_TOOL_NAMES, build_tools, default_system
 
 app = typer.Typer(
@@ -262,12 +262,8 @@ def main(
         except httpx.HTTPStatusError as exc:
             print_http_error(exc)
             raise typer.Exit(1)
-        except httpx.TimeoutException:
-            typer.echo(
-                f"Error: {agent_cfg.model} did not respond within {agent_cfg.llm_timeout}s"
-                " (increase with --llm-timeout)",
-                err=True,
-            )
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            typer.echo(timeout_message(exc, agent_cfg), err=True)
             raise typer.Exit(1)
         except httpx.RequestError as exc:
             typer.echo(f"Error: request failed: {exc}", err=True)

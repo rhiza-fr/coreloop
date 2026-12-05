@@ -8,7 +8,7 @@ The minimal core imposes no forced overhead, so it pairs well with small local
 models; early exit via hooks and `stop()` makes high-throughput batch work fast and
 keeps token costs down.
 
-Built-in tools: path-scoped `read`, `ls`, `edit`, `grep`; a `bash` tool with
+Built-in tools: path-scoped `read`, `ls`, `edit`, `write`, `grep`; a `bash` tool with
 best-effort guardrails (not a security sandbox — see below); a `python` code-mode tool
 (also not a sandbox); optional `web_search`
 and `web_fetch` (via the `[web]` extra).
@@ -64,7 +64,7 @@ agent = Agent.from_profile("openai")
 ## CLI
 
 `core` is a REPL / one-shot runner with profile support. On first run it copies
-the bundled `coreloop.toml` to `~/.coreloop.toml` — edit that file to set
+the bundled `.coreloop.toml` to `~/.coreloop.toml` — edit that file to set
 your default model, tools, and provider credentials.
 
 ```bash
@@ -91,7 +91,7 @@ core --think -p "Explain this step by step" --model qwen3-14b
 | `--base-url` | profile value | API base URL — overrides profile (`CORELOOP_BASE_URL`) |
 | `--api-key` | profile value | API key — overrides profile (`CORELOOP_API_KEY`) |
 | `-s, --system` | — | System prompt |
-| `--tools` | profile value | Comma-separated: `read,ls,edit,grep,bash,web_search,web_fetch` |
+| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch` |
 | `-r, --root` | cwd | Allowed root directory for file tools |
 | `--searxng-url` | `$SEARXNG_URL` | SearXNG base URL for web tools |
 | `-t, --llm-timeout` | profile value | Asyncio wall-clock timeout per LLM turn (seconds) |
@@ -111,6 +111,13 @@ REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
 `/tools` to list the enabled tools and the others `--tools` can enable. `/model` and `/root` alone show the current value.
 
+A run that stops at `--max-turns` before a final answer, or ends on an empty reply, is
+reported (on stderr with `-p`). Exploring a codebase easily takes more than the default 20
+turns; raise the limit with `-n` or `[config.ui.core] max_turns`. With Ollama, also check
+the model's context length: Ollama truncates longer prompts, dropping the oldest messages,
+and its `/v1` endpoint ignores per-request `num_ctx`, so set it with
+`OLLAMA_CONTEXT_LENGTH` or a Modelfile.
+
 ## `Agent`
 
 ```python
@@ -127,13 +134,15 @@ Agent(
     hooks: AgentHooks | list[AgentHooks] | None = None,
     llm_extra_body: dict | None = None,
     cache_dir: Path | str | None = None,  # opt-in response cache
+    backend: Backend | None = None,       # request/stream format; default OpenAI-compatible
+    system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)
     trace: str | Path | Callable[[Event], None] | None = None,  # JSONL path or event sink
     max_retries: int = 2,  # re-send on 429/5xx or connection errors before streaming
 )
 ```
 
 `tools` accepts built-in names (`"read"`, `"ls"`, `"edit"`, `"write"`, `"grep"`, `"bash"`,
-`"web_search"`, `"web_fetch"`), names of `@tool`-registered functions, or `ToolInfo`
+`"python"`, `"web_search"`, `"web_fetch"`), names of `@tool`-registered functions, or `ToolInfo`
 objects. File tools are scoped to `root`; an unknown name raises `ValueError`. An agent
 has exactly the tools you list — there is no implicit inclusion of the global registry.
 
@@ -296,7 +305,8 @@ All file tools reject path traversal and are scoped to `root`.
 |------|-------------|
 | `read` | Read a text file; `offset`/`limit` for paging (1-based line numbers) |
 | `ls` | List a directory |
-| `edit` | Replace an exact string in a file; fails on ambiguous matches |
+| `edit` | Replace an exact string in a file; fails on ambiguous matches; keeps LF or CRLF line endings |
+| `write` | Create a file or replace its whole content (atomic); creates parent directories |
 | `grep` | Regex search via `rg`; supports `type`, `after_context`, `files_with_matches` |
 | `bash` | Run arbitrary shell commands via `bash -c`; kills the entire process group on timeout |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
@@ -382,8 +392,8 @@ Validation errors, timeouts and exceptions set `is_error` too. Both are on the t
 
 **Concurrency.** Tool calls from one LLM turn run in parallel. Pass
 `@tool(parallel_safe=False)` for tools that must not overlap; unsafe calls run one at a
-time in call order while safe ones stay parallel. The built-in `edit` and `bash` are
-unsafe.
+time in call order while safe ones stay parallel. The built-in `edit`, `write` and
+`bash` are unsafe.
 
 **Changing the tool set.** `agent.tools` is a plain `dict[str, ToolInfo]`; change it
 between turns (for example in `on_before_turn`) to vary what the LLM is offered.
@@ -423,7 +433,7 @@ Hook firing order per turn:
 on_before_turn
 on_before_llm   → return Message to skip the LLM call entirely
 prepare_messages → return list[Message] to send instead of the history (history unchanged)
-  <LLM streams>
+  <LLM streams>      on_stream_chunk for each partial message
 on_after_llm    → return Message to replace before appending to history
   for each tool (in parallel):
     on_before_tool  → str/ToolResult: inject result; Deny(reason): refuse; Rewrite(args): change args
@@ -452,7 +462,7 @@ agent, except that:
 summaries, retrieval). `Message.meta` is a free-form dict that is never sent to the
 API; use it to tag messages (`pinned`, `source`) for such policies.
 
-`MaxTurnsHook(n)` calls `agent.stop()` after `n` turns; the counter resets on each
+`MaxTurnsHook(n)` calls `agent.stop("max_turns")` after `n` turns; the counter resets on each
 `run()`, so it enforces a per-run limit, not a lifetime one.
 
 ## Config profiles
@@ -478,7 +488,7 @@ api_key  = "{{TOGETHER_API_KEY}}"
 ```
 
 `{{VAR_NAME}}` in any string value is interpolated from the environment. Unknown keys
-are silently ignored. The shipped `src/coreloop/coreloop.toml` includes
+are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
 pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRouter.
 
 `AgentConfig` is a dataclass mirroring the `Agent` constructor (excluding hooks). Use

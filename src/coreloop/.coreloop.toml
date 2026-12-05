@@ -17,7 +17,10 @@
 #   http_request_timeout   = 120.0
 #   tool_timeout           = 60.0
 #   llm_timeout            = 300.0
+#   max_retries            = 2
 #   cache_dir              = "~/.cache/coreloop-llm-cache"
+#   trace                  = "coreloop-trace.jsonl"
+#   system_nonce           = false
 
 [profiles.default]
 base_url = "http://localhost:11434/v1"
@@ -31,18 +34,22 @@ model = "gpt-4o-mini"
 [profiles.together]
 base_url = "https://api.together.xyz/v1"
 api_key = "{{TOGETHER_API_KEY}}"
+model = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
 
 [profiles.groq]
 base_url = "https://api.groq.com/openai/v1"
 api_key = "{{GROQ_API_KEY}}"
+model = "llama-3.3-70b-versatile"
 
 [profiles.openrouter]
 base_url = "https://openrouter.ai/api/v1"
 api_key = "{{OPENROUTER_API_KEY}}"
+model = "openai/gpt-4o-mini"
 
 [profiles.deepseek]
 base_url = "https://api.deepseek.com/v1"
 api_key = "{{DEEPSEEK_API_KEY}}"
+model = "deepseek-chat"
 
 # Add your own profiles below. Any OpenAI-compatible endpoint works:
 #
@@ -93,9 +100,16 @@ max_timeout     = 300
 # ]
 # or, use an on_before_tool hook for more control
 
+[config.tool.python]
+max_chars = 20000
+
 # [config.tool.web_search]
 # url = "http://localhost:8888"
 
+# [config.tool.web_fetch]
+# max_chars = 100000  # lower it for small-context models
+
 [config.ui.core]
+# Exploring a codebase often needs more turns; core reports when a run hits this limit.
 max_turns            = 20
 tool_result_preview  = 300

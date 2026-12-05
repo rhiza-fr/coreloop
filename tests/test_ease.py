@@ -134,3 +134,16 @@ def test_save_and_load_messages_round_trip(tmp_path: Path):
     path = tmp_path / "sub" / "history.jsonl"
     save_messages(history, path)
     assert load_messages(path) == history
+
+
+def test_make_cache_expands_user(monkeypatch, tmp_path):
+    """cache_dir="~/..." lands in the home directory, not a literal "~" folder."""
+    from coreloop._cache import make_cache
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    cache = make_cache("~/llm-cache")
+    try:
+        assert (tmp_path / "llm-cache").is_dir()
+    finally:
+        cache.close()

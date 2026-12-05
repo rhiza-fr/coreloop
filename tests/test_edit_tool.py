@@ -280,3 +280,21 @@ async def test_edit_large_file_unique(sandbox):
 
     read = _read(sandbox)
     assert "CHANGED" in await read.fn("large.txt", offset=5001, limit=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+async def test_edit_keeps_line_endings(sandbox, eol):
+    """LF files stay LF and CRLF files stay CRLF; old_text with \\n matches CRLF files."""
+    path = Path(sandbox) / "eol.txt"
+    path.write_bytes(eol.join(["a", "b", "c", ""]).encode())
+    result = await _edit(sandbox).fn("eol.txt", old_text="a\nb", new_text="x\ny")
+    assert "Replaced 1" in result
+    assert path.read_bytes() == eol.join(["x", "y", "c", ""]).encode()
+
+
+@pytest.mark.asyncio
+async def test_edit_create_keeps_new_text_bytes(sandbox):
+    """A file created with empty old_text gets new_text exactly (no newline translation)."""
+    await _edit(sandbox).fn("new.txt", old_text="", new_text="a\nb\n")
+    assert (Path(sandbox) / "new.txt").read_bytes() == b"a\nb\n"

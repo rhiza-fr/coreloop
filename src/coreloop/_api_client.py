@@ -242,17 +242,7 @@ class OpenAIBackend:
             # --- assemble on finish, but keep reading for the usage chunk ---
             if finish_reason:
                 if partials:
-                    accumulated_tool_calls = [
-                        ToolCall(
-                            id=p["id"],
-                            type=p["type"],
-                            function=FunctionCall(
-                                name=p["function"]["name"],
-                                arguments=p["function"]["arguments"],
-                            ),
-                        )
-                        for _idx, p in sorted(partials.items())
-                    ]
+                    accumulated_tool_calls = _assemble_tool_calls(partials)
                     partials.clear()
                 pending_message = Message(
                     role="assistant",
@@ -265,6 +255,8 @@ class OpenAIBackend:
         if pending_message is not None:
             yield _promote_reasoning(pending_message.model_copy(update={"usage": captured_usage}))
         else:
+            if partials:  # the stream ended without a finish_reason; keep its tool calls
+                accumulated_tool_calls = _assemble_tool_calls(partials)
             yield _promote_reasoning(
                 Message(
                     role="assistant",
@@ -275,6 +267,18 @@ class OpenAIBackend:
                     model=model,
                 )
             )
+
+
+def _assemble_tool_calls(partials: dict[int, dict[str, Any]]) -> list[ToolCall]:
+    """Build ToolCalls from streamed tool-call fragments, in index order."""
+    return [
+        ToolCall(
+            id=p["id"],
+            type=p["type"],
+            function=FunctionCall(name=p["function"]["name"], arguments=p["function"]["arguments"]),
+        )
+        for _idx, p in sorted(partials.items())
+    ]
 
 
 def _promote_reasoning(msg: Message) -> Message:

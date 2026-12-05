@@ -249,3 +249,26 @@ async def test_exec_tool_on_after_tool_can_replace_result():
     _, res, _ = await exec_tool(tc, agent)
     result = res.content
     assert result == "replaced"
+
+
+@pytest.mark.asyncio
+async def test_run_tool_null_optional_arg_uses_default():
+    """An optional argument sent as null is dropped, so the function default applies."""
+
+    async def fn(limit: int = 7) -> str:
+        return str(limit)
+
+    tool = _typed_tool({"limit": {"type": "integer"}}, fn=fn)
+    result = await run_tool(tool, {"limit": None}, timeout=5.0)
+    assert not result.is_error
+    assert result.content == "7"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", ["[]", "null", '"x"', "3"])
+async def test_exec_tool_non_object_args(args):
+    """Arguments that parse to a non-object are an error result, not an exception."""
+    agent = _make_agent(_make_tool("t"))
+    _, res, _ = await exec_tool(_make_tc("t", args), agent)
+    assert res.is_error
+    assert "must be a JSON object" in res.content

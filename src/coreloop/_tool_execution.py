@@ -82,6 +82,8 @@ async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, ToolResult,
     except json.JSONDecodeError as exc:
         logger.warning("Failed to parse arguments for tool '%s': %s", name, exc)
         return tc, _error(f"Error: failed to parse arguments for '{name}': {exc}"), 0.0
+    if not isinstance(args, dict):
+        return tc, _error(f"Error: arguments for '{name}' must be a JSON object"), 0.0
 
     decision = await _safe_hook(agent.hooks, "on_before_tool", agent, name, args, tc)
     if isinstance(decision, Rewrite):
@@ -139,6 +141,8 @@ async def run_tool(
     """
     allowed = set(info.parameters.get("properties", {}).keys())
     required = set(info.parameters.get("required", []))
+    # An optional argument sent as null is dropped, so the tool's default applies.
+    args = {k: v for k, v in args.items() if v is not None or k in required}
     missing = required - set(args.keys())
     unknown = set(args.keys()) - allowed
     if missing:
@@ -151,8 +155,6 @@ async def run_tool(
         )
     properties = info.parameters.get("properties", {})
     for key, value in args.items():
-        if value is None and key not in required:
-            continue  # an optional argument sent as null keeps its default
         if err := _check(value, properties[key], key):
             return _error(f"Error: tool '{info.name}' {err}")
     if info.context_param is not None:

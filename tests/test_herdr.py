@@ -116,6 +116,7 @@ def test_failures_are_swallowed(in_herdr: None, monkeypatch: pytest.MonkeyPatch,
 class _FakeAgent:
     def __init__(self, fail: bool = False) -> None:
         self.messages: list[Message] = []
+        self.last_run = None
         self._fail = fail
 
     async def run(self, messages: list[Message]) -> AsyncIterator[Message]:

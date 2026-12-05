@@ -26,7 +26,7 @@ uv run core --tools read,ls,grep,python --root . --model qwen3.5:9b
 # Run with thinking enabled (reasoning_effort=medium)
 uv run core -p "your prompt here" --think --model qwen3.5:9b
 
-# Run with a named profile from coreloop.toml
+# Run with a named profile from ~/.coreloop.toml
 uv run core --profile openai -p "your prompt here"
 
 # Write run events (turns, tool calls, end reason, usage) as JSONL
@@ -41,7 +41,7 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 
 **`config.py`** — `AgentConfig` dataclass: a portable, serialisable bundle of Agent constructor parameters (`model`, `base_url`, `api_key`, `system`, `tools`, `root`, timeouts, `llm_extra_body`, `cache_dir`, `system_nonce`, `trace`, `max_retries`). Use `Agent.from_config(cfg)` or `dataclasses.replace(cfg, ...)` to derive variants. Hooks are excluded — they are stateful runtime objects.
 
-**`profiles.py`** — Loads `coreloop.toml` (env var > `~/.coreloop.toml` > package-local > repo root) and resolves named profiles. Config structure: `[profiles.default]` is the base; `[profiles.<name>]` merges on top; `[config]` is a global settings tree (deep-merged with per-profile `[profiles.<name>.config]`). `{{VAR_NAME}}` in any string value is resolved from the environment. Call `resolve_profile("name")` → `AgentConfig`. Call `get_config("tool.read.max_lines", raw)` to read settings from the `[config]` tree.
+**`profiles.py`** — Loads `.coreloop.toml` (`$CORELOOP_CONFIG` > `~/.coreloop.toml` > the bundled `src/coreloop/.coreloop.toml` > repo root) and resolves named profiles. Config structure: `[profiles.default]` is the base; `[profiles.<name>]` merges on top; `[config]` is a global settings tree (deep-merged with per-profile `[profiles.<name>.config]`). `{{VAR_NAME}}` in any string value is resolved from the environment. Call `resolve_profile("name")` → `AgentConfig`. Call `get_config("tool.read.max_lines", raw)` to read settings from the `[config]` tree.
 
 **`_api_client.py`** — `stream_chat()`: a raw `httpx`-based SSE streaming client that yields progressively built `Message` objects. Handles both text content and incremental tool-call assembly (stitching together streamed `tool_calls` deltas by index). Caches responses by SHA-256 request key when a cache is provided. A final message with only reasoning (no content, no tool calls) takes it as `content`, tagged `meta["content_from_reasoning"]` (qwen3.5 on Ollama sometimes streams its whole answer as reasoning). `retries=n` re-sends requests that fail before streaming (429/500/502/503/504, connect errors) with Retry-After or exponential backoff; `Agent.max_retries` (default 2) and `complete(retries=)` pass it through.
 

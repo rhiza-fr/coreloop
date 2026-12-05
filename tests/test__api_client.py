@@ -348,3 +348,22 @@ async def test_parse_stream_reasoning_only_becomes_content():
     final = messages[-1]
     assert final.content == "The answer is 4."
     assert final.meta["content_from_reasoning"] is True
+
+
+@pytest.mark.asyncio
+async def test_parse_stream_tool_call_without_finish_reason():
+    """Tool calls survive a stream that ends ([DONE]) without a finish_reason."""
+    import json
+
+    delta = {
+        "tool_calls": [
+            {"index": 0, "id": "t1", "function": {"name": "read", "arguments": '{"path":"x"}'}}
+        ]
+    }
+    chunk = "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
+    resp = _sse_response(chunk, _done())
+    messages = [m async for m in OpenAIBackend().parse_stream(resp, model="m", usage=None)]
+    final = messages[-1]
+    assert final.tool_calls is not None
+    assert final.tool_calls[0].function.name == "read"
+    assert final.tool_calls[0].function.arguments == '{"path":"x"}'

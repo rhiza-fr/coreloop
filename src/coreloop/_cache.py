@@ -10,7 +10,7 @@ import diskcache
 
 def make_cache(path: str | Path) -> diskcache.Cache:
     """Open (or create) a disk cache at the given directory path."""
-    return diskcache.Cache(str(path))
+    return diskcache.Cache(str(Path(path).expanduser()))
 
 
 def request_key(base_url: str, body: dict[str, Any]) -> str:

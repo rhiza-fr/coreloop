@@ -47,9 +47,13 @@ Agent(
     http_request_timeout=300.0,
     tool_timeout=360.0,
     llm_timeout=300.0,
-    hooks=None,           # AgentHooks instance
+    hooks=None,           # AgentHooks instance or a list of them
     llm_extra_body=None,  # extra fields passed to the LLM API body
-    cache_dir="~/.cache/coreloop-llm-cache",  # None to disable
+    cache_dir=None,       # opt-in disk cache, e.g. "~/.cache/coreloop-llm-cache"
+    backend=None,         # default: OpenAI-compatible chat completions
+    system_nonce=False,   # per-run nonce in the system prompt (defeats Ollama prefix reuse)
+    trace=None,           # JSONL path or callable receiving events
+    max_retries=2,        # re-send on 429/5xx or connection errors before streaming
 )
 ```
 
@@ -66,7 +70,7 @@ agent = Agent.from_config(fast)
 
 Fields mirror `Agent.__init__` (except `hooks` and `backend`, which are stateful and passed to `from_config` separately).
 
-## Profiles (coreloop.toml)
+## Profiles (~/.coreloop.toml)
 
 ```toml
 # ~/.coreloop.toml
@@ -101,7 +105,9 @@ Message(role="assistant", content="Hi", tool_calls=[...])
 Message(role="tool", content="result", tool_call_id="...", name="read")
 ```
 
-Key fields: `role`, `content`, `tool_calls`, `tool_call_id`, `name`, `reasoning` (thinking models, not sent back to API), `partial` (True for streaming deltas), `usage`, `duration`, `model`.
+Key fields: `role`, `content`, `attachments` (images), `tool_calls`, `tool_call_id`, `name`, `reasoning` (thinking models, not sent back to API), `partial` (True for streaming deltas), `usage`, `duration`, `model`, `meta` (app data, never sent), `is_error` and `data` (tool messages, never sent).
+
+`save_messages(messages, path)` / `load_messages(path)` persist a history as JSONL.
 
 ## run() and message history
 
@@ -116,12 +122,26 @@ async for msg in agent.run(messages):
 history = agent.messages
 ```
 
-Pass `agent.messages` to a new agent to continue the conversation.
+Pass `agent.messages` to a new agent to continue the conversation. `run()` also accepts a prompt string.
+
+`await agent.ask(prompt)` returns the final text; `ask(prompt, schema=Model)` returns a validated instance (one extra constrained call).
+
+## Events and tracing
+
+`agent.events(messages)` runs the same loop and yields typed events: `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`. `agent.last_run` is the final `RunEnd`: `reason` (`"done"`, `"max_turns"`, `"stopped"` or any `stop()` reason, `"aborted"`, `"cancelled"`, `"error"`), `usage`, `error`. `Agent(trace="run.jsonl")` appends events (except deltas) to a JSONL file; `read_trace(path)` loads it.
+
+## Driving the loop yourself
+
+`agent.start(messages)` then `turn = await agent.step()` until `turn.done`; or split a turn with `await agent.call_llm()` and `await agent.exec_tools(msg.tool_calls)`. `agent.append(*messages)` adds messages between steps.
+
+## Subagents
+
+`agent.as_tool(name, description, schema=None, max_depth=3)` makes an agent a tool; each call runs a fresh `fork()` linked to the caller (usage rolls up, stop/abort propagate, trace shared).
 
 ## Stopping
 
 ```python
-agent.stop()   # finish current turn then exit (on_after_agent is called)
+agent.stop("reason")  # finish current turn then exit (on_after_agent is called)
 agent.abort()  # cancel immediately (on_after_agent is NOT called)
 agent.stopped  # True if either was called
 agent.reset()  # clear history and stop flag between runs
@@ -135,9 +155,11 @@ Pass tool names as strings; file tools are scoped to `root`.
 |------|-------------|
 | `read` | Read a file |
 | `ls` | List a directory |
-| `edit` | Apply string replacements to a file |
+| `edit` | Replace one exact, unique string in a file |
+| `write` | Create or replace a whole file |
 | `grep` | Search files with ripgrep |
-| `bash` | Run shell commands (dangerous patterns blocked) |
+| `bash` | Run shell commands (not a sandbox; a few dangerous patterns blocked) |
+| `python` | Code mode: run a script in which the agent's other tools are functions (not a sandbox) |
 | `web_search` | Search via SearXNG JSON API |
 | `web_fetch` | Fetch a URL, returns markdown |
 
@@ -163,7 +185,7 @@ agent = Agent(model="qwen3:8b", tools=["get_weather"])
 agent = Agent(model="qwen3:8b", tools=[get_weather])
 ```
 
-`@tool` infers the JSON Schema from type annotations. Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict`, `Optional[T]`, `Literal[...]`.
+`@tool` infers the JSON Schema from type annotations. Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict`, `Optional[T]`, `Literal[...]`. Sync functions run in a worker thread. A parameter annotated `RunContext` receives the run (agent, call, run_id, turn, usage) and is left out of the schema. Return a `ToolResult(content, data, is_error)` for structured results. `@tool(parallel_safe=False)` serialises a tool's calls.
 
 Custom name/description:
 ```python
@@ -173,7 +195,7 @@ async def get_weather(city: str) -> str: ...
 
 ## AgentHooks
 
-Subclass `AgentHooks` to intercept any lifecycle event. Hook exceptions are logged and swallowed — they cannot crash the agent.
+Subclass `AgentHooks` to intercept any lifecycle event. Hook exceptions are logged and swallowed, except: an exception in `on_before_tool` denies the call (fail-closed), a hook class with `critical = True` re-raises as `HookError`, and a raised `HookError` ends the run.
 
 ```python
 from coreloop import AgentHooks, Agent
@@ -190,16 +212,19 @@ class MyHooks(AgentHooks):
     async def on_after_llm(self, agent, message):
         return None  # or return a Message to replace it in history
 
-    async def on_before_tool(self, agent, name, args):
-        return None  # or return a str to skip tool execution
+    async def prepare_messages(self, agent, messages):
+        return None  # or return the list to send instead (history unchanged)
 
-    async def on_after_tool(self, agent, name, args, result):
-        return None  # or return a str to replace result in history
+    async def on_before_tool(self, agent, name, args, call):
+        return None  # or a str/ToolResult to inject, Deny(reason), Rewrite(args)
+
+    async def on_after_tool(self, agent, name, args, result, call):
+        return None  # or return a str/ToolResult to replace result in history
 
 agent = Agent(model="qwen3:8b", hooks=MyHooks())
 ```
 
-Built-in hook: `MaxTurnsHook(n)` — calls `agent.stop()` after n turns.
+`Agent(hooks=[a, b])` composes hooks in order. Built-in hook: `MaxTurnsHook(n)` calls `agent.stop("max_turns")` after n turns of each run.
 
 ```python
 from coreloop import MaxTurnsHook
@@ -229,7 +254,8 @@ async def complete(
     base_url: str = "http://localhost:11434/v1", api_key: str | None = None,
     system: str | None = None, schema: type[T] | None = None, timeout: float = 300.0,
     llm_extra_body: dict | None = None, usage: Usage | None = None,
-    cache_dir: Path | str | None = ..., backend: Backend = OPENAI_BACKEND,
+    cache_dir: Path | str | None = "~/.cache/coreloop-llm-cache", backend: Backend = OPENAI_BACKEND,
+    retries: int = 2,
 ) -> Message | T: ...
 ```
 
@@ -258,7 +284,7 @@ Lower-level constructors returning `list[ToolInfo]`:
 ```python
 from coreloop import make_tools, make_web_tools, make_bash_tool
 
-file_tools = make_tools(root="/my/project")  # read, ls, edit, write, grep
+file_tools = make_tools("/my/project")  # read, ls, edit, write, grep
 web_tools = make_web_tools(max_chars=8000)   # web_search, web_fetch (fetch capped at 8000 chars)
 bash = make_bash_tool("/my/project")
 

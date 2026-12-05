@@ -236,10 +236,10 @@ class Agent:
         tools: "Sequence[str | ToolInfo] | None" = None,
         backend: Backend | None = None,
     ) -> "Agent":
-        """Create an Agent from a named profile in coreloop.toml.
+        """Create an Agent from a named profile in .coreloop.toml.
 
         config_path overrides the default config file location
-        (~/coreloop.toml or CORELOOP_CONFIG env var).
+        ($CORELOOP_CONFIG, else ~/.coreloop.toml, else the bundled default).
         """
         from .profiles import resolve_profile
 
