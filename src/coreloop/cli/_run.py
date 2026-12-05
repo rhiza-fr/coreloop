@@ -194,16 +194,19 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
     """
 
     def new(agent: Agent, _arg: str) -> str:
+        """Start a new conversation."""
         agent.reset()
         return "Started new conversation."
 
     def model(agent: Agent, arg: str) -> str:
+        """Show the model, or switch to another: /model <name>."""
         if not arg:
             return f"Model: {agent.model}  (/model <name> to change)"
         agent.model = arg
         return f"Model changed to {arg}"
 
     def tools(agent: Agent, _arg: str) -> str:
+        """List enabled tools and those --tools can enable."""
         lines = ["Enabled:" if agent.tools else "No tools enabled."]
         for t in agent.tools.values():
             summary = t.description.strip().split("\n", 1)[0]
@@ -217,6 +220,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         return "\n".join(lines)
 
     def root(agent: Agent, arg: str) -> str:
+        """Show the file-tool root, or change it: /root <path>."""
         if not arg:
             return f"Root: {Path(agent.root or os.getcwd()).resolve()}  (/root <path> to change)"
         if not Path(arg).is_dir():
@@ -231,6 +235,11 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         return f"Root changed to {Path(arg).resolve()}"
 
     return {"/new": new, "/model": model, "/tools": tools, "/root": root}
+
+
+def _describe(cmds: Mapping[str, Command]) -> list[tuple[str, str]]:
+    """Each command's name and the first line of its docstring ("" if none)."""
+    return [(name, (inspect.getdoc(fn) or "").split("\n", 1)[0]) for name, fn in cmds.items()]
 
 
 def _default_header(agent: Agent) -> str:
@@ -251,11 +260,23 @@ async def repl(
     """Run the interactive REPL until the user quits (/quit, /exit, /q, Ctrl-D).
 
     *commands* adds slash commands to ``builtin_commands(profile)``, or replaces
-    one; map a name to None to remove it. *profile* (from ``load_profile()``)
+    one; map a name to None to remove it. The leading "/" is optional. A command
+    that raises prints the error and the REPL carries on. /help lists the commands
+    with the first line of each docstring. *profile* (from ``load_profile()``)
     supplies ``[config.ui.core] tool_result_preview`` and tool settings.
     """
-    merged: dict[str, Command | None] = {**builtin_commands(profile), **(commands or {})}
+    extra = {"/" + name.lstrip("/"): fn for name, fn in (commands or {}).items()}
+    merged: dict[str, Command | None] = {**builtin_commands(profile), **extra}
     cmds = {name.lower(): fn for name, fn in merged.items() if fn is not None}
+    if "/help" not in cmds and "/help" not in extra:
+
+        def help_(_agent: Agent, _arg: str) -> str:
+            """List commands."""
+            rows = [("/quit", "End the session (also /exit, /q)."), *_describe(cmds)]
+            width = max(len(name) for name, _ in rows)
+            return "\n".join(f"{name:<{width}}  {text}".rstrip() for name, text in rows)
+
+        cmds["/help"] = help_
     _console.print(header or _default_header(agent), style="cyan")
     _console.print(f"Commands: {'  '.join(['/quit', *cmds])}\n", style="bright_black")
 
@@ -275,9 +296,15 @@ async def repl(
             if name.lower() in ("/quit", "/exit", "/q"):
                 break
             if (fn := cmds.get(name.lower())) is not None:
-                out = fn(agent, arg.strip())
-                if inspect.isawaitable(out):
-                    out = await out
+                try:
+                    out = fn(agent, arg.strip())
+                    if inspect.isawaitable(out):
+                        out = await out
+                except Exception as exc:  # noqa: BLE001 (a broken command must not end the session)
+                    _console.print(
+                        f"Error in {name}: {type(exc).__name__}: {exc}", style="red", markup=False
+                    )
+                    continue
                 if out:
                     _command_output(out)
                 continue

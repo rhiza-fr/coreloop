@@ -101,3 +101,21 @@ def test_setting_system_replaces_history_head_and_keeps_nonce():
     agent.system = "new"
     assert agent.messages[0].content == f"{nonce}\nnew"
     assert agent.system == "new"
+
+
+def test_load_plugins_from_cwd_and_from_a_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    body = (
+        "from coreloop import tool\n\n@tool\ndef {name}(text: str) -> str:\n"
+        '    """Echo."""\n    return text\n'
+    )
+    (tmp_path / "cwd_plugin.py").write_text(body.format(name="from_cwd"), encoding="utf-8")
+    (tmp_path / "file_plugin.py").write_text(body.format(name="from_file"), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for mod in ("cwd_plugin", "file_plugin"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    load_plugins(["cwd_plugin", str(tmp_path / "file_plugin.py")])
+    assert get_tool("from_cwd") is not None
+    assert get_tool("from_file") is not None
+    assert str(tmp_path) not in sys.path
+    with pytest.raises(ImportError, match="cannot load plugin 'missing.py': no such file"):
+        load_plugins("missing.py")

@@ -152,3 +152,48 @@ def test_root_rejects_missing_directory(tmp_path: Path):
     out = _run.builtin_commands()["/root"](agent, str(tmp_path / "missing"))
     assert out == f"Not a directory: {tmp_path / 'missing'}"
     assert agent.root == str(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_failing_command_does_not_end_the_repl_and_slash_is_optional(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["/boom", "/one", "/plain x", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+
+    def boom(_agent: Any, _arg: str) -> str:
+        raise RuntimeError("oops")
+
+    commands: dict[str, Any] = {"/boom": boom, "/one": lambda _a: "x", "plain": lambda _a, arg: arg}
+    agent = _Agent(str(tmp_path))
+    await _run.repl(cast("Any", agent), commands=commands)
+    out = capsys.readouterr().out
+    assert "Error in /boom: RuntimeError: oops" in out
+    assert "Error in /one: TypeError" in out
+    assert "/plain" in out
+    assert agent.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_help_lists_commands_with_docstrings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["/help", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+
+    def usage(_agent: Any, _arg: str) -> str:
+        """Show token usage.
+
+        More detail that /help leaves out."""
+        return ""
+
+    commands: dict[str, Any] = {"/usage": usage, "/bare": lambda _a, _arg: "", "/new": None}
+    await _run.repl(cast("Any", _Agent(str(tmp_path))), commands=commands)
+    out = capsys.readouterr().out
+    assert "/help" in out.split("Commands:")[1].splitlines()[0]
+    assert "/quit   End the session (also /exit, /q)." in out
+    assert "/model  Show the model, or switch to another: /model <name>." in out
+    assert "/usage  Show token usage.\n" in out
+    assert "/bare\n" in out
+    assert "More detail" not in out
+    assert "Start a new conversation." not in out

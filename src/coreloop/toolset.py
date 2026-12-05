@@ -5,6 +5,9 @@
 """
 
 import importlib
+import importlib.util
+import os
+import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -133,13 +136,39 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
     )
 
 
-def load_plugins(modules: str | Iterable[str] | None) -> None:
-    """Import plugin modules (dotted names) so their ``@tool`` functions register.
+def _import_plugin(name: str) -> None:
+    if name.endswith(".py"):
+        path = Path(name).resolve()
+        if not path.is_file():
+            raise ImportError(f"no such file: {path}")
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[path.stem] = module
+        spec.loader.exec_module(module)
+        return
+    # Like `python -m`, also look in the current directory: console scripts such as
+    # `core` do not put it on sys.path.
+    cwd = os.getcwd()
+    added = cwd not in sys.path
+    if added:
+        sys.path.append(cwd)
+    try:
+        importlib.import_module(name)
+    finally:
+        if added:
+            sys.path.remove(cwd)
 
-    Accepts a comma-separated string or a list; the profile key is ``plugins``.
+
+def load_plugins(modules: str | Iterable[str] | None) -> None:
+    """Import plugin modules so their ``@tool`` functions and REPL commands register.
+
+    Each entry is a dotted module name (found on sys.path or in the current
+    directory) or a path to a ``.py`` file. Accepts a comma-separated string or a
+    list; the profile key is ``plugins``.
     """
     for name in split_names(modules or []):
         try:
-            importlib.import_module(name)
+            _import_plugin(name)
         except ImportError as exc:
             raise ImportError(f"cannot load plugin {name!r}: {exc}") from exc

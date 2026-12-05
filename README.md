@@ -110,11 +110,12 @@ core --think -p "Explain this step by step" --model qwen3-14b
 
 REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
-`/tools` to list the enabled tools and the others `--tools` can enable. `/model` and `/root` alone show the current value.
+`/tools` to list the enabled tools and the others `--tools` can enable; `/help` to list
+the commands. `/model` and `/root` alone show the current value.
 
 Add your own tools and slash commands to `core` without writing a CLI: put them in a
-module and load it with `--plugin mypkg.plugin` or a profile key
-`plugins = ["mypkg.plugin"]`. Tools are opt-in: name them in `--tools` or the profile's
+module and load it with `--plugin mypkg.plugin` (a dotted name on `sys.path` or in the
+current directory, or a path to a `.py` file) or a profile key `plugins = ["mypkg.plugin"]`. Tools are opt-in: name them in `--tools` or the profile's
 `tools`. Commands appear in the REPL straight away.
 
 ```python
@@ -130,6 +131,7 @@ def now() -> str:
 
 
 def usage(agent: Agent, arg: str) -> str:  # return text to print, or None
+    """Show token usage of the last run."""  # first line shown by /help
     return f"prompt tokens: {agent.run_usage.prompt_tokens}"
 
 
@@ -184,7 +186,8 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
 ```
 
 `commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`); map a
-name to None to remove one. A command may be async.
+name to None to remove one. A command may be async, the leading `/` is optional, and a
+command that raises prints the error without ending the REPL.
 
 Plugins cover tools and slash commands. To add shell subcommands as well, keep all of
 `core`'s options by importing its Typer app and pointing your own entry point at it:
