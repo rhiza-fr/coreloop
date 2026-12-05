@@ -110,6 +110,17 @@ max_chars = 20000
 # [config.tool.web_fetch]
 # max_chars = 100000  # lower it for small-context models
 
+# MCP servers ([mcp] extra): core adds their tools as <server>__<tool>.
+# [config.mcp]
+# timeout = 60      # seconds for a server to start and list its tools
+# log_dir = "~/.cache/coreloop-mcp"   # stdio servers' stderr, one file each
+# [config.mcp.servers.fs]
+# command = "npx"
+# args    = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+# [config.mcp.servers.docs]
+# url     = "https://example.com/mcp"
+# headers = { Authorization = "Bearer {{DOCS_TOKEN}}" }
+
 [config.ui.core]
 # Turns per run before core stops it; 0 means no limit. core reports when a run hits it.
 max_turns            = 0

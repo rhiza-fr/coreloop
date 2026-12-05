@@ -2,7 +2,10 @@
 
 import asyncio
 import json
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -26,11 +29,13 @@ from ._run import (
 
 __all__ = [
     "Command",
+    "Lifespan",
     "app",
     "builtin_commands",
     "cli_errors",
     "commands",
     "end_note",
+    "lifespans",
     "once",
     "print_http_error",
     "repl",
@@ -41,6 +46,15 @@ __all__ = [
 commands: dict[str, Command | None] = {}
 """Extra REPL slash commands for ``core``. A plugin module adds to it on import
 (``commands["/usage"] = usage``); entries override built-ins, None removes one."""
+
+Lifespan = Callable[[Agent, dict[str, Any]], AbstractAsyncContextManager[Any]]
+
+lifespans: list[Lifespan] = []
+"""Async context managers ``core`` wraps around the run or REPL, called as
+``lifespan(agent, profile)`` with the merged profile. A plugin appends one on import
+to hold a resource for the whole session (a server connection, a database) and to add
+tools to ``agent.tools``. They are entered in order on the event loop the agent runs
+on, and exited in reverse when the run ends, also on Ctrl-C or an error."""
 
 app = typer.Typer(
     name="core",
@@ -59,6 +73,15 @@ def _version_callback(value: bool) -> None:
     if value:
         typer.echo(f"coreloop {__version__}")
         raise typer.Exit()
+
+
+def _mcp_lifespan(profile: dict[str, Any]) -> list[Lifespan]:
+    """The MCP lifespan when the profile configures ``[config.mcp.servers]``."""
+    if not get_config("mcp.servers", profile):
+        return []
+    from ..mcp import lifespan
+
+    return [lifespan]
 
 
 def _ensure_home_config() -> None:
@@ -278,14 +301,21 @@ def main(
             if tools_opt
             else None
         )
-        if agent_cfg.system is None and built_tools:
-            agent_cfg.system = default_system(built_tools, agent_cfg.root)
         agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
 
-    with cli_errors(agent):
-        if prompt is not None:
-            if not asyncio.run(once(agent, prompt, json_out=json_out)):
-                raise typer.Exit(1)
-        else:
+    async def session() -> bool:
+        async with AsyncExitStack() as stack:
+            for lifespan in _mcp_lifespan(raw) + lifespans:
+                await stack.enter_async_context(lifespan(agent, raw))
+            # After the lifespans, so the default prompt lists the tools they added.
+            if agent_cfg.system is None and built_tools:
+                agent.system = default_system(list(agent.tools.values()), agent_cfg.root)
+            if prompt is not None:
+                return await once(agent, prompt, json_out=json_out)
             header = f"profile={profile}  {_default_header(agent)}"
-            asyncio.run(repl(agent, profile=raw, commands=commands, header=header))
+            await repl(agent, profile=raw, commands=commands, header=header)
+            return True
+
+    with cli_errors(agent):
+        if not asyncio.run(session()):
+            raise typer.Exit(1)

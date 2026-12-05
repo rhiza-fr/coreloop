@@ -38,6 +38,9 @@ Changelog = "https://github.com/rhiza-fr/coreloop/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 web = ["html-to-markdown>=3.23"]
+mcp = [
+    "mcp>=2.3.0",
+]
 
 [project.scripts]
 core = "coreloop.cli:app"

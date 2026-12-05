@@ -52,3 +52,58 @@ def test_plugin_commands_reach_the_core_repl(monkeypatch: pytest.MonkeyPatch):
     assert result.exit_code == 0
     assert "/hi" in result.output
     assert "hi there!" in result.output
+
+
+@pytest.mark.parametrize("extra", [["-p", "hi"], []])
+def test_lifespans_wrap_the_run_and_add_tools(monkeypatch: pytest.MonkeyPatch, extra: list[str]):
+    from contextlib import asynccontextmanager
+
+    from coreloop import cli
+    from coreloop.tool_registry import ToolInfo
+
+    events: list[str] = []
+    seen: list[set[str]] = []
+
+    @asynccontextmanager
+    async def lifespan(agent: Agent, profile: dict):
+        events.append("enter")
+        agent.tools["extra"] = ToolInfo("extra", "An extra tool.", {"type": "object"}, str)
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    async def run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
+        seen.append(set(self.tools))
+        assert self.system is not None and "- extra: An extra tool." in self.system
+        yield Message(role="assistant", content="done")
+
+    inputs = iter(["hello", "/quit"])
+    monkeypatch.setattr(Agent, "run", run)
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    monkeypatch.setattr(cli, "lifespans", [lifespan])
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "--tools", "ls", *extra])
+    assert result.exit_code == 0, result.output
+    assert events == ["enter", "exit"]
+    assert seen == [{"ls", "extra"}]
+
+
+def test_lifespan_exits_on_ctrl_c(monkeypatch: pytest.MonkeyPatch):
+    from contextlib import asynccontextmanager
+
+    from coreloop import cli
+
+    exited: list[bool] = []
+
+    @asynccontextmanager
+    async def lifespan(_agent: Agent, _profile: dict):
+        try:
+            yield
+        finally:
+            exited.append(True)
+
+    monkeypatch.setattr(Agent, "run", _interrupted_run)
+    monkeypatch.setattr(cli, "lifespans", [lifespan])
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "-p", "hi"])
+    assert result.exit_code == 130
+    assert exited == [True]

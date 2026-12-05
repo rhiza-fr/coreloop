@@ -17,8 +17,8 @@ and `web_fetch` (via the `[web]` extra).
   — examples: [streaming](examples/example6_streaming.py) · [raw message stream](examples/example7_raw_messages.py) · [logging & timing hooks](examples/example8_hooks.py) · [events & trace](examples/example16_events_trace.py)
 - **Loop control** — [stop cleanly, abort immediately, inject responses, or drive the loop turn by turn](#agent): `stop()`, `abort()`, `step()`, `on_before_llm`
   — examples: [lifecycle control](examples/example3_agent_lifecycle.py) · [intercept & replace results](examples/example9_intrusive_hooks.py) · [step loop & approval gate](examples/example15_step_loop.py) · [tool policy & fail-closed hooks](examples/example22_policy.py)
-- **Extensibility** — [register custom tools with `@tool`](#custom-tools) (async or sync, with run context and structured results) and [use agents as tools](#subagents)
-  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py) · [code mode](examples/example20_code_mode.py) · [code mode driving subagents](examples/example21_orchestrator.py)
+- **Extensibility** — [register custom tools with `@tool`](#custom-tools) (async or sync, with run context and structured results) and [use agents as tools](#subagents), [connect MCP servers](#mcp-servers)
+  — examples: [custom tools](examples/example5_customtools.py) · [tool context & results](examples/example17_tool_context.py) · [subagents](examples/example12_subagents.py) · [code mode](examples/example20_code_mode.py) · [code mode driving subagents](examples/example21_orchestrator.py) · [CLI plugin: tool + slash command](examples/example23_cli_plugin.py) · [MCP servers](examples/example24_mcp.py)
 - **Context and memory** — [shape what the LLM sees with `prepare_messages`](#hooks), [attach images](#images), [save and resume history](#saving-history)
   — examples: [memory & persistence](examples/example19_memory.py) · [images](examples/example18_images.py)
 
@@ -29,6 +29,7 @@ Requires Python 3.12+.
 ```bash
 pip install coreloop
 pip install "coreloop[web]"   # adds web_search and web_fetch
+pip install "coreloop[mcp]"   # adds MCP servers as tools
 ```
 
 ## Library quick-start
@@ -116,7 +117,32 @@ the commands. `/model` and `/root` alone show the current value.
 Add your own tools and slash commands to `core` without writing a CLI: put them in a
 module and load it with `--plugin mypkg.plugin` (a dotted name on `sys.path` or in the
 current directory, or a path to a `.py` file) or a profile key `plugins = ["mypkg.plugin"]`. Tools are opt-in: name them in `--tools` or the profile's
-`tools`. Commands appear in the REPL straight away.
+`tools`. Commands appear in the REPL straight away. Full example:
+[example23_cli_plugin.py](examples/example23_cli_plugin.py).
+
+A plugin that needs a resource for the whole session (a server connection, a database)
+appends a lifespan: an async context manager `core` enters before the run or REPL starts
+and exits when it ends, also on Ctrl-C or an error. It gets the agent and the merged
+profile, and can add tools to `agent.tools`:
+
+```python
+from contextlib import asynccontextmanager
+
+from coreloop import get_config
+from coreloop.cli import lifespans
+
+# connect_db and make_query_tool stand for your own code.
+
+
+@asynccontextmanager
+async def database(agent, profile):
+    async with connect_db(get_config("db.url", profile)) as db:
+        agent.tools["query"] = make_query_tool(db)
+        yield
+
+
+lifespans.append(database)
+```
 
 ```python
 # mypkg/plugin.py
@@ -500,6 +526,47 @@ list_tools()  # list[ToolInfo] — all globally registered tools
 get_tool("read_env")  # ToolInfo | None
 clear_registry()  # remove all tools (useful in tests)
 ```
+
+## MCP servers
+
+With the `[mcp]` extra, tools of [MCP](https://modelcontextprotocol.io) servers become
+ordinary tools: hooks, schema validation, timeouts, tracing, code mode and subagents
+treat them like any other. `core` connects the servers in `[config.mcp.servers]` at
+start and adds all their tools (no `--tools` needed), named `<server>__<tool>`:
+
+```toml
+[config.mcp.servers.fs]            # stdio: launch a command
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+env = { LOG_LEVEL = "warn" }       # optional; also cwd
+tools = ["read_file", "list_directory"]  # optional allow-list
+
+[config.mcp.servers.docs]          # Streamable HTTP
+url = "https://example.com/mcp"
+headers = { Authorization = "Bearer {{DOCS_TOKEN}}" }
+```
+
+Put servers under `[profiles.<name>.config.mcp.servers]` to use them in one profile only.
+In a library, `connect()` keeps the sessions open for the `async with` block:
+
+```python
+from coreloop import Agent
+from coreloop.mcp import connect
+
+async with connect({"time": {"command": "uvx", "args": ["mcp-server-time"]}}) as tools:
+    agent = Agent(model="qwen3.5:9b", tools=["read", *tools])
+    print(await agent.ask("What time is it in Tokyo?"))
+```
+
+A result's text parts become the tool result; `structuredContent` goes to
+`ToolResult.data`, and images, audio and resource links become a short placeholder such
+as `[image: image/png]`. A stdio server's stderr goes to
+`~/.cache/coreloop-mcp/<server>.log` (`[config.mcp] log_dir`, or `connect(log_dir=)`).
+A server that fails to start or does not list its tools within 60 s (`[config.mcp] timeout`,
+or `connect(timeout=)`) raises `ConnectionError` naming it and its log, and `core` exits 1;
+so do an unknown setting and an allow-listed tool the server does not have. Calls to a server that has died return an error result; the others keep
+working. Only tools are supported: no resources, prompts, sampling or OAuth (use
+`headers` for a token).
 
 ## Hooks
 
