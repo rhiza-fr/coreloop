@@ -22,8 +22,7 @@ uv run examples/example14_bashtools.py
 import asyncio
 import json
 
-from coreloop import Agent, Message
-from coreloop.tools.bash import DEFAULT_DANGEROUS_PATTERNS, make_bash_tool
+from coreloop import DEFAULT_DANGEROUS_PATTERNS, Agent, Message, make_bash_tool
 
 
 async def main() -> None:

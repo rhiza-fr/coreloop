@@ -94,8 +94,11 @@ def _interpolate_strings(data: dict[str, Any]) -> dict[str, Any]:
     return {k: _interpolate(v) for k, v in data.items()}
 
 
-def _load_merged_profile(name: str, config_path: Path | str | None = None) -> dict[str, Any]:
-    """Return the raw merged profile dict (default base + named overlay + config tree).
+def load_profile(name: str, config_path: Path | str | None = None) -> dict[str, Any]:
+    """Return the merged profile dict (default base + named overlay + config tree).
+
+    Pass it to ``get_config()`` and ``build_tools()``. String values are not yet
+    interpolated; ``get_config()`` interpolates what it returns.
 
     Top-level profile keys are shallow-merged (named profile wins over default).
     The [config] tree is deep-merged: global < default profile < named profile.
@@ -168,7 +171,7 @@ def resolve_profile(
 
     from .config import AgentConfig
 
-    raw = _interpolate_strings(_load_merged_profile(name, config_path=config_path))
+    raw = _interpolate_strings(load_profile(name, config_path=config_path))
     known = {f.name for f in dataclasses.fields(AgentConfig)}
     filtered = {k: v for k, v in raw.items() if k in known}
     if isinstance(filtered.get("tools"), str):

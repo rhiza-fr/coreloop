@@ -7,7 +7,6 @@ from typing import Any, cast
 import pytest
 
 from coreloop.cli import _herdr, _run
-from coreloop.config import AgentConfig
 from coreloop.types import Message
 
 _HERDR_VARS = {
@@ -117,6 +116,9 @@ class _FakeAgent:
     def __init__(self, fail: bool = False) -> None:
         self.messages: list[Message] = []
         self.last_run = None
+        self.model = "m"
+        self.root = None
+        self.tools: dict[str, Any] = {}
         self._fail = fail
 
     async def run(self, messages: list[Message]) -> AsyncIterator[Message]:
@@ -138,7 +140,7 @@ async def test_repl_report_sequence(
 ):
     inputs = iter(["hello", "/quit"])
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
-    await _run.repl(cast("Any", _FakeAgent()), AgentConfig(model="m"), "default", None, None, 5)
+    await _run.repl(cast("Any", _FakeAgent()))
     assert _states(spawned) == ["idle", "working", "idle", "release"]
 
 
@@ -148,9 +150,7 @@ async def test_repl_releases_on_interrupt_mid_turn(
 ):
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: "hello")
     with pytest.raises(KeyboardInterrupt):
-        await _run.repl(
-            cast("Any", _FakeAgent(fail=True)), AgentConfig(model="m"), "default", None, None, 5
-        )
+        await _run.repl(cast("Any", _FakeAgent(fail=True)))
     assert _states(spawned) == ["idle", "working", "release"]
 
 
@@ -162,5 +162,5 @@ async def test_repl_ctrl_c_at_prompt_quits(
         raise _run.typer.Abort()
 
     monkeypatch.setattr(_run.typer, "prompt", interrupted)
-    await _run.repl(cast("Any", _FakeAgent()), AgentConfig(model="m"), "default", None, None, 5)
+    await _run.repl(cast("Any", _FakeAgent()))
     assert _states(spawned) == ["idle", "release"]

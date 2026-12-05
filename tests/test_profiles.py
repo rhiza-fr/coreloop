@@ -8,8 +8,8 @@ from coreloop.config import AgentConfig
 from coreloop.profiles import (
     _deep_merge,
     _interpolate,
-    _load_merged_profile,
     get_config,
+    load_profile,
     resolve_profile,
 )
 
@@ -106,20 +106,20 @@ def test_interpolate_missing_var_raises(monkeypatch):
         _interpolate("{{MISSING_VAR}}")
 
 
-# -- _load_merged_profile ------------------------------------------------------
+# -- load_profile ------------------------------------------------------
 
 
 def test_load_merged_default():
     """The default profile is loaded with its own fields."""
     with _patch():
-        result = _load_merged_profile("default")
+        result = load_profile("default")
     assert result["model"] == "base-model"
 
 
 def test_load_merged_named_inherits_default():
     """A named profile inherits fields from [profiles.default]."""
     with _patch():
-        result = _load_merged_profile("fast")
+        result = load_profile("fast")
     assert result["model"] == "fast-model"
     assert result["base_url"] == "http://localhost:11434/v1"
     assert result["llm_timeout"] == 30.0
@@ -128,20 +128,20 @@ def test_load_merged_named_inherits_default():
 def test_load_merged_unknown_raises():
     """Requesting an unknown profile raises KeyError."""
     with _patch(), pytest.raises(KeyError, match="unknown"):
-        _load_merged_profile("unknown")
+        load_profile("unknown")
 
 
 def test_load_merged_global_config_present():
     """The [config] tree is included under the 'config' key of the merged result."""
     with _patch():
-        result = _load_merged_profile("default")
+        result = load_profile("default")
     assert result["config"]["tool"]["read"]["max_lines"] == 100
 
 
-def test_load_merged_profile_config_overrides_global_deep():
+def testload_profile_config_overrides_global_deep():
     """Per-profile [config] is deep-merged on top of the global [config]."""
     with _patch():
-        result = _load_merged_profile("with_cfg")
+        result = load_profile("with_cfg")
     assert result["config"]["tool"]["read"]["max_lines"] == 200
     assert result["config"]["tool"]["read"]["max_bytes"] == 1000  # global key preserved
 
@@ -149,7 +149,7 @@ def test_load_merged_profile_config_overrides_global_deep():
 def test_load_merged_config_subtree_not_leaked_to_agent_fields():
     """The config subtree is present but doesn't pollute top-level agent fields."""
     with _patch():
-        result = _load_merged_profile("fast")
+        result = load_profile("fast")
     assert "config" in result
     assert result["config"]["ui"]["example_cli"]["max_turns"] == 50
 
@@ -160,21 +160,21 @@ def test_load_merged_config_subtree_not_leaked_to_agent_fields():
 def test_get_config_from_raw():
     """A dot-path key is resolved from the merged profile's config subtree."""
     with _patch():
-        raw = _load_merged_profile("default")
+        raw = load_profile("default")
     assert get_config("tool.read.max_lines", raw) == 100
 
 
 def test_get_config_profile_override_wins():
     """Per-profile config values take precedence over global config."""
     with _patch():
-        raw = _load_merged_profile("with_cfg")
+        raw = load_profile("with_cfg")
     assert get_config("tool.read.max_lines", raw) == 200
 
 
 def test_get_config_missing_returns_default():
     """A missing key returns the supplied default."""
     with _patch():
-        raw = _load_merged_profile("default")
+        raw = load_profile("default")
     assert get_config("tool.nonexistent.key", raw, default=42) == 42
 
 
@@ -187,7 +187,7 @@ def test_get_config_global_no_profile():
 def test_get_config_path_too_deep_returns_default():
     """A dot-path that descends past a leaf returns the default."""
     with _patch():
-        raw = _load_merged_profile("default")
+        raw = load_profile("default")
     assert get_config("tool.read.max_lines.too.deep", raw, default=0) == 0
 
 

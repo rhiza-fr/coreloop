@@ -29,8 +29,7 @@ uv run examples/example11_profiles.py
 
 import asyncio
 
-from coreloop import Agent, Message
-from coreloop.profiles import resolve_profile
+from coreloop import Agent, Message, resolve_profile
 
 
 async def run(agent: Agent, prompt: str) -> None:

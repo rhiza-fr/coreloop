@@ -91,7 +91,8 @@ core --think -p "Explain this step by step" --model qwen3-14b
 | `--base-url` | profile value | API base URL — overrides profile (`CORELOOP_BASE_URL`) |
 | `--api-key` | profile value | API key — overrides profile (`CORELOOP_API_KEY`) |
 | `-s, --system` | — | System prompt |
-| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch` |
+| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch`, or a registered `@tool` |
+| `--plugin MODULE` | profile `plugins` | Import a module that registers `@tool` functions (repeatable) |
 | `-r, --root` | cwd | Allowed root directory for file tools |
 | `--searxng-url` | `$SEARXNG_URL` | SearXNG base URL for web tools |
 | `-t, --llm-timeout` | profile value | Asyncio wall-clock timeout per LLM turn (seconds) |
@@ -111,12 +112,77 @@ REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
 `/tools` to list the enabled tools and the others `--tools` can enable. `/model` and `/root` alone show the current value.
 
+Add your own tools to `core` without writing a CLI: put `@tool` functions in a module and
+load it with `--plugin mypkg.tools` or a profile key `plugins = ["mypkg.tools"]`, then name
+the tools in `--tools`.
+
 A run that stops at `--max-turns` before a final answer, or ends on an empty reply, is
 reported (on stderr with `-p`, which then exits 1). There is no turn limit by default; set one
 with `-n` or `[config.ui.core] max_turns` to stop a small model that loops on tool calls. With Ollama, also check
 the model's context length: Ollama truncates longer prompts, dropping the oldest messages,
 and its `/v1` endpoint ignores per-request `num_ctx`, so set it with
 `OLLAMA_CONTEXT_LENGTH` or a Modelfile.
+
+## Building your own CLI
+
+`Agent.from_profile()` builds the agent `core` builds: it imports the profile's `plugins`,
+builds the tools with the profile's `[config.tool.*]` settings, and uses
+`default_system()` when the profile has tools and no `system`. Keyword overrides replace
+`AgentConfig` fields before tools are built; setting `agent.root` afterwards does not
+rescope file tools that already exist.
+
+`coreloop.cli` exports the pieces `core` is made of: `once(agent, prompt)` (one-shot,
+returns False without a final answer), `repl(agent, commands=...)`, `turn_limit(n)`
+(a `MaxTurnsHook`, or None for no limit; None entries in a hooks list are dropped) and
+`cli_errors(agent)`, a context manager that turns Ctrl-C, HTTP, timeout and configuration
+errors into a message and an exit code.
+
+```python
+import asyncio
+
+import typer
+from coreloop import Agent
+from coreloop.cli import cli_errors, once, repl, turn_limit
+
+app = typer.Typer()
+
+
+def usage(agent: Agent, arg: str) -> str:  # a slash command: return text to print
+    return f"prompt tokens: {agent.run_usage.prompt_tokens}"
+
+
+@app.command()
+def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep") -> None:
+    with cli_errors():
+        agent = Agent.from_profile("default", tools=tools, hooks=[turn_limit(20)], root=root)
+    with cli_errors(agent):
+        if prompt:
+            if not asyncio.run(once(agent, prompt)):
+                raise typer.Exit(1)
+        else:
+            asyncio.run(repl(agent, commands={"/usage": usage}))
+```
+
+`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`); map a
+name to None to remove one. A command may be async.
+
+To keep all of `core`'s options and add subcommands instead, import its Typer app and
+point your own entry point at it:
+
+```python
+# mypkg/cli.py, with [project.scripts] mycore = "mypkg.cli:app"
+from coreloop.cli import app
+
+from . import tools  # registers @tool functions for --tools
+
+
+@app.command()
+def stats() -> None: ...
+```
+
+The library pieces under both: `load_profile(name)` (the merged profile dict, for
+`get_config()`), `build_tools(names, root, profile)`, `default_system(tools, root)` and
+`load_plugins(modules)`.
 
 ## `Agent`
 
@@ -311,6 +377,9 @@ All file tools reject path traversal and are scoped to `root`.
 | `bash` | Run arbitrary shell commands via `bash -c`; kills the entire process group on timeout |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
 
+To extend the bash blocklist, build the tool yourself:
+`make_bash_tool(root=".", dangerous_patterns=DEFAULT_DANGEROUS_PATTERNS + [r"\bcurl\b"])`.
+
 > **`bash` is not sandboxed.** It runs whatever the model sends with your full
 > user privileges. The `workdir` is scoped to `root`, but a command can still read,
 > write, or delete anything your account can reach, and make network calls. The
@@ -487,9 +556,12 @@ base_url = "https://api.together.xyz/v1"
 api_key  = "{{TOGETHER_API_KEY}}"
 ```
 
-`{{VAR_NAME}}` in any string value is interpolated from the environment. Unknown keys
-are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
+`{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
+modules to import before tools are built, so their `@tool` functions can be named in
+`tools`. Unknown keys are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
 pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRouter.
+
+`resolve_profile("openai")` returns that `AgentConfig` without building an agent.
 
 `AgentConfig` is a dataclass mirroring the `Agent` constructor (excluding hooks). Use
 `dataclasses.replace(cfg, model="other")` to derive variants, or `Agent.from_config(cfg)`
@@ -549,6 +621,18 @@ extraction step.
 | `meta` | `dict` | Application data (tags, provenance). Not sent to the API. |
 | `is_error` | `bool` | Tool messages: the call failed. Not sent to the API. |
 | `data` | `Any` | Tool messages: `ToolResult.data`. Not sent to the API. |
+
+## Logging
+
+coreloop logs through the standard `logging` module and adds no handlers. Logger names
+are stable: `coreloop.agent` (run loop), `coreloop.api` (HTTP requests, retries),
+`coreloop.tools` (tool execution), `coreloop.hooks` (swallowed hook errors). Configure
+them like any other logger:
+
+```python
+logging.basicConfig(level=logging.WARNING)
+logging.getLogger("coreloop.api").setLevel(logging.DEBUG)
+```
 
 ## Caching
 

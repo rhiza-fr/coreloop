@@ -13,6 +13,7 @@
 #   api_key                = "{{MY_API_KEY}}"
 #   system                 = "You are a helpful assistant."
 #   tools                  = ["read", "ls", "grep"]
+#   plugins                = ["mypkg.tools"]   # imported first, so their @tool names work in tools
 #   llm_extra_body         = {reasoning_effort = "medium"}
 #   http_request_timeout   = 120.0
 #   tool_timeout           = 60.0

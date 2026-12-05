@@ -23,3 +23,20 @@ def test_ctrl_c_mid_run_exits_130(monkeypatch: pytest.MonkeyPatch, extra: list[s
     assert result.exit_code == 130
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "Traceback" not in result.output
+
+
+def test_cli_errors_reports_config_errors_without_traceback(capsys: pytest.CaptureFixture[str]):
+    import typer
+
+    from coreloop.cli import cli_errors
+
+    with pytest.raises(typer.Exit) as info, cli_errors():
+        raise KeyError("Unknown profile 'x'")
+    assert info.value.exit_code == 1
+    assert "Error: Unknown profile 'x'\n" in capsys.readouterr().err
+
+
+def test_unknown_tool_exits_1(monkeypatch: pytest.MonkeyPatch):
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "--tools", "read,nope"])
+    assert result.exit_code == 1
+    assert "Unknown tool 'nope'" in result.output

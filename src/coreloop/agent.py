@@ -31,17 +31,13 @@ from .events import (
     TurnStart,
 )
 from .hooks import AgentHooks, _safe_hook, as_hooks
-from .tool_registry import RunContext, ToolInfo, get_tool
+from .tool_registry import RunContext, ToolInfo
+from .toolset import build_tools
 from .types import Message, ToolCall, ToolResult, Usage
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("coreloop.agent")
 
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "coreloop-llm-cache"
-
-_FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
-_WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-_BASH_TOOL_NAME = "bash"
-_CODE_TOOL_NAME = "python"
 
 _SCHEMA_PROMPT = (
     "Give your final answer to the task above as JSON matching the required schema. "
@@ -62,56 +58,8 @@ def _as_messages(prompt: "str | list[Message]") -> list[Message]:
 def _resolve_tools(
     tools: "Sequence[str | ToolInfo]", root: str | Path | None
 ) -> dict[str, ToolInfo]:
-    """Resolve a mixed list of tool names and ``ToolInfo`` objects.
-
-    Names resolve, in order, to built-in file tools (scoped to *root*), built-in
-    web tools, then globally registered ``@tool`` functions. ``ToolInfo`` objects
-    (including ``@tool``-decorated functions) are used as-is. Later entries win on
-    name collisions. Raises ``ValueError`` for an unknown name.
-    """
-    resolved: dict[str, ToolInfo] = {}
-    file_tools: dict[str, ToolInfo] | None = None
-    web_tools: dict[str, ToolInfo] | None = None
-    bash_tool: ToolInfo | None = None
-
-    for item in tools:
-        if isinstance(item, ToolInfo):
-            resolved[item.name] = item
-            continue
-        name = item
-        if name in _FILE_TOOL_NAMES:
-            if file_tools is None:
-                from .tools import make_tools
-
-                file_tools = {t.name: t for t in make_tools(root)}
-            resolved[name] = file_tools[name]
-        elif name in _WEB_TOOL_NAMES:
-            if web_tools is None:
-                from .web_tools import make_web_tools
-
-                web_tools = {t.name: t for t in make_web_tools()}
-            resolved[name] = web_tools[name]
-        elif name == _CODE_TOOL_NAME:
-            from .tools.code import make_code_tool
-
-            resolved[name] = make_code_tool()
-        elif name == _BASH_TOOL_NAME:
-            if bash_tool is None:
-                from .tools.bash import make_bash_tool
-
-                bash_tool = make_bash_tool(str(root) if root else ".")
-            resolved[name] = bash_tool
-        else:
-            info = get_tool(name)
-            if info is None:
-                builtins = ", ".join(
-                    sorted(_FILE_TOOL_NAMES | _WEB_TOOL_NAMES | {_BASH_TOOL_NAME, _CODE_TOOL_NAME})
-                )
-                raise ValueError(
-                    f"Unknown tool {name!r}. Built-ins: {builtins}; or register one with @tool."
-                )
-            resolved[name] = info
-    return resolved
+    """Resolve names and ``ToolInfo`` objects with ``build_tools`` (factory defaults)."""
+    return {t.name: t for t in build_tools(tools, root)}
 
 
 @dataclass
@@ -169,7 +117,7 @@ class Agent:
         http_request_timeout: float = 300.0,
         tool_timeout: float = 360.0,
         llm_timeout: float = 300.0,
-        hooks: AgentHooks | Sequence[AgentHooks] | None = None,
+        hooks: AgentHooks | Sequence[AgentHooks | None] | None = None,
         llm_extra_body: dict[str, Any] | None = None,
         cache_dir: Path | str | None = None,
         backend: Backend | None = None,
@@ -179,7 +127,7 @@ class Agent:
     ) -> None:
         # Public -- safe to read/write between runs
         self.model = model
-        self.system = system
+        self._system = system  # property: setting it also updates history
         self.root = root
         self.system_nonce = system_nonce
         self.http_request_timeout = http_request_timeout
@@ -232,30 +180,42 @@ class Agent:
         name: str = "default",
         *,
         config_path: "str | Path | None" = None,
-        hooks: AgentHooks | Sequence[AgentHooks] | None = None,
-        tools: "Sequence[str | ToolInfo] | None" = None,
+        hooks: AgentHooks | Sequence[AgentHooks | None] | None = None,
+        tools: "str | Sequence[str | ToolInfo] | None" = None,
         backend: Backend | None = None,
+        **overrides: Any,
     ) -> "Agent":
-        """Create an Agent from a named profile in .coreloop.toml.
+        """Create an Agent from a named profile in .coreloop.toml, as ``core`` does.
 
+        *overrides* replace ``AgentConfig`` fields (``model=``, ``root=``, ``system=``, ...)
+        before tools are built, so file tools are scoped to an overridden ``root``.
+        Setting ``agent.root`` afterwards does not rescope tools that are already built.
+
+        Imports the profile's ``plugins`` modules, builds *tools* (default: the
+        profile's ``tools``) with its ``[config.tool.*]`` settings, and, when the
+        profile sets no ``system`` and there are tools, uses ``default_system()``.
         config_path overrides the default config file location
         ($CORELOOP_CONFIG, else ~/.coreloop.toml, else the bundled default).
         """
-        from .profiles import resolve_profile
+        import dataclasses
 
-        return cls.from_config(
-            resolve_profile(name, config_path=config_path),
-            hooks=hooks,
-            tools=tools,
-            backend=backend,
-        )
+        from .profiles import load_profile, resolve_profile
+        from .toolset import default_system, load_plugins
+
+        raw = load_profile(name, config_path=config_path)
+        load_plugins(raw.get("plugins"))
+        cfg = dataclasses.replace(resolve_profile(name, config_path=config_path), **overrides)
+        built = build_tools(tools if tools is not None else cfg.tools, cfg.root, raw)
+        if cfg.system is None and built:
+            cfg.system = default_system(built, cfg.root)
+        return cls.from_config(cfg, hooks=hooks, tools=built, backend=backend)
 
     @classmethod
     def from_config(
         cls,
         cfg: "AgentConfig",
         *,
-        hooks: AgentHooks | Sequence[AgentHooks] | None = None,
+        hooks: AgentHooks | Sequence[AgentHooks | None] | None = None,
         tools: "Sequence[str | ToolInfo] | None" = None,
         backend: Backend | None = None,
     ) -> "Agent":
@@ -280,6 +240,23 @@ class Agent:
     def messages(self) -> list[Message]:
         """The message history from the last ``run()`` call (shallow copy)."""
         return list(self._messages)
+
+    @property
+    def system(self) -> str | None:
+        """The system prompt, inserted at the start of a run's history if it has none."""
+        return self._system
+
+    @system.setter
+    def system(self, value: str | None) -> None:
+        """Set the system prompt. A continued conversation sees the new one: the system
+        message at the start of the stored history is replaced (keeping a run nonce)."""
+        self._system = value
+        head = self._messages[0] if self._messages else None
+        if value is None or head is None or head.role != "system":
+            return
+        content = head.content or ""
+        nonce = content[: content.index("\n") + 1] if content.startswith("[run:") else ""
+        self._messages[0] = head.model_copy(update={"content": nonce + value})
 
     def reset(self) -> None:
         """Clear message history and reset the stop flag."""

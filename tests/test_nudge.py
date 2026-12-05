@@ -8,7 +8,7 @@ import pytest
 import coreloop.agent as agent_mod
 from coreloop import Agent, Message
 from coreloop.cli._run import _NUDGE_CODE, _NUDGE_EMPTY, once, turn_limit
-from coreloop.cli._tools import build_tools
+from coreloop.toolset import build_tools
 from coreloop.types import Usage
 
 
