@@ -20,12 +20,14 @@ from .events import (
     read_trace,
 )
 from .hooks import AgentHooks, Deny, HookChain, HookError, MaxTurnsHook, Rewrite, ToolDecision
+from .profiles import get_config, load_profile, resolve_profile
 from .structured import to_strict_schema
 from .tool_registry import RunContext, ToolInfo, clear_registry, get_tool, list_tools, tool
 from .tools import make_tools
-from .tools.bash import make_bash_tool
+from .tools.bash import DEFAULT_DANGEROUS_PATTERNS, make_bash_tool
 from .tools.code import make_code_tool
 from .tools.grep import make_grep_tool
+from .toolset import BUILTIN_TOOL_NAMES, build_tools, default_system, load_plugins
 from .types import (
     FunctionCall,
     ImagePart,
@@ -41,6 +43,8 @@ from .types import (
 from .web_tools import make_web_tools
 
 __all__ = [
+    "BUILTIN_TOOL_NAMES",
+    "DEFAULT_DANGEROUS_PATTERNS",
     "Agent",
     "AgentConfig",
     "AgentHooks",
@@ -71,17 +75,23 @@ __all__ = [
     "TurnEnd",
     "TurnStart",
     "Usage",
+    "build_tools",
     "clear_registry",
     "complete",
+    "default_system",
+    "get_config",
     "get_tool",
     "list_tools",
     "load_messages",
+    "load_plugins",
+    "load_profile",
     "make_bash_tool",
     "make_code_tool",
     "make_grep_tool",
     "make_tools",
     "make_web_tools",
     "read_trace",
+    "resolve_profile",
     "save_messages",
     "to_strict_schema",
     "tool",

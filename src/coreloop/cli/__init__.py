@@ -1,19 +1,41 @@
-"""coreloop"""
+"""The `core` CLI, and the pieces to build your own: `once`, `repl`, `builtin_commands`."""
 
 import asyncio
 import json
-import os
 from pathlib import Path
 
-import httpx
 import typer
 
 from .. import __version__
 from .._logging import setup_logging
 from ..agent import Agent
-from ..profiles import _load_merged_profile, config_path, get_config, resolve_profile
-from ._run import once, print_http_error, repl, timeout_message, turn_limit
-from ._tools import _ALL_TOOL_NAMES, build_tools, default_system
+from ..profiles import config_path, get_config, load_profile, resolve_profile
+from ..toolset import BUILTIN_TOOL_NAMES, build_tools, default_system, load_plugins
+from ._run import (
+    Command,
+    _default_header,
+    builtin_commands,
+    cli_errors,
+    end_note,
+    once,
+    print_http_error,
+    repl,
+    timeout_message,
+    turn_limit,
+)
+
+__all__ = [
+    "Command",
+    "app",
+    "builtin_commands",
+    "cli_errors",
+    "end_note",
+    "once",
+    "print_http_error",
+    "repl",
+    "timeout_message",
+    "turn_limit",
+]
 
 app = typer.Typer(
     name="core",
@@ -97,7 +119,14 @@ def main(
         None,
         "--tools",
         metavar="TOOLS",
-        help=f"Comma-separated: {', '.join(sorted(_ALL_TOOL_NAMES))}",
+        help=f"Comma-separated: {', '.join(sorted(BUILTIN_TOOL_NAMES))}, or a registered @tool",
+        rich_help_panel=_T,
+    ),
+    plugin: list[str] | None = typer.Option(  # noqa: B008 (typer reads the default)
+        None,
+        "--plugin",
+        metavar="MODULE",
+        help="Import a module that registers @tool functions (repeatable; adds to profile plugins)",
         rich_help_panel=_T,
     ),
     root: str | None = typer.Option(
@@ -190,12 +219,10 @@ def main(
 
     _ensure_home_config()
 
-    try:
+    with cli_errors():
         agent_cfg = resolve_profile(profile)
-        raw = _load_merged_profile(profile)
-    except (FileNotFoundError, KeyError, ValueError) as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(1)
+        raw = load_profile(profile)
+        load_plugins([*(raw.get("plugins") or []), *(plugin or [])])
 
     # CLI flags override profile values
     if model is not None:
@@ -237,47 +264,23 @@ def main(
     tools_opt = tools
     if tools_opt is None and agent_cfg.tools:
         tools_opt = ",".join(agent_cfg.tools)
-    if searxng_url is None:
-        searxng_url = get_config("tool.web_search.url", raw) or os.environ.get("SEARXNG_URL")
-    built_tools = build_tools(tools_opt, agent_cfg.root, searxng_url, raw)
-    if agent_cfg.system is None and built_tools:
-        agent_cfg.system = default_system(built_tools, agent_cfg.root)
-
     if max_turns is None:
         max_turns = int(get_config("ui.core.max_turns", raw, 0))
 
-    try:
+    with cli_errors():
+        built_tools = (
+            build_tools(tools_opt, agent_cfg.root, raw, searxng_url=searxng_url)
+            if tools_opt
+            else None
+        )
+        if agent_cfg.system is None and built_tools:
+            agent_cfg.system = default_system(built_tools, agent_cfg.root)
         agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
-    except (KeyError, ValueError) as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(1)
 
-    if prompt is not None:
-        try:
-            ok = asyncio.run(once(agent, prompt, json_out=json_out))
-        except KeyboardInterrupt:
-            typer.echo(err=True)
-            raise typer.Exit(130)
-        except httpx.HTTPStatusError as exc:
-            print_http_error(exc)
-            raise typer.Exit(1)
-        except (httpx.TimeoutException, TimeoutError) as exc:
-            typer.echo(timeout_message(exc, agent_cfg), err=True)
-            raise typer.Exit(1)
-        except httpx.RequestError as exc:
-            typer.echo(f"Error: request failed: {exc}", err=True)
-            raise typer.Exit(1)
-        if not ok:
-            raise typer.Exit(1)
-    else:
-        try:
-            asyncio.run(repl(agent, agent_cfg, profile, tools_opt, searxng_url, max_turns, raw))
-        except KeyboardInterrupt:
-            typer.echo(err=True)
-            raise typer.Exit(130)
-        except httpx.HTTPStatusError as exc:
-            print_http_error(exc)
-            raise typer.Exit(1)
-        except httpx.RequestError as exc:
-            typer.echo(f"Error: request failed: {exc}", err=True)
-            raise typer.Exit(1)
+    with cli_errors(agent):
+        if prompt is not None:
+            if not asyncio.run(once(agent, prompt, json_out=json_out)):
+                raise typer.Exit(1)
+        else:
+            header = f"profile={profile}  {_default_header(agent)}"
+            asyncio.run(repl(agent, profile=raw, header=header))

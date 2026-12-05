@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from .agent import Agent
     from .types import Message, ToolCall
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("coreloop.hooks")
 
 
 class HookError(Exception):
@@ -303,13 +303,16 @@ def _content(value: str | ToolResult) -> str:
     return value.content if isinstance(value, ToolResult) else value
 
 
-def as_hooks(hooks: AgentHooks | Sequence[AgentHooks] | None) -> AgentHooks:
-    """Normalise a ``hooks`` argument: None, one hook, or a list (-> HookChain)."""
+def as_hooks(hooks: AgentHooks | Sequence[AgentHooks | None] | None) -> AgentHooks:
+    """Normalise a ``hooks`` argument: None, one hook, or a list (-> HookChain).
+
+    None entries in a list are dropped, so optional hooks can be written inline.
+    """
     if hooks is None:
         return AgentHooks()
     if isinstance(hooks, AgentHooks):
         return hooks
-    return HookChain(hooks)
+    return HookChain([h for h in hooks if h is not None])
 
 
 async def _safe_hook(hooks: AgentHooks, method: str, *args: Any) -> Any:

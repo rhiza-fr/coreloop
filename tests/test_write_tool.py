@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from coreloop.cli._tools import build_tools, default_system
 from coreloop.tools import make_tools
+from coreloop.toolset import build_tools, default_system
 
 
 def _write(root):

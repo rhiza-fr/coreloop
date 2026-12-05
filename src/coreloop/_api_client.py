@@ -29,7 +29,7 @@ from .structured import to_strict_schema
 from .tool_registry import ToolInfo
 from .types import FunctionCall, Message, ToolCall, Usage, _dump_messages
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("coreloop.api")
 
 
 class Backend(Protocol):

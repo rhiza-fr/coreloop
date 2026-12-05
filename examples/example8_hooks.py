@@ -12,7 +12,6 @@ import time
 from typing import Any
 
 from coreloop import Agent, AgentHooks, Message, ToolCall, Usage
-from coreloop._logging import setup_logging
 
 
 class LoggingHook(AgentHooks):
@@ -102,10 +101,9 @@ class UsageHook(AgentHooks):
 
 
 async def main(prompt: str) -> None:
-    setup_logging(logging.DEBUG)
-    logging.getLogger("coreloop._tool_execution").setLevel(
-        logging.WARNING
-    )  # suppress verbose internal execution logs so only hook output is visible
+    # Library loggers stay at WARNING; only this example's hook output is shown at DEBUG.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)-7s %(name)s: %(message)s")
+    logging.getLogger("coreloop.hooks").setLevel(logging.DEBUG)
     agent = Agent(
         model="qwen3.5:9b",
         tools=["ls", "read", "grep"],

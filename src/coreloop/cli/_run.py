@@ -1,7 +1,9 @@
 """Execution modes: one-shot (-p PROMPT) and interactive REPL."""
 
-import dataclasses
+import inspect
 import os
+from collections.abc import Awaitable, Callable, Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +12,16 @@ import typer
 from rich.console import Console
 
 from ..agent import Agent
-from ..config import AgentConfig
 from ..hooks import MaxTurnsHook
 from ..profiles import get_config
+from ..tool_registry import list_tools
+from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
 from ..types import Message
 from . import _herdr
-from ._tools import _ALL_TOOL_NAMES, build_tools
+
+Command = Callable[[Agent, str], "str | None | Awaitable[str | None]"]
+"""A REPL slash command: called with the agent and the text after the command name;
+returns text to print, or None."""
 
 _console = Console()
 _COMMAND_STYLE = "magenta"
@@ -67,7 +73,7 @@ def nudge_for(agent: Agent) -> str | None:
     content = last.content or ""
     if not content.strip():
         return _NUDGE_EMPTY
-    can_write = any(t.name in ("write", "edit") for t in agent._all_tools())
+    can_write = bool(agent.tools.keys() & {"write", "edit"})
     if can_write and "```" in content:
         return _NUDGE_CODE
     return None
@@ -100,17 +106,48 @@ def end_note(agent: Agent) -> str | None:
     return None
 
 
-def timeout_message(exc: Exception, cfg: AgentConfig) -> str:
+def timeout_message(exc: Exception, agent: Agent) -> str:
     """Explain an LLM timeout: the whole reply (llm_timeout) or one read (http_request_timeout)."""
     if isinstance(exc, httpx.TimeoutException):
         return (
-            f"Error: {cfg.model} sent no data for {cfg.http_request_timeout}s"
+            f"Error: {agent.model} sent no data for {agent.http_request_timeout}s"
             " (increase with --http-request-timeout)"
         )
     return (
-        f"Error: {cfg.model} did not finish its reply within {cfg.llm_timeout}s"
+        f"Error: {agent.model} did not finish its reply within {agent.llm_timeout}s"
         " (increase with --llm-timeout)"
     )
+
+
+@contextmanager
+def cli_errors(agent: Agent | None = None) -> Generator[None]:
+    """Turn errors a CLI run can hit into a message on stderr and a ``typer.Exit``.
+
+    Ctrl-C exits 130. HTTP, timeout and connection errors, and configuration errors
+    (missing config file, unknown profile or tool, a plugin that fails to import,
+    an unset {{VAR}}) exit 1 without a traceback. *agent* names the model and its
+    limits in timeout messages.
+    """
+    try:
+        yield
+    except KeyboardInterrupt:
+        typer.echo(err=True)
+        raise typer.Exit(130) from None
+    except httpx.HTTPStatusError as exc:
+        print_http_error(exc)
+        raise typer.Exit(1) from None
+    except (httpx.TimeoutException, TimeoutError) as exc:
+        msg = timeout_message(exc, agent) if agent is not None else f"Error: timed out: {exc}"
+        typer.echo(msg, err=True)
+        raise typer.Exit(1) from None
+    except httpx.RequestError as exc:
+        typer.echo(f"Error: request failed: {exc}", err=True)
+        raise typer.Exit(1) from None
+    except (FileNotFoundError, KeyError, ValueError, ImportError) as exc:
+        # KeyError's str() adds quotes around the message.
+        detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        typer.echo(f"Error: {detail}", err=True)
+        raise typer.Exit(1) from None
 
 
 async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> bool:
@@ -150,28 +187,79 @@ def _command_output(text: str) -> None:
     _console.print(text, style=_COMMAND_STYLE, markup=False, highlight=False)
 
 
+def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command]:
+    """The REPL's built-in commands: /new, /model, /tools, /root.
+
+    *profile* (from ``load_profile()``) configures the tools /root rebuilds.
+    """
+
+    def new(agent: Agent, _arg: str) -> str:
+        agent.reset()
+        return "Started new conversation."
+
+    def model(agent: Agent, arg: str) -> str:
+        if not arg:
+            return f"Model: {agent.model}  (/model <name> to change)"
+        agent.model = arg
+        return f"Model changed to {arg}"
+
+    def tools(agent: Agent, _arg: str) -> str:
+        lines = ["Enabled:" if agent.tools else "No tools enabled."]
+        for t in agent.tools.values():
+            summary = t.description.strip().split("\n", 1)[0]
+            lines.append(f"  {t.name}: {summary}")
+        available = sorted(BUILTIN_TOOL_NAMES - agent.tools.keys())
+        if available:
+            lines.append(f"Available (enable with --tools): {', '.join(available)}")
+        registered = sorted({t.name for t in list_tools()} - agent.tools.keys())
+        if registered:
+            lines.append(f"Registered (enable with --tools): {', '.join(registered)}")
+        return "\n".join(lines)
+
+    def root(agent: Agent, arg: str) -> str:
+        if not arg:
+            return f"Root: {Path(agent.root or os.getcwd()).resolve()}  (/root <path> to change)"
+        if not Path(arg).is_dir():
+            return f"Not a directory: {arg}"
+        # The default system prompt names the root; regenerate it, but keep a custom one.
+        was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+        scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash"}]
+        agent.tools.update({t.name: t for t in build_tools(scoped, arg, profile)})
+        agent.root = arg
+        if was_default:
+            agent.system = default_system(list(agent.tools.values()), arg)
+        return f"Root changed to {Path(arg).resolve()}"
+
+    return {"/new": new, "/model": model, "/tools": tools, "/root": root}
+
+
+def _default_header(agent: Agent) -> str:
+    header = f"model={agent.model}"
+    if agent.tools:
+        root = Path(agent.root or os.getcwd()).resolve()
+        header += f"  tools={','.join(agent.tools)}  root={root}"
+    return header
+
+
 async def repl(
     agent: Agent,
-    agent_cfg: AgentConfig,
-    profile: str,
-    tools_opt: str | None,
-    searxng_url: str | None,
-    max_turns: int,
-    raw_profile: dict[str, Any] | None = None,
+    *,
+    profile: dict[str, Any] | None = None,
+    commands: Mapping[str, Command | None] | None = None,
+    header: str | None = None,
 ) -> None:
-    """Run the interactive REPL until the user quits."""
-    cwd_display = Path(agent_cfg.root or os.getcwd()).resolve()
-    header = f"profile={profile}  model={agent_cfg.model}"
-    if tools_opt:
-        header += f"  tools={tools_opt}  root={cwd_display}"
-    _console.print(header, style="cyan")
-    cmds = "/quit  /new  /model <name>  /tools"
-    if tools_opt:
-        cmds += "  /root <path>"
-    _console.print(f"Commands: {cmds}\n", style="bright_black")
+    """Run the interactive REPL until the user quits (/quit, /exit, /q, Ctrl-D).
 
-    current_agent = agent
-    preview_chars = int(get_config("ui.core.tool_result_preview", raw_profile, 300))
+    *commands* adds slash commands to ``builtin_commands(profile)``, or replaces
+    one; map a name to None to remove it. *profile* (from ``load_profile()``)
+    supplies ``[config.ui.core] tool_result_preview`` and tool settings.
+    """
+    merged: dict[str, Command | None] = {**builtin_commands(profile), **(commands or {})}
+    cmds = {name.lower(): fn for name, fn in merged.items() if fn is not None}
+    _console.print(header or _default_header(agent), style="cyan")
+    _console.print(f"Commands: {'  '.join(['/quit', *cmds])}\n", style="bright_black")
+
+    preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
     _herdr.report("idle")
 
     try:
@@ -182,53 +270,26 @@ async def repl(
                 typer.echo()
                 break
 
-            cmd = user_input.strip().lower()
-            if cmd in ("/quit", "/exit", "/q"):
+            text = user_input.strip()
+            name, _, arg = text.partition(" ")
+            if name.lower() in ("/quit", "/exit", "/q"):
                 break
-            if cmd == "/new":
-                current_agent.reset()
-                _command_output("Started new conversation.")
+            if (fn := cmds.get(name.lower())) is not None:
+                out = fn(agent, arg.strip())
+                if inspect.isawaitable(out):
+                    out = await out
+                if out:
+                    _command_output(out)
                 continue
-            if cmd == "/tools":
-                _command_output("Enabled:" if current_agent.tools else "No tools enabled.")
-                for t in current_agent.tools.values():
-                    summary = t.description.strip().split("\n", 1)[0]
-                    _command_output(f"  {t.name}: {summary}")
-                available = sorted(_ALL_TOOL_NAMES - current_agent.tools.keys())
-                if available:
-                    _command_output(f"Available (enable with --tools): {', '.join(available)}")
-                continue
-            if cmd == "/model" or cmd.startswith("/model "):
-                new_model = user_input.strip()[6:].strip()
-                if new_model:
-                    current_agent.model = new_model
-                    _command_output(f"Model changed to {new_model}")
-                else:
-                    _command_output(f"Model: {current_agent.model}  (/model <name> to change)")
-                continue
-            if tools_opt and (cmd == "/root" or cmd.startswith("/root ")):
-                new_root = user_input.strip()[5:].strip()
-                if not new_root:
-                    root_now = Path(current_agent.root or os.getcwd()).resolve()
-                    _command_output(f"Root: {root_now}  (/root <path> to change)")
-                else:
-                    new_cfg = dataclasses.replace(agent_cfg, root=new_root)
-                    current_agent = Agent.from_config(
-                        new_cfg,
-                        hooks=turn_limit(max_turns),
-                        tools=build_tools(tools_opt, new_root, searxng_url, raw_profile),
-                    )
-                    _command_output(f"Root changed to {Path(new_root).resolve()}")
-                continue
-            if not user_input.strip():
+            if not text:
                 continue
 
             _herdr.report("working")
-            messages = list(current_agent.messages) + [Message(role="user", content=user_input)]
+            messages = list(agent.messages) + [Message(role="user", content=user_input)]
             typer.echo()
 
             try:
-                async for msg in current_agent.run(messages):
+                async for msg in agent.run(messages):
                     if msg.role == "assistant":
                         if msg.tool_calls:
                             for tc in msg.tool_calls:
@@ -245,15 +306,15 @@ async def repl(
                         )
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
-                current_agent.reset()
+                agent.reset()
             except (httpx.TimeoutException, TimeoutError) as exc:
-                _console.print(timeout_message(exc, agent_cfg), style="red", markup=False)
-                current_agent.reset()
+                _console.print(timeout_message(exc, agent), style="red", markup=False)
+                agent.reset()
             except httpx.RequestError as exc:
                 _console.print(f"Error: request failed: {exc}", style="red")
-                current_agent.reset()
+                agent.reset()
             else:
-                if note := end_note(current_agent):
+                if note := end_note(agent):
                     _console.print(f"  {note}", style="yellow", markup=False)
             typer.echo()
             _herdr.report("idle")

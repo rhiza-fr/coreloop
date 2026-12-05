@@ -14,7 +14,7 @@ from .types import ToolCall, ToolResult
 if TYPE_CHECKING:
     from .agent import Agent
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("coreloop.tools")
 
 
 def _error(text: str) -> ToolResult:

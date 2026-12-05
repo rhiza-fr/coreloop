@@ -1,0 +1,145 @@
+"""Build tool sets from names and profile settings, and load plugin modules.
+
+`build_tools` is what both `Agent` and the `core` CLI use to turn tool names into
+`ToolInfo` objects, so a profile builds the same tools in either.
+"""
+
+import importlib
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from .profiles import get_config
+from .tool_registry import ToolInfo, get_tool
+
+FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
+WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
+BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python"}
+
+# make_tools() keyword -> [config] key. Only keys present in the profile are passed,
+# so the factory defaults apply otherwise.
+_FILE_SETTINGS = {
+    "read_max_lines": "tool.read.max_lines",
+    "read_max_bytes": "tool.read.max_bytes",
+    "ls_max_entries": "tool.ls.max_entries",
+    "edit_max_bytes": "tool.edit.max_bytes",
+    "search_max_chars": "tool.grep.max_chars",
+    "search_timeout": "tool.grep.timeout",
+}
+_BASH_SETTINGS = {
+    "max_chars": "tool.bash.max_chars",
+    "max_raw_bytes": "tool.bash.max_raw_bytes",
+    "default_timeout": "tool.bash.default_timeout",
+    "max_timeout": "tool.bash.max_timeout",
+}
+
+# Rules for the default system prompt, included only when the tool they mention is enabled.
+_TOOL_RULES = {
+    "write": "To create a file or change a short file, write the whole new file with write.",
+    "edit": "Use edit for small changes to long files. old_text must match the file exactly, "
+    "including indentation, and appear exactly once.",
+    "bash": "Use bash to run code and tests and check your work.",
+}
+
+
+def _settings(profile: dict[str, Any] | None, keys: dict[str, str]) -> dict[str, Any]:
+    if profile is None:
+        return {}
+    found = {kw: get_config(key, profile) for kw, key in keys.items()}
+    return {kw: v for kw, v in found.items() if v is not None}
+
+
+def split_names(names: str | Iterable[str]) -> list[str]:
+    """Split a comma-separated string (or clean a list) into tool names."""
+    items = names.split(",") if isinstance(names, str) else names
+    return [n.strip() for n in items if n.strip()]
+
+
+def build_tools(
+    tools: "str | Sequence[str | ToolInfo]",
+    root: str | Path | None = None,
+    profile: dict[str, Any] | None = None,
+    *,
+    searxng_url: str | None = None,
+) -> list[ToolInfo]:
+    """Resolve tool names and ``ToolInfo`` objects into a list of tools.
+
+    *tools* is a comma-separated string or a list mixing names and ``ToolInfo``.
+    Names resolve to built-in tools (file tools and bash scoped to *root*), then to
+    globally registered ``@tool`` functions. *profile* is a merged profile from
+    ``load_profile()``; its ``[config.tool.*]`` settings configure the built-ins.
+    Later entries win on name collisions. Raises ``ValueError`` for an unknown name
+    and ``ImportError`` when web tools are asked for without the ``[web]`` extra.
+    """
+    items: list[str | ToolInfo] = (
+        list(split_names(tools)) if isinstance(tools, str) else list(tools)
+    )
+    names = {i for i in items if isinstance(i, str)}
+    built: dict[str, ToolInfo] = {}
+
+    if names & FILE_TOOL_NAMES:
+        from .tools import make_tools
+
+        built |= {t.name: t for t in make_tools(root, **_settings(profile, _FILE_SETTINGS))}
+    if "bash" in names:
+        from .tools.bash import make_bash_tool
+
+        workdir = str(Path(root).resolve()) if root else "."
+        built["bash"] = make_bash_tool(workdir, **_settings(profile, _BASH_SETTINGS))
+    if "python" in names:
+        from .tools.code import make_code_tool
+
+        built["python"] = make_code_tool(
+            **_settings(profile, {"max_chars": "tool.python.max_chars"})
+        )
+    if names & WEB_TOOL_NAMES:
+        try:
+            from .web_tools import make_web_tools
+        except ImportError as exc:
+            msg = 'web_search and web_fetch need the web extra: pip install "coreloop[web]"'
+            raise ImportError(msg) from exc
+        url = searxng_url or get_config("tool.web_search.url", profile)
+        max_chars = get_config("tool.web_fetch.max_chars", profile)
+        built |= {t.name: t for t in make_web_tools(searxng_url=url, max_chars=max_chars)}
+
+    resolved: dict[str, ToolInfo] = {}
+    for item in items:
+        if isinstance(item, ToolInfo):
+            resolved[item.name] = item
+        elif item in built:
+            resolved[item] = built[item]
+        elif (info := get_tool(item)) is not None:
+            resolved[item] = info
+        else:
+            msg = (
+                f"Unknown tool {item!r}. Built-ins: {', '.join(sorted(BUILTIN_TOOL_NAMES))}; "
+                "or register one with @tool (and load its module with plugins)."
+            )
+            raise ValueError(msg)
+    return list(resolved.values())
+
+
+def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) -> str:
+    """System prompt for a coding agent with *tools*, used when none is configured."""
+    names = [t.name for t in tools]
+    listing = "\n".join(f"- {t.name}: {t.description.splitlines()[0]}" for t in tools)
+    rules = "\n".join(f"- {rule}" for name, rule in _TOOL_RULES.items() if name in names)
+    where = str(Path(root).resolve()) if root else str(Path.cwd())
+    return (
+        f"You are a coding agent. You work on files under {where} using these tools:\n"
+        f"{listing}\n\nRules:\n{rules}\n"
+        "- Make changes only with tool calls. Code in a text reply is not saved.\n"
+        "- When the task is done, reply with a short summary."
+    )
+
+
+def load_plugins(modules: str | Iterable[str] | None) -> None:
+    """Import plugin modules (dotted names) so their ``@tool`` functions register.
+
+    Accepts a comma-separated string or a list; the profile key is ``plugins``.
+    """
+    for name in split_names(modules or []):
+        try:
+            importlib.import_module(name)
+        except ImportError as exc:
+            raise ImportError(f"cannot load plugin {name!r}: {exc}") from exc
