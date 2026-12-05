@@ -40,3 +40,15 @@ def test_unknown_tool_exits_1(monkeypatch: pytest.MonkeyPatch):
     result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "--tools", "read,nope"])
     assert result.exit_code == 1
     assert "Unknown tool 'nope'" in result.output
+
+
+def test_plugin_commands_reach_the_core_repl(monkeypatch: pytest.MonkeyPatch):
+    from coreloop import cli
+
+    inputs = iter(["/hi there", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    monkeypatch.setitem(cli.commands, "/hi", lambda _agent, arg: f"hi {arg}!")
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache"])
+    assert result.exit_code == 0
+    assert "/hi" in result.output
+    assert "hi there!" in result.output

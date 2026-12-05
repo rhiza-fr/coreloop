@@ -29,6 +29,7 @@ __all__ = [
     "app",
     "builtin_commands",
     "cli_errors",
+    "commands",
     "end_note",
     "once",
     "print_http_error",
@@ -36,6 +37,10 @@ __all__ = [
     "timeout_message",
     "turn_limit",
 ]
+
+commands: dict[str, Command | None] = {}
+"""Extra REPL slash commands for ``core``. A plugin module adds to it on import
+(``commands["/usage"] = usage``); entries override built-ins, None removes one."""
 
 app = typer.Typer(
     name="core",
@@ -283,4 +288,4 @@ def main(
                 raise typer.Exit(1)
         else:
             header = f"profile={profile}  {_default_header(agent)}"
-            asyncio.run(repl(agent, profile=raw, header=header))
+            asyncio.run(repl(agent, profile=raw, commands=commands, header=header))
