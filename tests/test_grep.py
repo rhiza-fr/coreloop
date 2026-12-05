@@ -58,6 +58,7 @@ async def test_finds_pattern_in_files(sandbox):
     grep = make_grep_tool(sandbox)
     result = await grep.fn(pattern="hello")
     assert "hello" in result
+    assert "alpha.py:1:def hello():" in result
 
 
 @requires_rg

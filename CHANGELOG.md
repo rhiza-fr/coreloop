@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **`core -p` exits with code 1 when the run ends without a final answer** (`max_turns`,
+  another stop reason, or an empty reply after the follow-up prompts). It used to exit 0.
+- **`grep` results carry line numbers** (`path:line:text`), so the model can pass the line to
+  `read`'s `offset`.
 - **`[config.ui.ma]` is no longer read.** `core` takes `max_turns` only from
   `[config.ui.core]`; rename the section in `~/.coreloop.toml` if yours still uses `ui.ma`.
 - **REPL slash command output prints in its own style** (magenta) so it stands apart from the

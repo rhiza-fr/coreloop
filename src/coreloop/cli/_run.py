@@ -108,8 +108,10 @@ def timeout_message(exc: Exception, cfg: AgentConfig) -> str:
     )
 
 
-async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> None:
+async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> bool:
     """Run the agent once and print the final response.
+
+    Returns False if the run ended without a final answer (see ``end_note``).
 
     If the run ends on an empty reply or on code that was not saved, sends up to
     ``_MAX_NUDGES`` follow-up prompts and continues the same conversation.
@@ -134,6 +136,8 @@ async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> None:
         typer.echo(final)
     if note := end_note(agent):
         typer.echo(note, err=True)
+        return False
+    return True
 
 
 def _command_output(text: str) -> None:

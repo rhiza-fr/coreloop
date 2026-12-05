@@ -31,7 +31,7 @@ def _agent(tmp_path, tools: str = "read,write") -> Agent:
 @pytest.mark.asyncio
 async def test_empty_then_code_then_done(monkeypatch, tmp_path, capsys):
     seen = _script(monkeypatch, ["", "```python\nx = 1\n```", "Done."])
-    await once(_agent(tmp_path), "task")
+    assert await once(_agent(tmp_path), "task")
     assert len(seen) == 3
     assert seen[1][-1].content == _NUDGE_EMPTY
     assert seen[2][-1].content == _NUDGE_CODE
@@ -66,7 +66,7 @@ async def test_max_turns_stop_is_reported(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(agent_mod, "stream_chat", fake_stream_chat)
     agent = _agent(tmp_path)
     agent.hooks = MaxTurnsHook(2)
-    await once(agent, "task")
+    assert not await once(agent, "task")
     out = capsys.readouterr()
     assert out.out == ""
     assert "Stopped after 2 turns (max_turns)" in out.err
@@ -76,5 +76,5 @@ async def test_max_turns_stop_is_reported(monkeypatch, tmp_path, capsys):
 async def test_empty_reply_is_reported(monkeypatch, tmp_path, capsys):
     """A run that still ends on an empty reply after the nudges says so."""
     _script(monkeypatch, ["", "", ""])
-    await once(_agent(tmp_path), "task")
+    assert not await once(_agent(tmp_path), "task")
     assert "empty reply" in capsys.readouterr().err

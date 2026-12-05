@@ -255,7 +255,7 @@ def main(
 
     if prompt is not None:
         try:
-            asyncio.run(once(agent, prompt, json_out=json_out))
+            ok = asyncio.run(once(agent, prompt, json_out=json_out))
         except KeyboardInterrupt:
             typer.echo(err=True)
             raise typer.Exit(130)
@@ -267,6 +267,8 @@ def main(
             raise typer.Exit(1)
         except httpx.RequestError as exc:
             typer.echo(f"Error: request failed: {exc}", err=True)
+            raise typer.Exit(1)
+        if not ok:
             raise typer.Exit(1)
     else:
         try:
