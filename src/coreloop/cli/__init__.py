@@ -11,9 +11,8 @@ import typer
 from .. import __version__
 from .._logging import setup_logging
 from ..agent import Agent
-from ..hooks import MaxTurnsHook
 from ..profiles import _load_merged_profile, config_path, get_config, resolve_profile
-from ._run import once, print_http_error, repl, timeout_message
+from ._run import once, print_http_error, repl, timeout_message, turn_limit
 from ._tools import _ALL_TOOL_NAMES, build_tools, default_system
 
 app = typer.Typer(
@@ -58,7 +57,7 @@ def main(
         None, "--prompt", "-p", help="Run once and print result (non-interactive)"
     ),
     max_turns: int | None = typer.Option(
-        None, "--max-turns", "-n", help="Maximum agent loop iterations"
+        None, "--max-turns", "-n", help="Maximum agent loop iterations (0: no limit)"
     ),
     system: str | None = typer.Option(None, "--system", "-s", help="System prompt"),
     think: bool | None = typer.Option(
@@ -245,10 +244,10 @@ def main(
         agent_cfg.system = default_system(built_tools, agent_cfg.root)
 
     if max_turns is None:
-        max_turns = int(get_config("ui.core.max_turns", raw, 20))
+        max_turns = int(get_config("ui.core.max_turns", raw, 0))
 
     try:
-        agent = Agent.from_config(agent_cfg, hooks=MaxTurnsHook(max_turns), tools=built_tools)
+        agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
     except (KeyError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1)

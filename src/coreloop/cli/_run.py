@@ -73,6 +73,11 @@ def nudge_for(agent: Agent) -> str | None:
     return None
 
 
+def turn_limit(max_turns: int) -> MaxTurnsHook | None:
+    """The hook for ``--max-turns``; 0 or less means no limit."""
+    return MaxTurnsHook(max_turns) if max_turns > 0 else None
+
+
 def end_note(agent: Agent) -> str | None:
     """Why the last run ended without a final answer, or None if it ended with one.
 
@@ -210,7 +215,7 @@ async def repl(
                     new_cfg = dataclasses.replace(agent_cfg, root=new_root)
                     current_agent = Agent.from_config(
                         new_cfg,
-                        hooks=MaxTurnsHook(max_turns),
+                        hooks=turn_limit(max_turns),
                         tools=build_tools(tools_opt, new_root, searxng_url, raw_profile),
                     )
                     _command_output(f"Root changed to {Path(new_root).resolve()}")

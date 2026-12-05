@@ -7,7 +7,7 @@ import pytest
 
 import coreloop.agent as agent_mod
 from coreloop import Agent, Message
-from coreloop.cli._run import _NUDGE_CODE, _NUDGE_EMPTY, once
+from coreloop.cli._run import _NUDGE_CODE, _NUDGE_EMPTY, once, turn_limit
 from coreloop.cli._tools import build_tools
 from coreloop.types import Usage
 
@@ -78,3 +78,9 @@ async def test_empty_reply_is_reported(monkeypatch, tmp_path, capsys):
     _script(monkeypatch, ["", "", ""])
     assert not await once(_agent(tmp_path), "task")
     assert "empty reply" in capsys.readouterr().err
+
+
+def test_turn_limit_zero_means_no_limit():
+    assert turn_limit(0) is None
+    assert turn_limit(-1) is None
+    assert turn_limit(5) is not None

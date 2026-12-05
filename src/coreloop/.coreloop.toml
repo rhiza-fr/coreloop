@@ -110,6 +110,6 @@ max_chars = 20000
 # max_chars = 100000  # lower it for small-context models
 
 [config.ui.core]
-# Exploring a codebase often needs more turns; core reports when a run hits this limit.
-max_turns            = 20
+# Turns per run before core stops it; 0 means no limit. core reports when a run hits it.
+max_turns            = 0
 tool_result_preview  = 300

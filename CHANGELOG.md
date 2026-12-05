@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **`core` has no turn limit by default.** `--max-turns` / `[config.ui.core] max_turns`
+  defaulted to 20, which cut long explorations short; the default is now 0 (no limit).
 - **`core -p` exits with code 1 when the run ends without a final answer** (`max_turns`,
   another stop reason, or an empty reply after the follow-up prompts). It used to exit 0.
 - **`grep` results carry line numbers** (`path:line:text`), so the model can pass the line to

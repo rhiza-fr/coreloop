@@ -101,7 +101,7 @@ core --think -p "Explain this step by step" --model qwen3-14b
 | `--no-cache` | off | Disable response caching |
 | `-e, --extra` | — | Extra JSON merged into the API request body |
 | `--think/--no-think` | off | Set `reasoning_effort` to `medium` / `none` |
-| `-n, --max-turns` | `20` | Maximum loop iterations |
+| `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
 | `-p, --prompt` | — | Run once and print final response |
 | `--json` | off | Output all non-partial messages as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
@@ -112,8 +112,8 @@ REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/tools` to list the enabled tools and the others `--tools` can enable. `/model` and `/root` alone show the current value.
 
 A run that stops at `--max-turns` before a final answer, or ends on an empty reply, is
-reported (on stderr with `-p`). Exploring a codebase easily takes more than the default 20
-turns; raise the limit with `-n` or `[config.ui.core] max_turns`. With Ollama, also check
+reported (on stderr with `-p`, which then exits 1). There is no turn limit by default; set one
+with `-n` or `[config.ui.core] max_turns` to stop a small model that loops on tool calls. With Ollama, also check
 the model's context length: Ollama truncates longer prompts, dropping the oldest messages,
 and its `/v1` endpoint ignores per-request `num_ctx`, so set it with
 `OLLAMA_CONTEXT_LENGTH` or a Modelfile.
