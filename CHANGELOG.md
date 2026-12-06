@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **Setting `Agent.system` replaces the system message in stored history**, so a continued
+  conversation sees the new prompt. `/root` uses it: it rebuilds the root-scoped tools in
+  place, rejects a missing directory and regenerates the default system prompt.
+- **Logger names are fixed**: `coreloop.agent`, `coreloop.api`, `coreloop.tools`,
+  `coreloop.hooks`, `coreloop.mcp`. A `None` entry in a hooks list is dropped.
 - **`core` has no turn limit by default.** `--max-turns` / `[config.ui.core] max_turns`
   defaulted to 20, which cut long explorations short; the default is now 0 (no limit).
 - **`core -p` exits with code 1 when the run ends without a final answer** (`max_turns`,
@@ -26,6 +31,19 @@
   `<server>__<tool>`; libraries use `coreloop.mcp.connect()`.
 - **Plugin lifespans**: `coreloop.cli.lifespans` takes async context managers that `core`
   wraps around the run or REPL, for resources a plugin holds for the whole session.
+- **CLI plugins**: `core --plugin mod` (repeatable) and the profile key `plugins` import
+  modules whose `@tool` functions can then be named in `--tools`. A plugin is a dotted name
+  (also found in the current directory) or a path to a `.py` file, and can add REPL slash
+  commands through `coreloop.cli.commands` (entries override built-ins; None removes one).
+  See `examples/example23_cli_plugin.py`.
+- **`/help` REPL command**: lists every command with the first line of its docstring. A
+  command that raises prints the error instead of ending the session.
+- **Building blocks for your own CLI**: `coreloop.cli` exports `once`, `repl`,
+  `builtin_commands`, `cli_errors` and `turn_limit`. `coreloop.toolset` (`build_tools`,
+  `default_system`, `load_plugins`) turns tool names into tools for `Agent`, `core` and the
+  new `Agent.from_profile(name, tools=, hooks=, **overrides)`, which builds the agent `core`
+  builds. `resolve_profile`, `load_profile`, `get_config` and `DEFAULT_DANGEROUS_PATTERNS`
+  are exported from `coreloop`.
 - **`/tools` REPL command**: lists the enabled tools with their descriptions and the other
   names `--tools` accepts.
 - **`[config.ui.core] tool_result_preview`** sets how many characters of each tool result the
