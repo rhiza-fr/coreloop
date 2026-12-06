@@ -143,7 +143,7 @@ def cli_errors(agent: Agent | None = None) -> Generator[None]:
     except httpx.RequestError as exc:
         typer.echo(f"Error: request failed: {exc}", err=True)
         raise typer.Exit(1) from None
-    except (FileNotFoundError, KeyError, ValueError, ImportError) as exc:
+    except (FileNotFoundError, ConnectionError, KeyError, ValueError, ImportError) as exc:
         # KeyError's str() adds quotes around the message.
         detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         typer.echo(f"Error: {detail}", err=True)

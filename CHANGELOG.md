@@ -21,6 +21,11 @@
 
 ### Added
 
+- **MCP servers as tools** (`[mcp]` extra): `core` connects the servers in
+  `[config.mcp.servers]` (stdio `command` or Streamable HTTP `url`) and adds their tools as
+  `<server>__<tool>`; libraries use `coreloop.mcp.connect()`.
+- **Plugin lifespans**: `coreloop.cli.lifespans` takes async context managers that `core`
+  wraps around the run or REPL, for resources a plugin holds for the whole session.
 - **`/tools` REPL command**: lists the enabled tools with their descriptions and the other
   names `--tools` accepts.
 - **`[config.ui.core] tool_result_preview`** sets how many characters of each tool result the
