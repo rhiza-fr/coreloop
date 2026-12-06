@@ -532,7 +532,8 @@ clear_registry()  # remove all tools (useful in tests)
 With the `[mcp]` extra, tools of [MCP](https://modelcontextprotocol.io) servers become
 ordinary tools: hooks, schema validation, timeouts, tracing, code mode and subagents
 treat them like any other. `core` connects the servers in `[config.mcp.servers]` at
-start and adds all their tools (no `--tools` needed), named `<server>__<tool>`:
+start and adds all their tools (no `--tools` needed), named `<server>__<tool>` (other
+characters than letters, digits and `_` become `_`):
 
 ```toml
 [config.mcp.servers.fs]            # stdio: launch a command

@@ -25,7 +25,7 @@ except ImportError as exc:  # pragma: no cover
     raise ImportError("MCP servers need the [mcp] extra: pip install 'coreloop[mcp]'") from exc
 
 from .agent import Agent
-from .profiles import _interpolate_strings, get_config
+from .profiles import _interpolate, get_config
 from .tool_registry import ToolInfo
 from .types import ToolResult
 
@@ -56,6 +56,9 @@ async def connect(
     """
     # The SDK's anyio task groups wrap whatever passes through them in exception
     # groups; remember the real exception and raise it, not the group.
+    if not isinstance(servers, Mapping):
+        # ValueError, not TypeError: cli_errors reports it like other config errors.
+        raise ValueError("MCP servers must be a table of name = settings")  # noqa: TRY004
     failure: BaseException | None = None
     try:
         async with AsyncExitStack() as stack:
@@ -74,7 +77,8 @@ async def connect(
                 except Exception as exc:
                     if isinstance(exc, TimeoutError):
                         exc = TimeoutError(f"no answer within {timeout:g} s")
-                    stdio = "command" in spec and not isinstance(exc, ValueError)
+                    stdio = isinstance(spec, Mapping) and "command" in spec
+                    stdio = stdio and not isinstance(exc, (ValueError, TypeError))
                     log = f" (stderr: {Path(log_dir) / name}.log)" if stdio else ""
                     failure = ConnectionError(f"MCP server {name!r} failed: {_reason(exc)}{log}")
                     raise failure from exc
@@ -96,7 +100,7 @@ async def connect(
 @asynccontextmanager
 async def lifespan(agent: Agent, profile: dict[str, Any]) -> AsyncGenerator[None]:
     """``core``'s lifespan: add the tools of the profile's ``[config.mcp.servers]``."""
-    servers = _interpolate_strings(get_config("mcp.servers", profile, {}))
+    servers = _interpolate_tree(get_config("mcp.servers", profile, {}))
     log_dir = Path(get_config("mcp.log_dir", profile, DEFAULT_LOG_DIR)).expanduser()
     timeout = float(get_config("mcp.timeout", profile, 60.0))
     async with connect(servers, log_dir=log_dir, timeout=timeout) as tools:
@@ -104,9 +108,24 @@ async def lifespan(agent: Agent, profile: dict[str, Any]) -> AsyncGenerator[None
         yield
 
 
+def _interpolate_tree(value: Any) -> Any:
+    """Resolve {{VAR}} in every string of a nested config value."""
+    if isinstance(value, dict):
+        return {k: _interpolate_tree(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_interpolate_tree(v) for v in value]
+    return _interpolate(value)
+
+
 async def _transport(name: str, spec: Mapping[str, Any], stack: AsyncExitStack, log_dir: Path):
+    if not isinstance(spec, Mapping):
+        raise TypeError(f"settings must be a table, not {type(spec).__name__}")
     if unknown := sorted(spec.keys() - _KEYS):
         raise ValueError(f"unknown setting {', '.join(unknown)}; known: {', '.join(sorted(_KEYS))}")
+    if not isinstance(spec.get("tools", []), list):
+        raise TypeError("'tools' must be a list of tool names")
+    if "url" in spec and "command" in spec:
+        raise ValueError("set either 'command' or 'url', not both")
     if "url" in spec:
         http = await stack.enter_async_context(create_mcp_http_client(headers=spec.get("headers")))
         return streamable_http_client(spec["url"], http_client=http)
@@ -146,8 +165,9 @@ def _tool(server: str, client: Client, tool: types.Tool) -> ToolInfo:
     async def call(**args: Any) -> ToolResult:
         return _result(await client.call_tool(tool.name, args))
 
-    # OpenAI-compatible APIs accept [a-zA-Z0-9_-], at most 64 characters.
-    name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{server}__{tool.name}")[:64]
+    # OpenAI-compatible APIs accept [a-zA-Z0-9_-], at most 64 characters; no "-" so
+    # that code mode, which needs Python identifiers, can call it.
+    name = re.sub(r"[^a-zA-Z0-9_]", "_", f"{server}__{tool.name}")[:64]
     description = tool.description or tool.title or tool.name
     return ToolInfo(name, description, tool.input_schema, call)
 

@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -84,12 +85,55 @@ async def test_allow_list(tmp_path: Path):
         ({**SERVER, "tools": ["echo", "nope"]}, "no tool named nope"),
         ({**SERVER, "header": {}}, "unknown setting header"),
         ({"args": []}, "set 'command'"),
+        ("python", "settings must be a table"),
+        ({**SERVER, "tools": "echo"}, "'tools' must be a list"),
+        ({**SERVER, "url": "http://127.0.0.1:9/mcp"}, "not both"),
     ],
 )
-async def test_bad_server_raises_connection_error(tmp_path: Path, spec: dict, message: str):
+async def test_bad_server_raises_connection_error(tmp_path: Path, spec: Any, message: str):
     with pytest.raises(ConnectionError, match=rf"MCP server 'bad' failed: .*{message}"):
         async with connect({"t": SERVER, "bad": spec}, log_dir=tmp_path):
             pass
+
+
+@pytest.mark.asyncio
+async def test_servers_must_be_a_table(tmp_path: Path):
+    with pytest.raises(ValueError, match="must be a table"):
+        async with connect(["t"], log_dir=tmp_path):  # ty: ignore[invalid-argument-type]
+            pass
+
+
+@pytest.mark.asyncio
+async def test_names_are_python_identifiers(tmp_path: Path):
+    async with connect({"my-srv": {**SERVER, "tools": ["echo"]}}, log_dir=tmp_path) as tools:
+        assert [t.name for t in tools] == ["my_srv__echo"]
+
+
+@pytest.mark.asyncio
+async def test_lifespan_resolves_env_vars_in_nested_settings(monkeypatch: pytest.MonkeyPatch):
+    from contextlib import asynccontextmanager
+
+    from coreloop import mcp
+
+    seen: dict = {}
+
+    @asynccontextmanager
+    async def fake_connect(servers, **kwargs):
+        seen.update(servers)
+        yield []
+
+    monkeypatch.setenv("MCP_TEST_TOKEN", "secret")
+    monkeypatch.setattr(mcp, "connect", fake_connect)
+    spec = {
+        "url": "u",
+        "headers": {"Authorization": "Bearer {{MCP_TEST_TOKEN}}"},
+        "args": ["{{MCP_TEST_TOKEN}}"],
+    }
+    profile = {"config": {"mcp": {"servers": {"d": spec}}}}
+    async with mcp.lifespan(Agent(model="m"), profile):
+        pass
+    assert seen["d"]["headers"]["Authorization"] == "Bearer secret"
+    assert seen["d"]["args"] == ["secret"]
 
 
 @pytest.mark.asyncio
