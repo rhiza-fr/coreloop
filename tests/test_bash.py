@@ -1,6 +1,7 @@
 """Tests for make_bash_tool constructor parameters not covered in test_bash_tool.py."""
 
 import shutil
+import sys
 import tempfile
 from unittest.mock import patch
 
@@ -107,6 +108,27 @@ async def test_bash_not_found_returns_error(sandbox):
         bash = make_bash_tool(sandbox)
         result = await bash.fn(command="echo hi")
     assert result.startswith("Error:")
+
+
+def test_is_wsl_launcher():
+    """The System32 and WindowsApps bash.exe are WSL launchers; Git Bash is not."""
+    from coreloop.tools.bash import _is_wsl_launcher
+
+    assert _is_wsl_launcher(r"C:\WINDOWS\system32\bash.EXE")
+    assert _is_wsl_launcher(r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\bash.exe")
+    assert not _is_wsl_launcher(r"C:\Program Files\Git\bin\bash.exe")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+@pytest.mark.asyncio
+async def test_bash_on_windows_is_not_wsl(sandbox):
+    """On Windows the tool runs Git Bash (MSYS), not WSL Linux."""
+    from coreloop.tools.bash import _resolve_bash
+
+    if _resolve_bash() is None:
+        pytest.skip("no Git Bash")
+    result = await make_bash_tool(sandbox).fn(command="uname -s")
+    assert "Linux" not in result
 
 
 @pytest.mark.asyncio

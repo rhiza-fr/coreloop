@@ -209,26 +209,49 @@ def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
 
 
 def _resolve_bash() -> str | None:
-    """Return the path to a usable ``bash`` executable, or ``None``."""
-    # 1. Try PATH first
+    """Return the path to a usable ``bash`` executable, or ``None``.
+
+    On Windows this is Git Bash, never the WSL launcher (``System32\\bash.exe``
+    or the ``WindowsApps`` alias), which is often first on PATH: WSL runs
+    commands in a Linux VM with its own uv, ssh keys, PATH and ``/mnt/<drive>``
+    paths, not in the Windows environment the agent was started from.
+    """
     import shutil
 
-    exe = shutil.which("bash")
-    if exe:
-        return exe
+    if sys.platform != "win32":
+        return shutil.which("bash")
 
-    # 2. On Windows, probe common Git for Windows install paths
-    if sys.platform == "win32":
-        candidates = [
-            r"C:\Program Files\Git\bin\bash.exe",
-            r"C:\Program Files (x86)\Git\bin\bash.exe",
-            str(Path.home() / "AppData" / "Local" / "Programs" / "Git" / "bin" / "bash.exe"),
-        ]
-        for candidate in candidates:
-            if Path(candidate).exists():
-                return candidate
+    # 1. Git Bash next to git.exe on PATH (<Git>\cmd\git.exe or <Git>\mingw64\bin\git.exe)
+    git = shutil.which("git")
+    if git:
+        for parent in Path(git).resolve().parents:
+            candidate = parent / "bin" / "bash.exe"
+            if candidate.exists():
+                return str(candidate)
+
+    # 2. Common Git for Windows install paths
+    candidates = [
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+        str(Path.home() / "AppData" / "Local" / "Programs" / "Git" / "bin" / "bash.exe"),
+    ]
+    for candidate in candidates:
+        if Path(candidate).exists():
+            return candidate
+
+    # 3. Any other bash on PATH (MSYS2, Cygwin), skipping the WSL launchers
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        exe = shutil.which("bash", path=directory) if directory else None
+        if exe and not _is_wsl_launcher(exe):
+            return exe
 
     return None
+
+
+def _is_wsl_launcher(exe: str) -> bool:
+    """True for the WSL ``bash.exe`` in System32 or the WindowsApps alias."""
+    parts = {p.lower() for p in Path(exe).parts}
+    return "system32" in parts or "windowsapps" in parts
 
 
 def _bash_not_found_hint() -> str:

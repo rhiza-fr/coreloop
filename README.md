@@ -423,7 +423,7 @@ All file tools reject path traversal and are scoped to `root`.
 | `edit` | Replace an exact string in a file; fails on ambiguous matches; keeps LF or CRLF line endings |
 | `write` | Create a file or replace its whole content (atomic); creates parent directories |
 | `grep` | Regex search via `rg`, results as `path:line:text`; supports `type`, `after_context`, `files_with_matches` |
-| `bash` | Run arbitrary shell commands via `bash -c`; kills the entire process group on timeout |
+| `bash` | Run arbitrary shell commands via `bash -c` (Git Bash on Windows, never WSL); kills the entire process group on timeout |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
 
 To extend the bash blocklist, build the tool yourself:
