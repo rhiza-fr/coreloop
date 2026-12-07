@@ -4,6 +4,17 @@
 
 ## [0.3.0] — 2026-12-07
 
+### Breaking
+
+- **`core -p` exits with code 1 when the run ends without a final answer** (`max_turns`,
+  another stop reason, or an empty reply after the follow-up prompts). It used to exit 0.
+- **`[config.ui.ma]` is no longer read.** `core` takes `max_turns` only from
+  `[config.ui.core]`; rename the section in `~/.coreloop.toml` if yours still uses `ui.ma`.
+- **Tool arguments are checked against the tool's JSON Schema** (`type`, `enum`, array
+  `items`) before the tool runs. A mismatch is an error result for the model, such as
+  `argument 'x' must be integer, got string`, instead of reaching the tool with the wrong
+  type. An integer sent as `3.0` is accepted and passed as `3`.
+
 ### Changed
 
 - **The default system prompt tells the agent to read `CLAUDE.md` / `AGENTS.md`** when they
@@ -11,16 +22,14 @@
 - **Setting `Agent.system` replaces the system message in stored history**, so a continued
   conversation sees the new prompt. `/root` uses it: it rebuilds the root-scoped tools in
   place, rejects a missing directory and regenerates the default system prompt.
+- **`coreloop.__version__` comes from the package metadata** (`0+unknown` in an uninstalled
+  source tree) instead of a second copy of the version.
 - **Logger names are fixed**: `coreloop.agent`, `coreloop.api`, `coreloop.tools`,
   `coreloop.hooks`, `coreloop.mcp`. A `None` entry in a hooks list is dropped.
 - **`core` has no turn limit by default.** `--max-turns` / `[config.ui.core] max_turns`
   defaulted to 20, which cut long explorations short; the default is now 0 (no limit).
-- **`core -p` exits with code 1 when the run ends without a final answer** (`max_turns`,
-  another stop reason, or an empty reply after the follow-up prompts). It used to exit 0.
 - **`grep` results carry line numbers** (`path:line:text`), so the model can pass the line to
   `read`'s `offset`.
-- **`[config.ui.ma]` is no longer read.** `core` takes `max_turns` only from
-  `[config.ui.core]`; rename the section in `~/.coreloop.toml` if yours still uses `ui.ma`.
 - **REPL slash command output prints in its own style** (magenta) so it stands apart from the
   conversation.
 - **The REPL reprints its status line** (`model=... tools=... root=...`) after `/new`,
@@ -70,7 +79,7 @@
 
 ### Fixed
 
-- **`core` no longer ends a run silently.** A run cut short by `--max-turns` (default 20,
+- **`core` no longer ends a run silently.** A run cut short by `--max-turns` (then 20 by default,
   easily reached when exploring a codebase) or ending on an empty reply now says so: on stderr
   with `-p`, in yellow in the REPL. Before, it printed nothing.
 - **Tool calls are kept when a stream ends without a `finish_reason`.** They were dropped,
