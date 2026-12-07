@@ -23,7 +23,7 @@ import os
 import re
 import signal
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ..tool_registry import ToolInfo
 from ._shared import _make_tool_info, _resolve_safe_strict
@@ -250,7 +250,7 @@ def _resolve_bash() -> str | None:
 
 def _is_wsl_launcher(exe: str) -> bool:
     """True for the WSL ``bash.exe`` in System32 or the WindowsApps alias."""
-    parts = {p.lower() for p in Path(exe).parts}
+    parts = {p.lower() for p in PureWindowsPath(exe).parts}
     return "system32" in parts or "windowsapps" in parts
 
 
