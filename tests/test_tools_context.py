@@ -89,7 +89,7 @@ async def test_run_context_is_injected_and_hidden_from_schema():
 
 
 def test_string_annotation_is_recognised():
-    async def fn(ctx: "RunContext", y: int) -> str:
+    async def fn(ctx: "RunContext", y: int) -> str:  # noqa: V107
         return ""
 
     info = tool(fn, name="strann")

@@ -12,7 +12,7 @@ from coreloop.types import Message
 
 async def _interrupted_run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
     raise KeyboardInterrupt
-    yield  # pragma: no cover
+    yield  # pragma: no cover  # noqa: V201
 
 
 @pytest.mark.parametrize("extra", [["-p", "hi"], []])

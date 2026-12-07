@@ -19,7 +19,7 @@ from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_
 from ..types import Message
 from . import _herdr
 
-Command = Callable[[Agent, str], "str | None | Awaitable[str | None]"]
+Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
 """A REPL slash command: called with the agent and the text after the command name;
 returns text to print, or None."""
 
