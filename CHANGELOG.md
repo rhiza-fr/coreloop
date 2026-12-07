@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- README is now a short landing page (why coreloop, CLI and library quick starts, feature
+  map). The reference moved to `docs/cli.md` (the `core` CLI), `docs/library.md` (the
+  Python API) and `docs/tools.md` (built-in tools, code mode, MCP servers).
+- `llms.txt` follows the llms.txt format (summary, links to the docs) and its API summary
+  is brought up to date (MCP, code mode, `ask()`, subagents, hook decisions).
+
 ## [0.3.0] — 2026-12-07
 
 ### Breaking
