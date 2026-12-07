@@ -125,7 +125,7 @@ def build_tools(
 def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) -> str:
     """System prompt for a coding agent with *tools*, used when none is configured."""
     names = [t.name for t in tools]
-    listing = "\n".join(f"- {t.name}: {t.description.partition("\n")[0]}" for t in tools)
+    listing = "\n".join(f"- {t.name}: {t.description.partition('\n')[0]}" for t in tools)
     rules = "\n".join(f"- {rule}" for name, rule in _TOOL_RULES.items() if name in names)
     where = str(Path(root).resolve()) if root else str(Path.cwd())
     return (
