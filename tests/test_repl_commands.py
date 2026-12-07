@@ -16,6 +16,7 @@ class _Agent:
         self.messages: list[Message] = []
         self.model = "m"
         self.root = root
+        self.system: str | None = None
         self.prompts: list[str] = []
         self.tools: dict[str, Any] = {}
         self.last_run = None
@@ -42,6 +43,19 @@ async def test_bare_model_and_root_are_not_sent_to_the_model(
     out = capsys.readouterr().out
     assert "Model: m" in out
     assert "Root: " in out
+
+
+@pytest.mark.asyncio
+async def test_new_model_and_root_show_a_status_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["/new", "/model other", f"/root {tmp_path}", "/model", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+    await _run.repl(cast("Any", agent))
+    out = capsys.readouterr().out
+    assert out.count("model=m\n") == 2  # startup header, then after /new
+    assert out.count("model=other\n") == 2  # after /model other and /root; not bare /model
 
 
 @pytest.mark.asyncio

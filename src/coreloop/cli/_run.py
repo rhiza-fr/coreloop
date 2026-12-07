@@ -307,6 +307,9 @@ async def repl(
                     continue
                 if out:
                     _command_output(out)
+                # Commands that change the session show where it now stands.
+                if name.lower() == "/new" or (arg.strip() and name.lower() in ("/model", "/root")):
+                    _console.print(_default_header(agent), style="cyan")
                 continue
             if not text:
                 continue
