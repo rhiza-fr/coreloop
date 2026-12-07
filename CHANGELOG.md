@@ -21,6 +21,10 @@
   `[config.ui.core]`; rename the section in `~/.coreloop.toml` if yours still uses `ui.ma`.
 - **REPL slash command output prints in its own style** (magenta) so it stands apart from the
   conversation.
+- **The REPL reprints its status line** (`model=... tools=... root=...`) after `/new`,
+  `/model <name>` and `/root <path>`.
+- **Your input at the REPL prompt is bold green**, apart from agent replies (default colour),
+  tool calls (yellow) and tool results (grey).
 - GitHub workflows use Node 24 actions: `actions/checkout@v7`, `actions/setup-python@v7`,
   `actions/upload-artifact@v7`, `actions/download-artifact@v8` and `astral-sh/setup-uv@v7`;
   the publish workflow no longer needs `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`. The Gitea workflow
@@ -90,6 +94,8 @@
   to the model as chat.
 - **The REPL shows tool names on tool results** again (`[read] ...`); Rich took `[read]` as
   markup and dropped it.
+- **Agent replies in the REPL keep square brackets** (`- [x] done`); Rich took them as markup
+  and dropped them or applied them as styles.
 - **Tool descriptions sent to the model are clean.** A tool's description is now the dedented,
   unwrapped text before its numpy-style sections; it used to be the whole docstring, with
   `Parameters` and `----------` blocks and their indentation. Text from the `Parameters`

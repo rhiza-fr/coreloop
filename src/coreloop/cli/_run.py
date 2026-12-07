@@ -286,10 +286,13 @@ async def repl(
     try:
         while True:
             try:
-                user_input = typer.prompt("You")
+                # reset=False leaves green on, so the typed text is green too.
+                user_input = typer.prompt(typer.style("You", fg="green", bold=True, reset=False))
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break
+            finally:
+                typer.echo(typer.style(""), nl=False)
 
             text = user_input.strip()
             name, _, arg = text.partition(" ")
@@ -328,7 +331,7 @@ async def repl(
                                     style="yellow",
                                 )
                         elif msg.content and not msg.partial:
-                            _console.print(f"  {msg.content}")
+                            _console.print(f"  {msg.content}", markup=False)
                     elif msg.role == "tool":
                         display = (msg.content or "")[:preview_chars]
                         _console.print(

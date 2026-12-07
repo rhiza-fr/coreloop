@@ -59,6 +59,22 @@ async def test_new_model_and_root_show_a_status_line(
 
 
 @pytest.mark.asyncio
+async def test_agent_reply_brackets_are_not_markup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["hello", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+
+    async def run(messages: list[Message]) -> AsyncIterator[Message]:
+        yield Message(role="assistant", content="- [x] done [bold]")
+
+    agent.run = run
+    await _run.repl(cast("Any", agent))
+    assert "- [x] done [bold]" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
 async def test_tools_lists_enabled_tools(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
