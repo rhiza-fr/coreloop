@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **The default system prompt tells the agent to read `CLAUDE.md` / `AGENTS.md`** when they
+  exist in the project, so it picks up the repo's commands and conventions.
 - **Setting `Agent.system` replaces the system message in stored history**, so a continued
   conversation sees the new prompt. `/root` uses it: it rebuilds the root-scoped tools in
   place, rejects a missing directory and regenerates the default system prompt.

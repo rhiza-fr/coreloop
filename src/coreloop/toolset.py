@@ -132,6 +132,8 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
         f"You are a coding agent. You work on files under {where} using these tools:\n"
         f"{listing}\n\nRules:\n{rules}\n"
         "- Make changes only with tool calls. Code in a text reply is not saved.\n"
+        "- If CLAUDE.md or AGENTS.md exists in the project, read it: it describes the "
+        "project's commands and conventions.\n"
         "- When the task is done, reply with a short summary."
     )
 
