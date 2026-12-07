@@ -12,7 +12,7 @@ across multiple run() calls gives each run its own fresh budget.
 
 run this with
 
-uv run examples/example3_agent_lifecycle.py
+uv run examples/example03_agent_lifecycle.py
 """
 
 import asyncio

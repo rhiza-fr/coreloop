@@ -2,7 +2,7 @@
 
 run this with
 
-uv run examples/example8_hooks.py what files are in this project?
+uv run examples/example08_hooks.py what files are in this project?
 """
 
 import asyncio
@@ -117,7 +117,7 @@ async def main(prompt: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python example8_hooks.py <prompt>", file=sys.stderr)
+        print("Usage: python example08_hooks.py <prompt>", file=sys.stderr)
         sys.exit(1)
     try:
         asyncio.run(main(" ".join(sys.argv[1:])))

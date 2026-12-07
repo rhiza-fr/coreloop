@@ -2,7 +2,7 @@
 
 run this with
 
-uv run examples/example4_builtintools.py what is the name of this project?
+uv run examples/example04_builtintools.py what is the name of this project?
 """
 
 import asyncio
@@ -32,7 +32,7 @@ async def main(prompt: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python example4_builtintools.py <prompt>", file=sys.stderr)
+        print("Usage: python example04_builtintools.py <prompt>", file=sys.stderr)
         sys.exit(1)
     try:
         asyncio.run(main(" ".join(sys.argv[1:])))

@@ -202,8 +202,8 @@ def test_resolve_profile_returns_agent_config():
     assert cfg.model == "base-model"
 
 
-def test_resolve_profile_ignores_cli_only_keys():
-    """CLI-only keys like max_turns are not forwarded to AgentConfig."""
+def test_resolve_profile_ignores_cli_only_keys(caplog):
+    """Unknown keys like max_turns are not forwarded to AgentConfig, and are named in a warning."""
     cfg_with_extras = {
         "profiles": {
             "default": {
@@ -219,6 +219,27 @@ def test_resolve_profile_ignores_cli_only_keys():
         cfg = resolve_profile("default")
     assert isinstance(cfg, AgentConfig)
     assert not hasattr(cfg, "max_turns")
+    assert "unknown keys ignored: max_turns, searxng_url" in caplog.text
+
+
+def test_resolve_profile_known_keys_do_not_warn(caplog):
+    """config and plugins are read by load_profile() callers, so they do not warn."""
+    cfg = {"profiles": {"default": {"model": "x", "plugins": ["m"], "config": {}}}}
+    with patch("coreloop.profiles._load_config", return_value=cfg):
+        resolve_profile("default")
+    assert "unknown keys" not in caplog.text
+
+
+def test_bundled_config_default_profile_has_read_only_tools(caplog):
+    """The shipped .coreloop.toml gives core read-only tools and has no unknown keys."""
+    from pathlib import Path
+
+    import coreloop
+
+    bundled = Path(coreloop.__file__).parent / ".coreloop.toml"
+    assert resolve_profile("default", config_path=bundled).tools == ["read", "ls", "grep"]
+    assert resolve_profile("openai", config_path=bundled).model
+    assert "unknown keys" not in caplog.text
 
 
 def test_resolve_profile_interpolates_api_key(monkeypatch):

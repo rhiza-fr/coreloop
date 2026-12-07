@@ -8,7 +8,7 @@ is about 300 tokens. For the Python API underneath it, see [library.md](library.
 ## Install
 
 ```bash
-pip install coreloop            # or: uv tool install coreloop
+pip install "coreloop[cli]"     # or: uv tool install "coreloop[cli]"
 pip install "coreloop[web]"     # adds web_search and web_fetch
 pip install "coreloop[mcp]"     # adds MCP servers as tools
 ```
@@ -17,7 +17,9 @@ pip install "coreloop[mcp]"     # adds MCP servers as tools
 
 On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop.toml`. Edit that
 file to set your default model, tools and provider credentials. The default profile
-talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b`.
+talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-only file
+tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
+tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more.
 
 ```bash
 # Interactive REPL using the default profile (Ollama)
@@ -49,8 +51,8 @@ model    = "qwen3.5:9b"
 [profiles.openai]
 base_url = "https://api.openai.com/v1"
 api_key  = "{{OPENAI_API_KEY}}"
-model    = "gpt-4o-mini"
-tools    = ["read", "ls", "grep"]
+model    = "gpt-5-mini"
+tools    = ["read", "ls", "grep", "edit"]
 
 [profiles.together]
 base_url = "https://api.together.xyz/v1"
@@ -59,8 +61,9 @@ api_key  = "{{TOGETHER_API_KEY}}"
 
 `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
-`tools`. Unknown keys are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
-pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRouter.
+`tools`. A key that is neither a profile key nor `config` or `plugins` logs a warning and is
+ignored. The shipped `src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai`
+profiles, and commented-out ones for OpenRouter, Groq, DeepSeek and Together.
 
 The shipped file documents every profile key and the `[config]` tree (tool limits, MCP
 servers, REPL settings). Keys under `[profiles.<name>.config]` override `[config]` for

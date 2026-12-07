@@ -2,7 +2,7 @@
 
 run this with
 
-uv run examples/example1_minimal.py what is your name?
+uv run examples/example01_minimal.py what is your name?
 """
 
 import asyncio
@@ -23,7 +23,7 @@ async def main(prompt: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python example1_minimal.py <prompt>", file=sys.stderr)
+        print("Usage: python example01_minimal.py <prompt>", file=sys.stderr)
         sys.exit(1)
     try:
         asyncio.run(main(" ".join(sys.argv[1:])))

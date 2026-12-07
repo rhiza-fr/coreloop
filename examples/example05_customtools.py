@@ -6,7 +6,7 @@ tool description. Tools registered this way are visible to all Agent instances.
 
 run this with
 
-uv run examples/example5_customtools.py
+uv run examples/example05_customtools.py
 """
 
 import asyncio

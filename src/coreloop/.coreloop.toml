@@ -26,31 +26,35 @@
 [profiles.default]
 base_url = "http://localhost:11434/v1"
 model = "qwen3.5:9b"
+tools = ["read", "ls", "grep"]   # read-only; core --tools "" runs with none
 
 [profiles.openai]
 base_url = "https://api.openai.com/v1"
 api_key = "{{OPENAI_API_KEY}}"
-model = "gpt-4o-mini"
+model = "gpt-5-mini"
 
-[profiles.together]
-base_url = "https://api.together.xyz/v1"
-api_key = "{{TOGETHER_API_KEY}}"
-model = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
-
-[profiles.groq]
-base_url = "https://api.groq.com/openai/v1"
-api_key = "{{GROQ_API_KEY}}"
-model = "llama-3.3-70b-versatile"
-
-[profiles.openrouter]
-base_url = "https://openrouter.ai/api/v1"
-api_key = "{{OPENROUTER_API_KEY}}"
-model = "openai/gpt-4o-mini"
-
-[profiles.deepseek]
-base_url = "https://api.deepseek.com/v1"
-api_key = "{{DEEPSEEK_API_KEY}}"
-model = "deepseek-chat"
+# Other hosted providers: set the key in the environment and pick a model id
+# from the provider's model list.
+#
+# [profiles.openrouter]
+# base_url = "https://openrouter.ai/api/v1"
+# api_key  = "{{OPENROUTER_API_KEY}}"
+# model    = "<model id>"
+#
+# [profiles.groq]
+# base_url = "https://api.groq.com/openai/v1"
+# api_key  = "{{GROQ_API_KEY}}"
+# model    = "<model id>"
+#
+# [profiles.deepseek]
+# base_url = "https://api.deepseek.com/v1"
+# api_key  = "{{DEEPSEEK_API_KEY}}"
+# model    = "<model id>"
+#
+# [profiles.together]
+# base_url = "https://api.together.xyz/v1"
+# api_key  = "{{TOGETHER_API_KEY}}"
+# model    = "<model id>"
 
 # Add your own profiles below. Any OpenAI-compatible endpoint works:
 #

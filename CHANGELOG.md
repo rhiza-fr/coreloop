@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- **The `core` CLI is behind the `cli` extra.** `typer` and `rich` are no longer installed
+  with the library: install `coreloop[cli]` (or `uv tool install "coreloop[cli]"`) for
+  `core`. Without it, `core` exits with that hint.
+
+### Changed
+
+- **The bundled default profile enables `read`, `ls` and `grep`**, so a first `core` run
+  is an agent rather than a plain chat. `--tools ""` runs with none. Only new
+  `~/.coreloop.toml` files get it.
+- The bundled `.coreloop.toml` keeps `default` and `openai` (now `gpt-5-mini`); the
+  Groq, DeepSeek, Together and OpenRouter profiles are commented-out templates.
+- **An unknown profile key logs a warning** (logger `coreloop.profiles`) instead of being
+  ignored silently, so a typo such as `tool_timout` shows up.
+- Examples 1 to 9 are renamed with a zero-padded number (`example01_minimal.py`) so they
+  sort in order.
+
 ### Documentation
 
 - README is now a short landing page (why coreloop, CLI and library quick starts, feature
