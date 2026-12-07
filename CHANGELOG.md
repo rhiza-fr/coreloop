@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-07
+
 ### Changed
 
 - **The default system prompt tells the agent to read `CLAUDE.md` / `AGENTS.md`** when they
@@ -87,7 +89,9 @@
   `.coreloop.toml`; llms.txt matches the current hook signatures, `cache_dir` default and
   `make_tools` arguments. The bundled config gives the Together, Groq, OpenRouter and DeepSeek
   profiles a model (they inherited `qwen3.5:9b`) and lists `[config.tool.python]`.
-
+- **The `bash` tool runs Git Bash on Windows, never WSL.** `bash` on `PATH` is often
+  `System32\bash.exe` or the WindowsApps alias, which start WSL instead of Git Bash; those are
+  skipped in favour of Git for Windows.
 - **Ctrl-C exits `core` cleanly.** At the REPL prompt it quits like `/quit`; during a run it
   exits with code 130. It used to print `Aborted.` and exit with code 1.
 - **`/model` and `/root` without an argument** show the current value instead of being sent
