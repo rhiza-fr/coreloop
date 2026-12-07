@@ -1,6 +1,6 @@
 [project]
 name = "coreloop"
-version = "0.3.0"
+version = "0.3.1.dev0"
 description = "Minimal async agent loop for any OpenAI-compatible API: tool calling, composable hooks, typed events and JSONL tracing, subagents and code mode. Small enough for local models. Library and CLI."
 readme = "README.md"
 license = "MIT"
