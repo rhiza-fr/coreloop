@@ -131,6 +131,7 @@ async def test_run_tool_rejects_wrong_type(schema, value, expected):
         ({"enum": ["x", 1]}, 1),
         ({"type": ["string", "null"]}, None),
         ({"type": "integer"}, None),  # optional argument sent as null
+        ({"type": "integer"}, 3.0),  # JSON allows 3.0 as an integer
         ({}, object()),  # no type: not checked
     ],
 )
@@ -138,6 +139,14 @@ async def test_run_tool_accepts_matching_type(schema, value):
     """A value that matches the schema reaches the tool."""
     result = await run_tool(_typed_tool({"a": schema}), {"a": value}, timeout=5.0)
     assert not result.is_error, result.content
+
+
+@pytest.mark.asyncio
+async def test_run_tool_passes_integral_float_as_int():
+    """An integer argument sent as 3.0 reaches the tool as int 3."""
+    fn = AsyncMock(return_value="ok")
+    await run_tool(_typed_tool({"a": {"type": "integer"}}, fn), {"a": 3.0}, timeout=5.0)
+    assert type(fn.call_args.kwargs["a"]) is int
 
 
 @pytest.mark.asyncio

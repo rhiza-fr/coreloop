@@ -60,14 +60,17 @@ def test_noop_outside_herdr(monkeypatch: pytest.MonkeyPatch, spawned: list[_Fake
 
 @pytest.mark.parametrize("missing", ["HERDR_BIN_PATH", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"])
 def test_noop_when_var_missing(
-    in_herdr: None, monkeypatch: pytest.MonkeyPatch, spawned: list[_FakePopen], missing: str
+    in_herdr: None,  # noqa: V107
+    monkeypatch: pytest.MonkeyPatch,
+    spawned: list[_FakePopen],
+    missing: str,
 ):
     monkeypatch.delenv(missing)
     _herdr.report("idle")
     assert spawned == []
 
 
-def test_report_argv(in_herdr: None, spawned: list[_FakePopen]):
+def test_report_argv(in_herdr: None, spawned: list[_FakePopen]):  # noqa: V107
     _herdr.report("working")
     (proc,) = spawned
     assert proc.argv[:4] == ["/opt/herdr/bin/herdr", "pane", "report-agent", "pane-7"]
@@ -77,7 +80,7 @@ def test_report_argv(in_herdr: None, spawned: list[_FakePopen]):
     assert not proc.waited
 
 
-def test_release_argv_and_waits(in_herdr: None, spawned: list[_FakePopen]):
+def test_release_argv_and_waits(in_herdr: None, spawned: list[_FakePopen]):  # noqa: V107
     _herdr.release()
     (proc,) = spawned
     assert proc.argv[:4] == ["/opt/herdr/bin/herdr", "pane", "release-agent", "pane-7"]
@@ -85,7 +88,7 @@ def test_release_argv_and_waits(in_herdr: None, spawned: list[_FakePopen]):
     assert proc.waited
 
 
-def test_seq_strictly_increases(in_herdr: None, spawned: list[_FakePopen]):
+def test_seq_strictly_increases(in_herdr: None, spawned: list[_FakePopen]):  # noqa: V107
     for _ in range(5):
         _herdr.report("idle")
     seqs = [int(_flag(p.argv, "--seq")) for p in spawned]
@@ -93,7 +96,9 @@ def test_seq_strictly_increases(in_herdr: None, spawned: list[_FakePopen]):
 
 
 def test_seq_increases_when_the_clock_does_not(
-    in_herdr: None, spawned: list[_FakePopen], monkeypatch: pytest.MonkeyPatch
+    in_herdr: None,  # noqa: V107
+    spawned: list[_FakePopen],
+    monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(_herdr.time, "time_ns", lambda: 1_000)
     monkeypatch.setattr(_herdr, "_last_seq", 0)
@@ -103,7 +108,7 @@ def test_seq_increases_when_the_clock_does_not(
 
 
 @pytest.mark.parametrize("exc", [OSError("no such file"), subprocess.TimeoutExpired("herdr", 1.0)])
-def test_failures_are_swallowed(in_herdr: None, monkeypatch: pytest.MonkeyPatch, exc: Exception):
+def test_failures_are_swallowed(in_herdr: None, monkeypatch: pytest.MonkeyPatch, exc: Exception):  # noqa: V107
     def boom(argv: list[str], **kwargs: object) -> None:
         raise exc
 
@@ -136,7 +141,9 @@ def _states(spawned: list[_FakePopen]) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_repl_report_sequence(
-    in_herdr: None, monkeypatch: pytest.MonkeyPatch, spawned: list[_FakePopen]
+    in_herdr: None,  # noqa: V107
+    monkeypatch: pytest.MonkeyPatch,
+    spawned: list[_FakePopen],
 ):
     inputs = iter(["hello", "/quit"])
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
@@ -146,7 +153,9 @@ async def test_repl_report_sequence(
 
 @pytest.mark.asyncio
 async def test_repl_releases_on_interrupt_mid_turn(
-    in_herdr: None, monkeypatch: pytest.MonkeyPatch, spawned: list[_FakePopen]
+    in_herdr: None,  # noqa: V107
+    monkeypatch: pytest.MonkeyPatch,
+    spawned: list[_FakePopen],
 ):
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: "hello")
     with pytest.raises(KeyboardInterrupt):
@@ -156,7 +165,9 @@ async def test_repl_releases_on_interrupt_mid_turn(
 
 @pytest.mark.asyncio
 async def test_repl_ctrl_c_at_prompt_quits(
-    in_herdr: None, monkeypatch: pytest.MonkeyPatch, spawned: list[_FakePopen]
+    in_herdr: None,  # noqa: V107
+    monkeypatch: pytest.MonkeyPatch,
+    spawned: list[_FakePopen],
 ):
     def interrupted(_label: str) -> str:
         raise _run.typer.Abort()

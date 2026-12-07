@@ -36,6 +36,8 @@ def _json_type(value: Any) -> str:
     """The JSON Schema type name of a parsed JSON value."""
     if isinstance(value, bool):  # an int in Python, not an integer in JSON
         return "boolean"
+    if isinstance(value, float) and value.is_integer():  # JSON allows 3.0 as an integer
+        return "integer"
     return next((n for n, ts in _JSON_TYPES.items() if isinstance(value, ts)), type(value).__name__)
 
 
@@ -157,6 +159,10 @@ async def run_tool(
     for key, value in args.items():
         if err := _check(value, properties[key], key):
             return _error(f"Error: tool '{info.name}' {err}")
+    args = {
+        k: int(v) if isinstance(v, float) and properties[k].get("type") == "integer" else v
+        for k, v in args.items()
+    }
     if info.context_param is not None:
         args = {**args, info.context_param: ctx}
 

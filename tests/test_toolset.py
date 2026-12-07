@@ -119,3 +119,10 @@ def test_load_plugins_from_cwd_and_from_a_path(tmp_path: Path, monkeypatch: pyte
     assert str(tmp_path) not in sys.path
     with pytest.raises(ImportError, match="cannot load plugin 'missing.py': no such file"):
         load_plugins("missing.py")
+
+
+def test_plugin_file_cannot_shadow_a_loaded_module(tmp_path: Path):
+    (tmp_path / "json.py").write_text("raise AssertionError('loaded')\n", encoding="utf-8")
+    with pytest.raises(ImportError, match="module name 'json' is already in use"):
+        load_plugins(str(tmp_path / "json.py"))
+    assert sys.modules["json"].__file__ != str(tmp_path / "json.py")

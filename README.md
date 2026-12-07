@@ -166,7 +166,10 @@ commands["/usage"] = usage
 
 A run that stops at `--max-turns` before a final answer, or ends on an empty reply, is
 reported (on stderr with `-p`, which then exits 1). There is no turn limit by default; set one
-with `-n` or `[config.ui.core] max_turns` to stop a small model that loops on tool calls. With Ollama, also check
+with `-n` or `[config.ui.core] max_turns` to stop a small model that loops on tool calls. A `-p` run
+that ends on an empty reply (or, with `write` or `edit` enabled, on a reply holding a code block)
+gets up to two follow-up prompts asking for a tool call. `[config.ui.core] tool_result_preview`
+sets how many characters of each tool result the REPL shows (default 300). With Ollama, also check
 the model's context length: Ollama truncates longer prompts, dropping the oldest messages,
 and its `/v1` endpoint ignores per-request `num_ctx`, so set it with
 `OLLAMA_CONTEXT_LENGTH` or a Modelfile.
