@@ -1,0 +1,479 @@
+# The coreloop library
+
+`coreloop` is an async agent loop for any OpenAI-compatible API. `Agent.run()` sends the
+history to the model, runs the tool calls it asks for, and loops until it answers without
+one, streaming `Message` objects as it goes. Everything around that loop is yours:
+
+- **No hidden prompt.** An `Agent` sends only the system prompt, messages and tools you
+  give it. `default_system()` is there if you want `core`'s short coding prompt.
+- **Observe and intercept** every stage with [hooks](#hooks), or read
+  [typed events and JSONL traces](#events-and-tracing).
+- **Control the loop**: [stop, abort, or drive it turn by turn](#driving-the-loop-yourself).
+- **Compose**: [custom tools](#custom-tools), [agents as tools](#subagents),
+  [MCP servers](tools.md#mcp-servers), [code mode](tools.md#code-mode),
+  [structured output](#structured-output).
+
+The `core` CLI is built from these pieces; see [cli.md](cli.md). Built-in tools are in
+[tools.md](tools.md).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [`Agent`](#agent) · [Driving the loop yourself](#driving-the-loop-yourself)
+- [Custom tools](#custom-tools)
+- [Hooks](#hooks)
+- [Events and tracing](#events-and-tracing)
+- [Subagents](#subagents)
+- [Structured output](#structured-output)
+- [Images](#images) · [`Message`](#message) · [Saving history](#saving-history)
+- [Profiles and `AgentConfig`](#profiles-and-agentconfig)
+- [Logging](#logging) · [Caching](#caching) · [Retries](#retries)
+
+## Quick start
+
+```python
+import asyncio
+from coreloop import Agent, Message
+
+agent = Agent(
+    model="gpt-4o-mini",
+    base_url="https://api.openai.com/v1",
+    api_key="sk-...",
+    tools=["read", "ls", "grep"],
+    root="/tmp/sandbox",
+)
+
+
+async def main():
+    async for msg in agent.run([Message(role="user", content="What files are here?")]):
+        if msg.role == "assistant" and not msg.partial and msg.content:
+            print(msg.content)
+
+
+asyncio.run(main())
+```
+
+Or load settings from a named profile in `~/.coreloop.toml` (see [Profiles](#profiles-and-agentconfig)):
+
+```python
+agent = Agent.from_profile("openai")
+```
+
+`ask()` is the short form when you only want the final text:
+
+```python
+answer = await agent.ask("What files are here?")
+```
+
+## `Agent`
+
+```python
+Agent(
+    model: str,
+    *,
+    # Endpoint
+    base_url: str = "http://localhost:11434/v1",
+    api_key: str | None = None,
+    backend: Backend | None = None,       # request/stream format; default OpenAI-compatible
+    llm_extra_body: dict | None = None,   # merged into every request body
+    # Prompt, tools and hooks
+    system: str | None = None,
+    system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)
+    tools: list[str | ToolInfo] | None = None,
+    root: str | Path | None = None,       # file and bash tools are scoped to it
+    hooks: AgentHooks | list[AgentHooks] | None = None,
+    # Timeouts and retries
+    llm_timeout: float = 300.0,           # asyncio wall for the entire LLM turn
+    http_request_timeout: float = 300.0,  # httpx per-chunk read timeout
+    tool_timeout: float = 360.0,          # hard wall per tool call
+    max_retries: int = 2,                 # re-send on 429/5xx or connection errors before streaming
+    # Cache and trace
+    cache_dir: Path | str | None = None,  # opt-in response cache
+    trace: str | Path | Callable[[Event], None] | None = None,  # JSONL path or event sink
+)
+```
+
+`tools` accepts built-in names (`"read"`, `"ls"`, `"edit"`, `"write"`, `"grep"`, `"bash"`,
+`"python"`, `"web_search"`, `"web_fetch"`), names of `@tool`-registered functions, or `ToolInfo`
+objects. File tools are scoped to `root`; an unknown name raises `ValueError`. An agent
+has exactly the tools you list — there is no implicit inclusion of the global registry.
+
+`run(messages)` is an async generator. Partial streaming chunks have `partial=True`;
+the final assembled message for each LLM turn has `partial=False`. Pass
+`usage=Usage()` to accumulate token counts across turns.
+
+| Method / property | Description |
+|---|---|
+| `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects; `messages` may be a prompt string |
+| `ask(prompt, *, schema=None)` | Run the loop and return the final text, or a validated `schema` instance |
+| `fork(**overrides)` | Child agent with the same settings, empty history, linked to this one |
+| `as_tool(name, description, *, schema=None, max_depth=3)` | This agent as a tool; each call runs a fresh fork |
+| `events(messages, *, usage=None)` | Same loop, yielding typed events (see [Events and tracing](#events-and-tracing)) |
+| `stop(reason="stopped")` | Finish the current turn cleanly, then exit. Safe from a hook or tool. |
+| `stop_reason` | Reason given to `stop()` (`"aborted"` after `abort()`), else `None` |
+| `last_run` | `RunEnd` of the last `run()`/`events()`: `reason`, `usage`, `error` |
+| `run_id` | Id of the current or last run; tags every event |
+| `turn` | Index of the current or last turn (1-based) |
+| `run_usage` | Live token usage of the current run |
+| `tools` | Mutable `dict[str, ToolInfo]` of the tools offered to the LLM |
+| `add_tools(*tools)` | Add tools by name or `ToolInfo` |
+| `abort()` | Cancel immediately; `on_after_agent` is not called |
+| `reset()` | Clear history and stop flag |
+| `stopped` | `True` after `stop()` or `abort()` |
+| `messages` | Shallow copy of full chat history from the last `run()` |
+| `start(messages)` | Load history (adds system prompt) for driving the loop yourself |
+| `step(*, usage=None)` | One turn (LLM call + its tools); returns a `Turn` |
+| `call_llm(*, usage=None)` | One LLM call; appends and returns the assistant message |
+| `exec_tools(calls)` | Run tool calls (with hooks); appends and returns the results |
+| `append(*messages)` | Add messages to the history between steps |
+
+### Driving the loop yourself
+
+`run()` is `start()` plus `step()` until a turn is
+done. Write the loop to decide between turns (approval, routing, model switching):
+
+```python
+agent.start([Message(role="user", content="Fix the failing test")])
+while True:
+    turn = await agent.step()
+    if turn.done or agent.stopped:
+        break
+    if over_budget():
+        agent.model = "cheaper-model"
+```
+
+For finer control split a turn: `msg = await agent.call_llm()`, inspect
+`msg.tool_calls`, then `await agent.exec_tools(msg.tool_calls)`. Every tool call needs a
+result in the history before the next LLM call. `step()` fires the per-turn hooks only;
+`on_before_agent`/`on_after_agent` (and so `MaxTurnsHook`'s reset) belong to `run()`.
+
+### Continuing a conversation
+
+Pass `agent.messages` to keep history across runs:
+
+```python
+async for msg in agent.run([Message(role="user", content="Hello")]):
+    ...
+
+agent.model = "stronger-model"
+async for msg in agent.run(agent.messages + [Message(role="user", content="Now do X")]):
+    ...
+```
+
+## Custom tools
+
+```python
+from coreloop import tool
+
+
+@tool
+async def read_env(name: str) -> str:
+    """Read an environment variable."""
+    import os
+
+    return os.environ.get(name, "(not set)")
+
+
+# Attach by name or pass the ToolInfo object directly
+agent = Agent(model="...", tools=["read_env"])
+agent = Agent(model="...", tools=[read_env])  # equivalent
+```
+
+`@tool` infers JSON Schema from type annotations (`str`, `int`, `float`, `bool`,
+`list[T]`, `dict`, `Optional[T]`). Unrecognised types fall back to `string` with a
+warning. Override name or description:
+
+```python
+@tool(name="my_read", description="Read a local file")
+async def _impl(path: str) -> str: ...
+
+
+@tool(allow_override=True)  # re-register if a tool with that name already exists
+async def read_env(name: str) -> str: ...
+```
+
+The decorated object is both a `ToolInfo` and directly callable (`await my_tool(...)`
+works alongside registration).
+
+**Sync tools.** A plain `def` works too; it runs in a worker thread so it does not block
+the loop. On timeout the thread is abandoned, not killed.
+
+**Run context.** Annotate a parameter as `RunContext` to receive the run: it is left out of
+the schema and filled in by the agent.
+
+```python
+from coreloop import RunContext, ToolResult, tool
+
+
+@tool
+async def search(query: str, ctx: RunContext) -> ToolResult:
+    """Search the index."""
+    hits = index.search(query)
+    if not hits:
+        ctx.agent.stop("nothing_found")  # also: ctx.call.id, ctx.run_id, ctx.turn, ctx.usage
+    return ToolResult(content=format_hits(hits), data=hits, is_error=not hits)
+```
+
+**Structured results.** Return a `ToolResult` instead of a string: `content` is what the
+LLM sees, `data` stays on the tool message for your code, and `is_error` flags failure.
+Validation errors, timeouts and exceptions set `is_error` too. Both are on the tool
+`Message` and the `ToolEnd` event; neither is sent to the API.
+
+**Concurrency.** Tool calls from one LLM turn run in parallel. Pass
+`@tool(parallel_safe=False)` for tools that must not overlap; unsafe calls run one at a
+time in call order while safe ones stay parallel. The built-in `edit`, `write` and
+`bash` are unsafe.
+
+**Changing the tool set.** `agent.tools` is a plain `dict[str, ToolInfo]`; change it
+between turns (for example in `on_before_turn`) to vary what the LLM is offered.
+`agent.add_tools("read", my_tool)` resolves names like the constructor does.
+
+Registry helpers:
+
+```python
+from coreloop import list_tools, get_tool, clear_registry
+
+list_tools()  # list[ToolInfo] — all globally registered tools
+get_tool("read_env")  # ToolInfo | None
+clear_registry()  # remove all tools (useful in tests)
+```
+
+## Hooks
+
+Subclass `AgentHooks` to observe or intercept any stage of the loop:
+
+```python
+from coreloop import AgentHooks
+
+
+class LogHook(AgentHooks):
+    async def on_before_tool(self, agent, name, args, call):
+        print(f"→ {name}({args}) [{call.id}]")
+        return None  # None = run the tool
+
+
+agent = Agent(..., hooks=LogHook())
+agent = Agent(..., hooks=[LogHook(), MaxTurnsHook(10)])  # a list composes hooks in order
+```
+
+Hook firing order per turn:
+
+```
+on_before_turn
+on_before_llm   → return Message to skip the LLM call entirely
+prepare_messages → return list[Message] to send instead of the history (history unchanged)
+  <LLM streams>      on_stream_chunk for each partial message
+on_after_llm    → return Message to replace before appending to history
+  for each tool (in parallel):
+    on_before_tool  → str/ToolResult: inject result; Deny(reason): refuse; Rewrite(args): change args
+      <tool runs>
+    on_after_tool   → return str/ToolResult to replace result in history
+on_after_turn
+```
+
+`on_before_agent` / `on_after_agent` bracket the entire `run()` call.
+`on_after_agent` is **not** called after `abort()`.
+
+With a list of hooks: notifications reach every hook; the first `on_before_llm` injection
+wins; `on_after_llm`, `on_after_tool` and `prepare_messages` form a pipeline;
+`on_before_tool` applies each `Rewrite` in turn and stops at the first str or `Deny`.
+
+Errors: hook exceptions are logged and swallowed, so an observer bug cannot crash the
+agent, except that:
+
+- an exception in `on_before_tool` **denies** the call (fail-closed), so a broken policy
+  hook never lets a tool run;
+- a hook class with `critical = True` has its exceptions re-raised as `HookError`, ending
+  the run;
+- any hook may raise `HookError` itself to end the run.
+
+`prepare_messages` is the seam for memory and context management (truncation,
+summaries, retrieval). `Message.meta` is a free-form dict that is never sent to the
+API; use it to tag messages (`pinned`, `source`) for such policies.
+
+`MaxTurnsHook(n)` calls `agent.stop("max_turns")` after `n` turns; the counter resets on each
+`run()`, so it enforces a per-run limit, not a lifetime one.
+
+## Events and tracing
+
+`agent.events(messages)` runs the same loop as `run()` and yields typed events, all
+tagged with `run_id`, `turn` and `time`:
+
+```
+RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
+```
+
+`ToolStart` arrives before the tool runs; `LLMEnd.message` and `TurnEnd.assistant` are the
+message stored in history (after `on_after_llm`), so `run()` yields hook replacements; `RunStart` carries `depth`, `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
+`"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
+the run's summed `usage`, and `error`. `step()` emits the turn events only.
+
+`Agent(trace="run.jsonl")` appends every event except `LLMDelta` to a JSONL file; pass
+any callable instead to receive `Event` objects (`trace=events.append`). A run that
+raises still writes its `RunEnd` (reason `"error"`) first. A failing sink is logged and
+ignored. `read_trace(path)` loads a trace back.
+
+```python
+async for ev in agent.events([Message(role="user", content="...")]):
+    if ev.kind == "tool_start":
+        print("running", ev.call.function.name)
+print(agent.last_run.reason, agent.last_run.usage)
+```
+
+## Subagents
+
+`agent.as_tool(name, description)` turns an agent into a tool. Each call runs a fresh fork,
+so parallel calls do not share history.
+
+```python
+researcher = Agent(model="...", tools=[population], system="Answer using the tool.")
+lead = Agent(
+    model="...",
+    tools=[researcher.as_tool("research", "Look up a city", schema=Facts)],
+    trace="run.jsonl",
+)
+answer = await lead.ask("Which is bigger, Paris or Tokyo?")
+```
+
+- The child is linked to the calling agent: its usage is added to the caller's run,
+  `stop()`/`abort()` on the caller reach it, and its `RunStart` carries `depth`,
+  `parent_run_id` and `parent_call_id`. A child without its own trace sink writes to the
+  caller's, so one JSONL file holds the whole tree.
+- With `schema`, the tool result's `data` is the validated instance and `content` its JSON.
+- Calls deeper than `max_depth` (default 3) return an error result instead of running.
+- The caller's `tool_timeout` bounds each child.
+- `fork(**overrides)` copies model, endpoint, key, system prompt, tools, root, timeouts,
+  `llm_extra_body`, backend, cache and trace sink, but not hooks (they hold per-run state).
+
+`ask(prompt, schema=Model)` runs the full tool loop, then makes one extra LLM call
+constrained to the schema and returns a validated instance; that call's usage is added to
+`last_run.usage` but is not part of the traced `RunEnd`.
+
+## Structured output
+
+`complete()` is a one-shot call — no tools, no loop. With `schema`, output is constrained
+via `response_format: {"type": "json_schema"}` and validated before it is returned.
+
+```python
+from pydantic import BaseModel
+from coreloop import complete
+
+
+class Triage(BaseModel):
+    category: str
+    urgent: bool
+
+
+result = await complete("Kettle broke again.", model="qwen3:8b", schema=Triage)
+# -> Triage(category='...', urgent=True)
+```
+
+Without `schema` it returns the final `Message`. `ValidationError` propagates to the
+caller, so retry policy stays yours.
+
+`prompt` also accepts a message list, which makes "loop, then extract" compose:
+
+```python
+async for _ in agent.run([Message(role="user", content="Check the logs and triage.")]):
+    pass
+
+record = await complete(agent.messages, model="qwen3:8b", schema=Triage)
+```
+
+It is deliberately not an `Agent` parameter: constrained decoding and tool-calling cannot
+coexist in one turn, so the loop stays unconstrained and `complete()` is the terminal
+extraction step.
+
+## Images
+
+`Message.attachments` takes images, sent as OpenAI-style content parts after the text:
+
+```python
+from coreloop import ImagePart
+
+Message(
+    role="user", content="What is in this picture?", attachments=[ImagePart.from_path("photo.jpg")]
+)  # or ImagePart.from_url(url)
+```
+
+The model must support vision. `content` stays a plain string, so code that reads
+messages is unaffected.
+
+## `Message`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `role` | `Role` | `"user"`, `"assistant"`, `"system"`, `"tool"`; anything else fails validation |
+| `content` | `str \| None` | Text content; `None` when `tool_calls` is set |
+| `attachments` | `list[ImagePart] \| None` | Images, sent as content parts after the text |
+| `tool_calls` | `list[ToolCall] \| None` | Tool calls emitted by the assistant |
+| `tool_call_id` | `str \| None` | Links a `"tool"` message to its call |
+| `name` | `str \| None` | Tool name on `role="tool"` messages |
+| `reasoning` | `str \| None` | Thinking-model scratchpad (Qwen3, DeepSeek). Not sent back to the API. A final message with only reasoning (no content, no tool calls) takes it as `content` and gets `meta["content_from_reasoning"] = True`. |
+| `partial` | `bool` | `True` for streaming delta chunks |
+| `usage` | `Usage \| None` | Token counts from the model |
+| `model` | `str \| None` | Model name reported by the API |
+| `duration` | `float \| None` | Seconds elapsed for the LLM turn or tool call |
+| `timestamp` | `datetime` | UTC creation time |
+| `meta` | `dict` | Application data (tags, provenance). Not sent to the API. |
+| `is_error` | `bool` | Tool messages: the call failed. Not sent to the API. |
+| `data` | `Any` | Tool messages: `ToolResult.data`. Not sent to the API. |
+
+## Saving history
+
+`save_messages(messages, path)` writes a conversation as JSONL and `load_messages(path)`
+reads it back, including `meta`, attachments, tool calls and tool `data` (non-JSON data
+is saved as its `repr`).
+
+```python
+from coreloop import load_messages, save_messages
+
+save_messages(agent.messages, "chat.jsonl")
+answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", content="Continue.")])
+```
+
+## Profiles and `AgentConfig`
+
+`Agent.from_profile("openai")` reads the same `~/.coreloop.toml` profiles as `core`; the
+file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
+modules to import before tools are built, so their `@tool` functions can be named in
+`tools`. Unknown keys are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
+pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRouter.
+
+`resolve_profile("openai")` returns that `AgentConfig` without building an agent.
+
+`AgentConfig` is a dataclass mirroring the `Agent` constructor (excluding hooks). Use
+`dataclasses.replace(cfg, model="other")` to derive variants, or `Agent.from_config(cfg)`
+to construct an agent from one.
+
+## Logging
+
+coreloop logs through the standard `logging` module and adds no handlers. Logger names
+are stable: `coreloop.agent` (run loop), `coreloop.api` (HTTP requests, retries),
+`coreloop.tools` (tool execution), `coreloop.hooks` (swallowed hook errors). Configure
+them like any other logger:
+
+```python
+logging.basicConfig(level=logging.WARNING)
+logging.getLogger("coreloop.api").setLevel(logging.DEBUG)
+```
+
+## Caching
+
+`Agent` does not cache by default: an agent with side-effecting tools that replays a
+cached response would repeat the same tool calls. Pass `cache_dir` to enable a disk cache
+keyed by SHA-256 of (model, messages, tools, extra_body), which replays identical requests
+without hitting the API (useful in development and tests). Forks share the parent's cache.
+`complete()` (no tools) still caches in `~/.cache/coreloop-llm-cache/` by default; pass
+`cache_dir=None` to disable it there.
+
+```python
+agent = Agent(model="...", cache_dir="~/.cache/coreloop-llm-cache")  # enable
+```
+
+## Retries
+
+A request that fails before streaming starts (HTTP 429, 500, 502, 503, 504, or a
+connection error) is re-sent up to `max_retries` times (default 2), waiting for
+`Retry-After` or 1, 2, 4... seconds (capped at 30). Errors after the first streamed chunk
+are not retried. `complete(..., retries=n)` does the same.

@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+User docs: `README.md` (landing page), `docs/cli.md`, `docs/library.md`, `docs/tools.md`, and `llms.txt` (API summary for agents). Update the one that covers a change.
+
 ## Commands
 
 ```bash
