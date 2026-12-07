@@ -86,7 +86,7 @@ class Agent:
             base_url="https://api.openai.com/v1",
             api_key=os.environ["OPENAI_API_KEY"],
             system="You are a helpful assistant.",
-            timeout=30,
+            llm_timeout=30,
         )
 
         async for msg in agent.run([Message(role="user", content="Hello!")]):
@@ -109,21 +109,26 @@ class Agent:
     def __init__(
         self,
         model: str,
+        *,
+        # Endpoint
         base_url: str = "http://localhost:11434/v1",
         api_key: str | None = None,
+        backend: Backend | None = None,
+        llm_extra_body: dict[str, Any] | None = None,
+        # Prompt, tools and hooks
         system: str | None = None,
+        system_nonce: bool = False,
         tools: Sequence[str | ToolInfo] | None = None,
         root: str | Path | None = None,
+        hooks: AgentHooks | Sequence[AgentHooks | None] | None = None,
+        # Timeouts and retries
+        llm_timeout: float = 300.0,
         http_request_timeout: float = 300.0,
         tool_timeout: float = 360.0,
-        llm_timeout: float = 300.0,
-        hooks: AgentHooks | Sequence[AgentHooks | None] | None = None,
-        llm_extra_body: dict[str, Any] | None = None,
-        cache_dir: Path | str | None = None,
-        backend: Backend | None = None,
-        system_nonce: bool = False,
-        trace: str | Path | Callable[[Event], None] | None = None,
         max_retries: int = 2,
+        # Cache and trace
+        cache_dir: Path | str | None = None,
+        trace: str | Path | Callable[[Event], None] | None = None,
     ) -> None:
         # Public -- safe to read/write between runs
         self.model = model

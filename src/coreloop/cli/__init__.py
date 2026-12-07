@@ -63,9 +63,10 @@ app = typer.Typer(
     no_args_is_help=False,
 )
 
-_P = "Provider"
+_R = "Run"
+_P = "Model"
 _T = "Tools"
-_A = "Advanced"
+_A = "Timeouts and cache"
 _O = "Output"
 
 
@@ -102,21 +103,25 @@ def _ensure_home_config() -> None:
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
-    # -- run mode ------------------------------------------------------------------
+    # -- run -------------------------------------------------------------------
     prompt: str | None = typer.Option(
-        None, "--prompt", "-p", help="Run once and print result (non-interactive)"
+        None,
+        "--prompt",
+        "-p",
+        help="Run once and print result (non-interactive)",
+        rich_help_panel=_R,
+    ),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="System prompt", rich_help_panel=_R
     ),
     max_turns: int | None = typer.Option(
-        None, "--max-turns", "-n", help="Maximum agent loop iterations (0: no limit)"
+        None,
+        "--max-turns",
+        "-n",
+        help="Maximum agent loop iterations (0: no limit)",
+        rich_help_panel=_R,
     ),
-    system: str | None = typer.Option(None, "--system", "-s", help="System prompt"),
-    think: bool | None = typer.Option(
-        None, "--think/--no-think", help="Set reasoning_effort to medium / none"
-    ),
-    llm_extra_body: str | None = typer.Option(
-        None, "--extra", "-e", help="Extra JSON merged into the API request body"
-    ),
-    # -- provider ------------------------------------------------------------------
+    # -- model -----------------------------------------------------------------
     profile: str = typer.Option(
         "default", "--profile", help="Named profile from ~/.coreloop.toml", rich_help_panel=_P
     ),
@@ -142,7 +147,20 @@ def main(
         envvar="CORELOOP_API_KEY",
         rich_help_panel=_P,
     ),
-    # -- tools ---------------------------------------------------------------------
+    think: bool | None = typer.Option(
+        None,
+        "--think/--no-think",
+        help="Set reasoning_effort to medium / none",
+        rich_help_panel=_P,
+    ),
+    llm_extra_body: str | None = typer.Option(
+        None,
+        "--extra",
+        "-e",
+        help="Extra JSON merged into the API request body",
+        rich_help_panel=_P,
+    ),
+    # -- tools -----------------------------------------------------------------
     tools: str | None = typer.Option(
         None,
         "--tools",
@@ -167,7 +185,7 @@ def main(
         envvar="SEARXNG_URL",
         rich_help_panel=_T,
     ),
-    # -- advanced ------------------------------------------------------------------
+    # -- timeouts and cache ----------------------------------------------------
     llm_timeout: float | None = typer.Option(
         None,
         "--llm-timeout",
@@ -175,14 +193,14 @@ def main(
         help="Asyncio wall-clock timeout per LLM turn (seconds)",
         rich_help_panel=_A,
     ),
-    tool_timeout: float | None = typer.Option(
-        None, "--tool-timeout", help="Hard timeout per tool call (seconds)", rich_help_panel=_A
-    ),
     http_request_timeout: float | None = typer.Option(
         None,
         "--http-request-timeout",
         help="httpx per-chunk read timeout (seconds)",
         rich_help_panel=_A,
+    ),
+    tool_timeout: float | None = typer.Option(
+        None, "--tool-timeout", help="Hard timeout per tool call (seconds)", rich_help_panel=_A
     ),
     cache_dir: str | None = typer.Option(
         None, "--cache-dir", help="LLM response cache directory", rich_help_panel=_A
@@ -190,7 +208,7 @@ def main(
     no_cache: bool = typer.Option(
         False, "--no-cache", help="Disable LLM response caching", rich_help_panel=_A
     ),
-    # -- output --------------------------------------------------------------------
+    # -- output ----------------------------------------------------------------
     json_out: bool = typer.Option(
         False, "--json", help="Output all non-partial messages as JSONL", rich_help_panel=_O
     ),
