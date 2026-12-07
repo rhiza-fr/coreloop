@@ -125,7 +125,7 @@ def build_tools(
 def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) -> str:
     """System prompt for a coding agent with *tools*, used when none is configured."""
     names = [t.name for t in tools]
-    listing = "\n".join(f"- {t.name}: {t.description.splitlines()[0]}" for t in tools)
+    listing = "\n".join(f"- {t.name}: {t.description.partition("\n")[0]}" for t in tools)
     rules = "\n".join(f"- {rule}" for name, rule in _TOOL_RULES.items() if name in names)
     where = str(Path(root).resolve()) if root else str(Path.cwd())
     return (
@@ -143,6 +143,9 @@ def _import_plugin(name: str) -> None:
         path = Path(name).resolve()
         if not path.is_file():
             raise ImportError(f"no such file: {path}")
+        taken = sys.modules.get(path.stem)
+        if taken is not None and getattr(taken, "__file__", None) != str(path):
+            raise ImportError(f"module name {path.stem!r} is already in use; rename the file")
         spec = importlib.util.spec_from_file_location(path.stem, path)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
