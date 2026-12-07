@@ -14,6 +14,9 @@
   `items`) before the tool runs. A mismatch is an error result for the model, such as
   `argument 'x' must be integer, got string`, instead of reaching the tool with the wrong
   type. An integer sent as `3.0` is accepted and passed as `3`.
+- **`Agent` and `AgentConfig` take every argument after `model` by keyword**, and their
+  parameters are grouped: endpoint, prompt/tools/hooks, timeouts and retries, cache and trace.
+  `Agent("m", url)` must become `Agent("m", base_url=url)`.
 
 ### Changed
 
@@ -30,6 +33,9 @@
   defaulted to 20, which cut long explorations short; the default is now 0 (no limit).
 - **`grep` results carry line numbers** (`path:line:text`), so the model can pass the line to
   `read`'s `offset`.
+- **`core --help` groups options by purpose**: Run (`-p`, `-s`, `-n`), Model (profile, endpoint,
+  `--think`, `--extra`), Tools, Timeouts and cache, Output. The README flag table follows the
+  same groups and lists `--log-level` and `--version`.
 - **REPL slash command output prints in its own style** (magenta) so it stands apart from the
   conversation.
 - **The REPL reprints its status line** (`model=... tools=... root=...`) after `/new`,

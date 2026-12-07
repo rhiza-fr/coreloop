@@ -87,27 +87,33 @@ core --think -p "Explain this step by step" --model qwen3-14b
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| **Run** | | |
+| `-p, --prompt` | — | Run once and print final response |
+| `-s, --system` | — | System prompt |
+| `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
+| **Model** | | |
 | `--profile` | `default` | Named profile from `~/.coreloop.toml` |
 | `-m, --model` | profile value | Model name — overrides profile (`CORELOOP_MODEL`) |
 | `--base-url` | profile value | API base URL — overrides profile (`CORELOOP_BASE_URL`) |
 | `--api-key` | profile value | API key — overrides profile (`CORELOOP_API_KEY`) |
-| `-s, --system` | — | System prompt |
+| `--think/--no-think` | off | Set `reasoning_effort` to `medium` / `none` |
+| `-e, --extra` | — | Extra JSON merged into the API request body |
+| **Tools** | | |
 | `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch`, or a registered `@tool` |
 | `--plugin MODULE` | profile `plugins` | Import a module that registers `@tool` functions (repeatable) |
 | `-r, --root` | cwd | Allowed root directory for file tools |
 | `--searxng-url` | `$SEARXNG_URL` | SearXNG base URL for web tools |
+| **Timeouts and cache** | | |
 | `-t, --llm-timeout` | profile value | Asyncio wall-clock timeout per LLM turn (seconds) |
-| `--tool-timeout` | profile value | Hard timeout per tool call (seconds) |
 | `--http-request-timeout` | profile value | httpx per-chunk read timeout (seconds) |
+| `--tool-timeout` | profile value | Hard timeout per tool call (seconds) |
 | `--cache-dir` | profile value | LLM response cache directory |
 | `--no-cache` | off | Disable response caching |
-| `-e, --extra` | — | Extra JSON merged into the API request body |
-| `--think/--no-think` | off | Set `reasoning_effort` to `medium` / `none` |
-| `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
-| `-p, --prompt` | — | Run once and print final response |
+| **Output** | | |
 | `--json` | off | Output all non-partial messages as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
-| `-l, --log-level` | — | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `-l, --log-level` | — | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `-V, --version` | — | Show version and exit |
 
 REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
@@ -241,21 +247,26 @@ The library pieces under both: `load_profile(name)` (the merged profile dict, fo
 ```python
 Agent(
     model: str,
+    *,
+    # Endpoint
     base_url: str = "http://localhost:11434/v1",
     api_key: str | None = None,
+    backend: Backend | None = None,       # request/stream format; default OpenAI-compatible
+    llm_extra_body: dict | None = None,   # merged into every request body
+    # Prompt, tools and hooks
     system: str | None = None,
+    system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)
     tools: list[str | ToolInfo] | None = None,
-    root: str | Path | None = None,
+    root: str | Path | None = None,       # file and bash tools are scoped to it
+    hooks: AgentHooks | list[AgentHooks] | None = None,
+    # Timeouts and retries
+    llm_timeout: float = 300.0,           # asyncio wall for the entire LLM turn
     http_request_timeout: float = 300.0,  # httpx per-chunk read timeout
     tool_timeout: float = 360.0,          # hard wall per tool call
-    llm_timeout: float = 300.0,           # asyncio wall for the entire LLM turn
-    hooks: AgentHooks | list[AgentHooks] | None = None,
-    llm_extra_body: dict | None = None,
+    max_retries: int = 2,                 # re-send on 429/5xx or connection errors before streaming
+    # Cache and trace
     cache_dir: Path | str | None = None,  # opt-in response cache
-    backend: Backend | None = None,       # request/stream format; default OpenAI-compatible
-    system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)
     trace: str | Path | Callable[[Event], None] | None = None,  # JSONL path or event sink
-    max_retries: int = 2,  # re-send on 429/5xx or connection errors before streaming
 )
 ```
 

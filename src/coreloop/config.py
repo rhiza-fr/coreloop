@@ -12,7 +12,7 @@ Use with Agent.from_config(), or use dataclasses.replace() to derive variants:
 Hooks are intentionally excluded -- they are stateful runtime objects, not config.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Any
 
 
@@ -21,16 +21,21 @@ class AgentConfig:
     """Portable, serialisable bundle of Agent constructor parameters."""
 
     model: str
+    _: KW_ONLY
+    # Endpoint
     base_url: str = "http://localhost:11434/v1"
     api_key: str | None = None
+    llm_extra_body: dict[str, Any] | None = None
+    # Prompt and tools
     system: str | None = None
+    system_nonce: bool = False
     tools: list[str] = field(default_factory=list)
     root: str | None = None
+    # Timeouts and retries
+    llm_timeout: float = 300.0
     http_request_timeout: float = 300.0
     tool_timeout: float = 360.0
-    llm_timeout: float = 300.0
-    llm_extra_body: dict[str, Any] | None = None
-    cache_dir: str | None = None
-    system_nonce: bool = False
-    trace: str | None = None
     max_retries: int = 2
+    # Cache and trace
+    cache_dir: str | None = None
+    trace: str | None = None
