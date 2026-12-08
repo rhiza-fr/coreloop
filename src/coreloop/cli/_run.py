@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import typer
 from rich.console import Console
+from rich.text import Text
 
 from ..agent import Agent
 from ..hooks import MaxTurnsHook
@@ -242,11 +243,19 @@ def _describe(cmds: Mapping[str, Command]) -> list[tuple[str, str]]:
     return [(name, (inspect.getdoc(fn) or "").split("\n", 1)[0]) for name, fn in cmds.items()]
 
 
-def _default_header(agent: Agent) -> str:
-    header = f"model={agent.model}"
+def _default_header(agent: Agent, profile: str | None = None) -> Text:
+    """The `[profile=...]  model=...  tools=...  root=...` status line, keys greyed orange."""
+    pairs = [("profile", profile)] if profile else []
+    pairs.append(("model", agent.model))
     if agent.tools:
-        root = Path(agent.root or os.getcwd()).resolve()
-        header += f"  tools={','.join(agent.tools)}  root={root}"
+        pairs.append(("tools", ",".join(agent.tools)))
+        pairs.append(("root", str(Path(agent.root or os.getcwd()).resolve())))
+    header = Text()
+    for key, value in pairs:
+        if header:
+            header.append("  ")
+        header.append(f"{key}=", style="#b08050")  # greyed orange
+        header.append(value)
     return header
 
 
@@ -277,7 +286,7 @@ async def repl(
     *,
     profile: dict[str, Any] | None = None,
     commands: Mapping[str, Command | None] | None = None,
-    header: str | None = None,
+    header: str | Text | None = None,
 ) -> None:
     """Run the interactive REPL until the user quits (/quit, /exit, /q, Ctrl-D).
 
@@ -299,7 +308,7 @@ async def repl(
             return "\n".join(f"{name:<{width}}  {text}".rstrip() for name, text in rows)
 
         cmds["/help"] = help_
-    _console.print(header or _default_header(agent), style="cyan")
+    _console.print(header or _default_header(agent), style="cyan", highlight=False)
     _console.print(f"Commands: {'  '.join(['/quit', *cmds])}\n", style="bright_black")
 
     preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
