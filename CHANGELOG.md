@@ -8,6 +8,13 @@
   with the library: install `coreloop[cli]` (or `uv tool install "coreloop[cli]"`) for
   `core`. Without it, `core` exits with that hint.
 
+### Added
+
+- **The REPL prompt shows context usage** as `[used/window] You:`: used is the last
+  reply's prompt plus completion tokens, window is what the server serves the model with.
+  `Agent.discover_context_window()` asks llama.cpp (`/props`) or Ollama (`/api/show`)
+  and stores it in `served_context_window` (None for other servers).
+
 ### Changed
 
 - **The bundled default profile enables `read`, `ls` and `grep`**, so a first `core` run

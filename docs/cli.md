@@ -32,7 +32,7 @@ core --profile openai -p "Summarise this repo"
 core --profile openai --model gpt-4o --tools read,ls,grep --root .
 
 # Bypass profiles entirely
-core --base-url https://api.openai.com/v1 --api-key $OPENAI_API_KEY --model gpt-4o-mini -p "Hello"
+core --base-url https://api.openai.com/v1 --api-key $OPENAI_API_KEY --model gpt-5-mini -p "Hello"
 
 # Enable reasoning
 core --think -p "Explain this step by step" --model qwen3-14b
@@ -115,7 +115,8 @@ endpoint ignores `num_ctx`).
 
 ## Tools
 
-Tools are off by default. Enable them with `--tools` or a profile's `tools` key:
+The bundled default profile enables `read`, `ls` and `grep`; `--tools ""` runs with none.
+Choose tools with `--tools` or a profile's `tools` key:
 
 ```bash
 core --tools read,ls,grep --root .              # read-only file access

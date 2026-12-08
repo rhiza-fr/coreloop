@@ -36,7 +36,7 @@ import asyncio
 from coreloop import Agent, Message
 
 agent = Agent(
-    model="gpt-4o-mini",
+    model="gpt-5-mini",
     base_url="https://api.openai.com/v1",
     api_key="sk-...",
     tools=["read", "ls", "grep"],
@@ -437,8 +437,9 @@ answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", con
 `Agent.from_profile("openai")` reads the same `~/.coreloop.toml` profiles as `core`; the
 file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
-`tools`. Unknown keys are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
-pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRouter.
+`tools`. An unknown key logs a warning on `coreloop.profiles` and is ignored. The shipped
+`src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai` profiles, and commented-out
+ones for OpenRouter, Groq, DeepSeek and Together.
 
 `resolve_profile("openai")` returns that `AgentConfig` without building an agent.
 
@@ -454,7 +455,8 @@ which context window the model is served with and stores it in
 
 coreloop logs through the standard `logging` module and adds no handlers. Logger names
 are stable: `coreloop.agent` (run loop), `coreloop.api` (HTTP requests, retries),
-`coreloop.tools` (tool execution), `coreloop.hooks` (swallowed hook errors). Configure
+`coreloop.tools` (tool execution), `coreloop.hooks` (swallowed hook errors), `coreloop.mcp`
+(MCP sessions), `coreloop.profiles` (unknown profile keys). Configure
 them like any other logger:
 
 ```python

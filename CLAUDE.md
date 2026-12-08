@@ -11,7 +11,7 @@ User docs: `README.md` (landing page), `docs/cli.md`, `docs/library.md`, `docs/t
 uv run core --model qwen3.5:9b
 
 # Run the CLI with a custom base URL and API key
-uv run core --model gpt-4o-mini --base-url https://api.openai.com/v1 --api-key $OPENAI_API_KEY
+uv run core --model gpt-5-mini --base-url https://api.openai.com/v1 --api-key $OPENAI_API_KEY
 
 # Run the CLI (one-shot, print final result)
 uv run core -p "your prompt here" --model qwen3.5:9b
