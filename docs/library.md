@@ -446,6 +446,10 @@ pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRo
 `dataclasses.replace(cfg, model="other")` to derive variants, or `Agent.from_config(cfg)`
 to construct an agent from one.
 
+`await agent.discover_context_window()` asks llama.cpp (`/props`) or Ollama (`/api/show`)
+which context window the model is served with and stores it in
+`agent.served_context_window` (None when the server does not say).
+
 ## Logging
 
 coreloop logs through the standard `logging` module and adds no handlers. Logger names

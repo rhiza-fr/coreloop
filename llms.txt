@@ -145,6 +145,7 @@ In `core`: `[config.mcp.servers.<name>]` with `command`/`args`/`env`/`cwd` (stdi
 
 - Profiles: `~/.coreloop.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment; `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
 - `AgentConfig`: dataclass of the constructor fields except hooks and backend; `dataclasses.replace(cfg, model=...)`.
+- `await agent.discover_context_window()`: sets `agent.served_context_window` from llama.cpp `/props` or Ollama `/api/show` (None if the server does not say).
 - `Message`: `role`, `content`, `attachments` (`ImagePart.from_path/from_url`), `tool_calls`, `tool_call_id`, `name`, `reasoning` (not sent back), `partial`, `usage`, `model`, `duration`, `meta` (never sent), `is_error`/`data` (tool messages, never sent).
 - `save_messages(messages, path)` / `load_messages(path)`: JSONL history. `read_trace(path)`: load a trace.
 - Loggers: `coreloop.agent`, `coreloop.api`, `coreloop.tools`, `coreloop.hooks`, `coreloop.mcp`; no handlers added.

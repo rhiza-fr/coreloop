@@ -250,6 +250,28 @@ def _default_header(agent: Agent) -> str:
     return header
 
 
+def _fmt_tokens(n: int) -> str:
+    """Compact token count (k = 1024) for the context display: 200 -> '0.2k', 65536 -> '64k'."""
+    k = n / 1024
+    if k >= 10:
+        return f"{round(k)}k"
+    return f"{k:.1f}k"
+
+
+def _context_label(agent: Agent) -> str:
+    """'[1.2k/64k] ' context-usage badge for the prompt, or '' when nothing is known.
+
+    Used is the last reply's prompt plus completion tokens (the history the next
+    request carries, give or take dropped reasoning; 0 before the first reply). The
+    window is what the server reported.
+    """
+    used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
+    window = getattr(agent, "served_context_window", None)
+    if window:
+        return f"[{_fmt_tokens(used)}/{_fmt_tokens(window)}] "
+    return f"[{_fmt_tokens(used)}] " if used else ""
+
+
 async def repl(
     agent: Agent,
     *,
@@ -282,12 +304,21 @@ async def repl(
 
     preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
     _herdr.report("idle")
+    probed_model: str | None = None
 
     try:
         while True:
+            # Ask the server for the window once per model (/model can switch it).
+            discover = getattr(agent, "discover_context_window", None)
+            if discover is not None and agent.model != probed_model:
+                probed_model = agent.model
+                await discover()
             try:
                 # reset=False leaves green on, so the typed text is green too.
-                user_input = typer.prompt(typer.style("You", fg="green", bold=True, reset=False))
+                label = _context_label(agent) + typer.style(
+                    "You", fg="green", bold=True, reset=False
+                )
+                user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break
