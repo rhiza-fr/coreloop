@@ -313,6 +313,60 @@ OPENAI_BACKEND: Backend = OpenAIBackend()
 """The default backend: OpenAI-compatible chat completions."""
 
 
+def _base_server_url(base_url: str) -> str:
+    """The server root behind an OpenAI base URL: *base_url* without a trailing ``/v1``."""
+    return base_url.rstrip("/").removesuffix("/v1")
+
+
+def _positive_int(resp: httpx.Response, *keys: str) -> int | None:
+    """The positive int at *keys* in a 200 JSON response, else None."""
+    if resp.status_code != 200:
+        return None
+    try:
+        node: Any = resp.json()
+    except ValueError:
+        return None
+    for key in keys:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, int) and node > 0 else None
+
+
+async def discover_context_window(
+    base_url: str,
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
+    timeout: float = 3.0,
+    client: httpx.AsyncClient | None = None,
+) -> int | None:
+    """The context window (tokens) the server runs *model* with, or None if it does not say.
+
+    Understands llama.cpp (``GET <root>/props``, ``default_generation_settings.n_ctx``)
+    and Ollama (``POST <root>/api/show``, ``serving_context_length``: the window a
+    request without ``num_ctx`` gets, which is every request on its OpenAI endpoint).
+    ``<root>`` is *base_url* without a trailing ``/v1``. The whole probe is bounded by
+    *timeout*; it never raises.
+    """
+    root = _base_server_url(base_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    owned = client is None
+    client = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout))
+    n_ctx: int | None = None
+    try:
+        async with asyncio.timeout(timeout):
+            resp = await client.get(f"{root}/props", headers=headers)
+            n_ctx = _positive_int(resp, "default_generation_settings", "n_ctx")
+            if n_ctx is None and model:
+                resp = await client.post(f"{root}/api/show", json={"model": model}, headers=headers)
+                n_ctx = _positive_int(resp, "serving_context_length")
+    except (httpx.HTTPError, TimeoutError) as exc:
+        logger.debug("Context window probe of %s failed: %s", root, exc)
+    finally:
+        if owned:
+            await client.aclose()
+    return n_ctx
+
+
 async def stream_chat(
     *,
     base_url: str,

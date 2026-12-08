@@ -333,7 +333,7 @@ def main(
                 agent.system = default_system(list(agent.tools.values()), agent_cfg.root)
             if prompt is not None:
                 return await once(agent, prompt, json_out=json_out)
-            header = f"profile={profile}  {_default_header(agent)}"
+            header = _default_header(agent, profile)
             await repl(agent, profile=raw, commands=commands, header=header)
             return True
 

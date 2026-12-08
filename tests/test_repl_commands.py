@@ -227,3 +227,18 @@ async def test_help_lists_commands_with_docstrings(
     assert "/bare\n" in out
     assert "More detail" not in out
     assert "Start a new conversation." not in out
+
+
+def test_header_colours_keys_and_skips_highlighting(tmp_path: Path):
+    from rich.console import Console
+
+    agent = _Agent(str(tmp_path))
+    agent.model = "qwen4-35B"
+    header = _run._default_header(cast("Any", agent), "p")
+    assert header.plain == "profile=p  model=qwen4-35B"
+    console = Console(force_terminal=True, color_system="truecolor", width=200)
+    with console.capture() as cap:
+        console.print(header, style="cyan", highlight=False)
+    out = cap.get()
+    assert "\x1b[38;2;176;128;80mmodel=\x1b[0m\x1b[36mqwen4-35B" in out  # orange key, plain value
+    assert "\x1b[35m" not in out  # no repr highlighting (magenta values)
