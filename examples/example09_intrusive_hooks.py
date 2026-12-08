@@ -11,7 +11,7 @@ Returning None at any point means "proceed normally".
 
 run this with
 
-uv run examples/example9_intrusive_hooks.py what files are in this project?
+uv run examples/example09_intrusive_hooks.py what files are in this project?
 (humor injected by claude)
 """
 
@@ -91,7 +91,7 @@ async def main(prompt: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python example9_intrusive_hooks.py <prompt>", file=sys.stderr)
+        print("Usage: python example09_intrusive_hooks.py <prompt>", file=sys.stderr)
         sys.exit(1)
     try:
         asyncio.run(main(" ".join(sys.argv[1:])))

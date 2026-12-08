@@ -7,7 +7,7 @@ prompt string (agent.ask("...")) always starts a fresh history.
 
 run this with
 
-uv run examples/example2_conversation.py
+uv run examples/example02_conversation.py
 """
 
 import asyncio

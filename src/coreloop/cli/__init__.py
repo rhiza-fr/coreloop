@@ -7,7 +7,10 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from pathlib import Path
 from typing import Any
 
-import typer
+try:
+    import typer
+except ImportError:
+    raise SystemExit('core needs the cli extra: pip install "coreloop[cli]"') from None
 
 from .. import __version__
 from .._logging import setup_logging

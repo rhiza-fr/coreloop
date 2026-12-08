@@ -169,11 +169,13 @@ dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "python-dotenv" },
-    { name = "rich" },
-    { name = "typer" },
 ]
 
 [package.optional-dependencies]
+cli = [
+    { name = "rich" },
+    { name = "typer" },
+]
 mcp = [
     { name = "mcp" },
 ]
@@ -183,6 +185,7 @@ web = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "coreloop", extra = ["cli"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -197,13 +200,14 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3.0" },
     { name = "pydantic", specifier = ">=2.0,<3" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
-    { name = "rich", specifier = ">=13.0.0" },
-    { name = "typer", specifier = ">=0.29.3" },
+    { name = "rich", marker = "extra == 'cli'", specifier = ">=13.0.0" },
+    { name = "typer", marker = "extra == 'cli'", specifier = ">=0.29.3" },
 ]
-provides-extras = ["web", "mcp"]
+provides-extras = ["cli", "web", "mcp"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "coreloop", extras = ["cli"] },
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },

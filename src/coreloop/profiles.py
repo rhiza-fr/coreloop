@@ -12,6 +12,7 @@ The special name "default" is the base -- every other profile inherits from it.
 """
 
 import functools
+import logging
 import os
 import re
 import tomllib
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from .config import AgentConfig
 
 from dotenv import load_dotenv
+
+logger = logging.getLogger("coreloop.profiles")
 
 _CONFIG_FILENAME = ".coreloop.toml"
 _TEMPLATE_RE = re.compile(r"\{\{(\w+)\}\}")
@@ -165,7 +168,8 @@ def resolve_profile(
 
     Merges [profiles.default] as base, then [profiles.<name>] on top.
     {{VAR_NAME}} in any string value is resolved from the environment.
-    Unknown keys (config, max_turns, searxng_url, ...) are silently ignored.
+    ``config`` and ``plugins`` are read by ``load_profile()`` callers; any other key that
+    is not an ``AgentConfig`` field logs a warning (usually a typo) and is ignored.
     """
     import dataclasses
 
@@ -173,6 +177,8 @@ def resolve_profile(
 
     raw = _interpolate_strings(load_profile(name, config_path=config_path))
     known = {f.name for f in dataclasses.fields(AgentConfig)}
+    if unknown := sorted(raw.keys() - known - {"config", "plugins"}):
+        logger.warning("Profile %r: unknown keys ignored: %s", name, ", ".join(unknown))
     filtered = {k: v for k, v in raw.items() if k in known}
     if isinstance(filtered.get("tools"), str):
         filtered["tools"] = [t.strip() for t in filtered["tools"].split(",") if t.strip()]

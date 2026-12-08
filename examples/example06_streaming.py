@@ -7,7 +7,7 @@ new characters each time.  Reasoning tokens are dimmed and prefixed with a
 
 run this with
 
-uv run examples/example6_streaming.py what files are in this project?
+uv run examples/example06_streaming.py what files are in this project?
 """
 
 import asyncio
@@ -60,7 +60,7 @@ async def main(prompt: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python example6_streaming.py <prompt>", file=sys.stderr)
+        print("Usage: python example06_streaming.py <prompt>", file=sys.stderr)
         sys.exit(1)
     try:
         asyncio.run(main(" ".join(sys.argv[1:])))

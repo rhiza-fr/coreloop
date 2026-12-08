@@ -2,8 +2,8 @@
 
 > A small async agent loop for any OpenAI-compatible API (Ollama by default). Python library `coreloop` and terminal agent `core`. The library adds no hidden system prompt; `core`'s default coding prompt is about 300 tokens. Python 3.12+.
 
-- Install: `pip install coreloop`; extras `coreloop[web]` (web_search, web_fetch via SearXNG), `coreloop[mcp]` (MCP servers as tools).
-- Default endpoint: `http://localhost:11434/v1`, model required (e.g. `qwen3.5:9b`).
+- Install: `pip install coreloop` (library); extras `coreloop[cli]` (the `core` CLI), `coreloop[web]` (web_search, web_fetch via SearXNG), `coreloop[mcp]` (MCP servers as tools).
+- Default endpoint: `http://localhost:11434/v1`, model required (e.g. `qwen3.5:9b`). `core`'s shipped default profile enables `read`, `ls`, `grep`.
 - An agent has exactly the tools you pass; nothing is included implicitly.
 - `bash` and `python` (code mode) are not sandboxes.
 
