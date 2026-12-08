@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import typer
 from rich.console import Console
+from rich.text import Text
 
 from ..agent import Agent
 from ..hooks import MaxTurnsHook
@@ -242,12 +243,42 @@ def _describe(cmds: Mapping[str, Command]) -> list[tuple[str, str]]:
     return [(name, (inspect.getdoc(fn) or "").split("\n", 1)[0]) for name, fn in cmds.items()]
 
 
-def _default_header(agent: Agent) -> str:
-    header = f"model={agent.model}"
+def _default_header(agent: Agent, profile: str | None = None) -> Text:
+    """The `[profile=...]  model=...  tools=...  root=...` status line, keys greyed orange."""
+    pairs = [("profile", profile)] if profile else []
+    pairs.append(("model", agent.model))
     if agent.tools:
-        root = Path(agent.root or os.getcwd()).resolve()
-        header += f"  tools={','.join(agent.tools)}  root={root}"
+        pairs.append(("tools", ",".join(agent.tools)))
+        pairs.append(("root", str(Path(agent.root or os.getcwd()).resolve())))
+    header = Text()
+    for key, value in pairs:
+        if header:
+            header.append("  ")
+        header.append(f"{key}=", style="#b08050")  # greyed orange
+        header.append(value)
     return header
+
+
+def _fmt_tokens(n: int) -> str:
+    """Compact token count (k = 1024) for the context display: 200 -> '0.2k', 65536 -> '64k'."""
+    k = n / 1024
+    if k >= 10:
+        return f"{round(k)}k"
+    return f"{k:.1f}k"
+
+
+def _context_label(agent: Agent) -> str:
+    """'[1.2k/64k] ' context-usage badge for the prompt, or '' when nothing is known.
+
+    Used is the last reply's prompt plus completion tokens (the history the next
+    request carries, give or take dropped reasoning; 0 before the first reply). The
+    window is what the server reported.
+    """
+    used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
+    window = getattr(agent, "served_context_window", None)
+    if window:
+        return f"[{_fmt_tokens(used)}/{_fmt_tokens(window)}] "
+    return f"[{_fmt_tokens(used)}] " if used else ""
 
 
 async def repl(
@@ -255,7 +286,7 @@ async def repl(
     *,
     profile: dict[str, Any] | None = None,
     commands: Mapping[str, Command | None] | None = None,
-    header: str | None = None,
+    header: str | Text | None = None,
 ) -> None:
     """Run the interactive REPL until the user quits (/quit, /exit, /q, Ctrl-D).
 
@@ -277,17 +308,26 @@ async def repl(
             return "\n".join(f"{name:<{width}}  {text}".rstrip() for name, text in rows)
 
         cmds["/help"] = help_
-    _console.print(header or _default_header(agent), style="cyan")
+    _console.print(header or _default_header(agent), style="cyan", highlight=False)
     _console.print(f"Commands: {'  '.join(['/quit', *cmds])}\n", style="bright_black")
 
     preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
     _herdr.report("idle")
+    probed_model: str | None = None
 
     try:
         while True:
+            # Ask the server for the window once per model (/model can switch it).
+            discover = getattr(agent, "discover_context_window", None)
+            if discover is not None and agent.model != probed_model:
+                probed_model = agent.model
+                await discover()
             try:
                 # reset=False leaves green on, so the typed text is green too.
-                user_input = typer.prompt(typer.style("You", fg="green", bold=True, reset=False))
+                label = _context_label(agent) + typer.style(
+                    "You", fg="green", bold=True, reset=False
+                )
+                user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break

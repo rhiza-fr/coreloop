@@ -106,7 +106,12 @@ that profile only.
 REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
 `/tools` to list the enabled tools and the others `--tools` can enable; `/help` to list
-the commands. `/model` and `/root` alone show the current value.
+the commands. `/model` and `/root` alone show the current value. The prompt shows context
+use as `[1.2k/64k] You:`: the last reply's prompt plus completion tokens over the window
+the server reports (llama.cpp `/props`, Ollama `/api/show`, asked once per model);
+`[1.2k] You:` when the server does not say. The window is set on the server: llama.cpp
+`-c`, Ollama a Modelfile `PARAMETER num_ctx` or `OLLAMA_CONTEXT_LENGTH` (its OpenAI
+endpoint ignores `num_ctx`).
 
 ## Tools
 

@@ -15,7 +15,7 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from .config import AgentConfig
 
-from ._api_client import OPENAI_BACKEND, Backend, stream_chat
+from ._api_client import OPENAI_BACKEND, Backend, discover_context_window, stream_chat
 from ._cache import make_cache
 from ._tool_execution import exec_tool
 from .events import (
@@ -140,6 +140,8 @@ class Agent:
         self.llm_timeout = llm_timeout
         self.hooks = as_hooks(hooks)
         self.llm_extra_body = llm_extra_body
+        # Context window (tokens) the server reported for the current model (discover_context_window()).
+        self.served_context_window: int | None = None
         # Retries for requests that fail before streaming (429/5xx, connection errors).
         self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
@@ -323,6 +325,18 @@ class Agent:
         Remove one with ``agent.tools.pop(name)``.
         """
         self.tools.update(_resolve_tools(tools, self.root))
+
+    async def discover_context_window(self) -> int | None:
+        """Ask the server which context window it runs this model with.
+
+        Sets and returns ``served_context_window`` (None when the server does not
+        say; llama.cpp and Ollama do). Never raises.
+        """
+        n_ctx = await discover_context_window(
+            self._base_url, api_key=self._api_key, model=self.model
+        )
+        self.served_context_window = n_ctx
+        return n_ctx
 
     @property
     def run_id(self) -> str:
@@ -664,6 +678,8 @@ class Agent:
         child = Agent(**kwargs)
         if "cache_dir" not in overrides:
             child._cache = self._cache
+        if "model" not in overrides and "base_url" not in overrides:
+            child.served_context_window = self.served_context_window
         return child
 
     def _link(self, parent: "Agent", call_id: str | None = None) -> None:
