@@ -301,3 +301,17 @@ async def test_exec_tool_non_object_args(args):
     _, res, _ = await exec_tool(_make_tc("t", args), agent)
     assert res.is_error
     assert "must be a JSON object" in res.content
+
+
+@pytest.mark.asyncio
+async def test_builtin_tool_failure_sets_is_error(tmp_path):
+    """A built-in tool's own failure (ToolError) is reported with is_error; normal output is not."""
+    from coreloop.tools.edit import make_edit_tool
+
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    tool = make_edit_tool(str(tmp_path))
+    agent = _make_agent(tool)
+    _, bad, _ = await exec_tool(_make_tc("edit", '{"path": "a.py", "old_text": "y", "new_text": "z"}'), agent)
+    assert bad.is_error and bad.content.startswith("Error: old_text not found")
+    _, good, _ = await exec_tool(_make_tc("edit", '{"path": "a.py", "old_text": "x", "new_text": "z"}'), agent)
+    assert not good.is_error

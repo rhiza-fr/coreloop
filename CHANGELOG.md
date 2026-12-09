@@ -29,6 +29,12 @@
 
 ### Fixed
 
+- **Built-in tool failures set `is_error`.** `read`, `ls`, `edit`, `write`, `grep`, `bash`,
+  `web_search` and `web_fetch` returned their own errors (`Error: old_text not found ...`)
+  as plain text, so `ToolEnd.result.is_error` and `ToolResult.is_error` were `False` and
+  hooks or event consumers had to match on the text. Called directly, the tools still
+  return a `str`.
+
 - **`bash` no longer hangs on children it leaves running.** The call returns when the
   shell exits, so `server &` no longer holds it until the child exits or `tool_timeout`.
   On Windows a timeout kills the whole process tree (`taskkill /T`); before, it killed

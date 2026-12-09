@@ -29,7 +29,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 
 from ..tool_registry import ToolInfo
-from ._shared import _make_tool_info, _resolve_safe_strict
+from ._shared import _fail, _make_tool_info, _resolve_safe_strict
 
 DEFAULT_DANGEROUS_PATTERNS: list[str] = [
     # rm -rf (any flag order/combo containing r or f) targeting the filesystem
@@ -100,7 +100,7 @@ def make_bash_tool(
         # --- dangerous command guard ---
         for pattern in _patterns:
             if pattern.search(command):
-                return f"Error: command matches blocked pattern ({pattern.pattern!r})"
+                return _fail(f"Error: command matches blocked pattern ({pattern.pattern!r})")
 
         # --- resolve working directory ---
         cwd = str(root_path)
@@ -108,7 +108,7 @@ def make_bash_tool(
             try:
                 cwd = _resolve_safe_strict(workdir, root_path)
             except ValueError as exc:
-                return f"Error: {exc}"
+                return _fail(f"Error: {exc}")
 
         # --- clamp timeout ---
         _timeout = min(int(timeout or default_timeout), max_timeout)
@@ -116,7 +116,7 @@ def make_bash_tool(
         # --- resolve bash executable ---
         executable = _resolve_bash()
         if executable is None:
-            return _bash_not_found_hint()
+            return _fail(_bash_not_found_hint())
 
         # --- spawn subprocess ---
         try:
@@ -131,9 +131,9 @@ def make_bash_tool(
                 preexec_fn=_preexec_setpgid if sys.platform != "win32" else None,
             )
         except FileNotFoundError:
-            return "Error: bash not found on PATH"
+            return _fail("Error: bash not found on PATH")
         except OSError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
 
         # Wait for the shell, not for EOF: children it leaves running, or that
         # survive a kill, keep the pipe open and would hold the call.
@@ -159,7 +159,7 @@ def make_bash_tool(
             if transport is not None:
                 transport.close()
         if timed_out:
-            return (
+            return _fail(
                 f"Error: command timed out after {_timeout}s. "
                 "Try increasing timeout or simplifying the command."
             )

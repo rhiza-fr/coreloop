@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
-from ._shared import _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
+from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
 
 
 def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
@@ -24,16 +24,16 @@ def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
         try:
             safe = _resolve_safe_strict(path, root_path)
         except ValueError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
 
         safe_path = Path(safe)
         if not safe_path.is_dir():
-            return f"Error: {path!r} is not a directory"
+            return _fail(f"Error: {path!r} is not a directory")
 
         try:
             entries = sorted(os.listdir(safe))
         except OSError as exc:
-            return f"Error: cannot list {path!r}: {exc}"
+            return _fail(f"Error: cannot list {path!r}: {exc}")
 
         lines: list[str] = []
         for name in entries[:max_entries]:

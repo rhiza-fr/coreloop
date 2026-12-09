@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
-from ._shared import _make_tool_info, _resolve_safe_strict
+from ._shared import _fail, _make_tool_info, _resolve_safe_strict
 
 
 def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float = 30.0) -> ToolInfo:
@@ -39,10 +39,10 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
         try:
             safe = _resolve_safe_strict(path, root_path)
         except ValueError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
 
         if after_context is not None and after_context < 0:
-            return "Error: after_context must be >= 0"
+            return _fail("Error: after_context must be >= 0")
 
         cmd = ["rg", "-n", "--with-filename", "-e", pattern]
         if file_type:
@@ -64,17 +64,17 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
             except TimeoutError:
                 proc.kill()
                 await proc.communicate()
-                return f"Error: grep timed out after {search_timeout} seconds"
+                return _fail(f"Error: grep timed out after {search_timeout} seconds")
         except FileNotFoundError:
-            return "Error: 'rg' (ripgrep) not found on PATH. Install it from https://github.com/BurntSushi/ripgrep or via your package manager (e.g. 'apt install ripgrep', 'brew install ripgrep')."
+            return _fail("Error: 'rg' (ripgrep) not found on PATH. Install it from https://github.com/BurntSushi/ripgrep or via your package manager (e.g. 'apt install ripgrep', 'brew install ripgrep').")
         except OSError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
 
         if proc.returncode == 1:
             return "(no matches)"
         if proc.returncode not in (0, 1):
             err = stderr.decode("utf-8", errors="replace").strip()
-            return f"Error: rg exited {proc.returncode}: {err}"
+            return _fail(f"Error: rg exited {proc.returncode}: {err}")
 
         output = stdout.decode("utf-8", errors="replace")
         if len(output) > max_chars:

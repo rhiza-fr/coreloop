@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from .hooks import Deny, Rewrite, _safe_hook
 from .tool_registry import RunContext, ToolInfo
-from .types import ToolCall, ToolResult
+from .types import ToolCall, ToolError, ToolResult
 
 if TYPE_CHECKING:
     from .agent import Agent
@@ -210,4 +210,6 @@ async def run_tool(
     except Exception as exc:  # noqa: BLE001 -- tool failures are reported to the LLM, not raised
         logger.error("Tool '%s' raised %s: %s", info.name, type(exc).__name__, exc)
         return _error(f"Error in tool '{info.name}': {exc}")
-    return result if isinstance(result, ToolResult) else ToolResult(content=str(result))
+    if isinstance(result, ToolResult):
+        return result
+    return ToolResult(content=str(result), is_error=isinstance(result, ToolError))
