@@ -1,9 +1,12 @@
 """Tool execution -- argument validation, timeout handling, and error formatting."""
 
 import asyncio
+import contextlib
+import contextvars
 import inspect
 import json
 import logging
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -127,10 +130,40 @@ async def _call(info: ToolInfo, args: dict[str, Any]) -> Any:
     """Await an async tool; run a sync one in a worker thread."""
     if inspect.iscoroutinefunction(info.fn):
         return await info.fn(**args)
-    result = await asyncio.to_thread(info.fn, **args)
+    result = await _in_daemon_thread(info.fn, args)
     if inspect.isawaitable(result):  # a sync callable that returned a coroutine
         result = await result
     return result
+
+
+async def _in_daemon_thread(fn: Any, args: dict[str, Any]) -> Any:
+    """Run *fn* in a new daemon thread, like asyncio.to_thread.
+
+    asyncio.to_thread's executor threads are joined at shutdown, so a sync tool
+    abandoned on timeout would hold up interpreter exit until it returned.
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[Any] = loop.create_future()
+    ctx = contextvars.copy_context()
+
+    def settle(ok: bool, value: Any) -> None:
+        if future.done():  # cancelled by the timeout
+            return
+        if ok:
+            future.set_result(value)
+        else:
+            future.set_exception(value)
+
+    def target() -> None:
+        try:
+            ok, value = True, ctx.run(fn, **args)
+        except BaseException as exc:  # noqa: BLE001 -- handed to the awaiting task
+            ok, value = False, exc
+        with contextlib.suppress(RuntimeError):  # the loop closed while the tool ran
+            loop.call_soon_threadsafe(settle, ok, value)
+
+    threading.Thread(target=target, daemon=True).start()
+    return await future
 
 
 async def run_tool(
@@ -138,7 +171,7 @@ async def run_tool(
 ) -> ToolResult:
     """Validate arguments and execute a tool with timeout.
 
-    A sync tool runs in a worker thread; on timeout the thread is abandoned,
+    A sync tool runs in a daemon thread; on timeout the thread is abandoned,
     not killed, so it may still finish in the background.
     """
     allowed = set(info.parameters.get("properties", {}).keys())

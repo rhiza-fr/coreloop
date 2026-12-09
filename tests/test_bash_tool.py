@@ -9,6 +9,7 @@ ever executed -- these tests cannot harm the machine.
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
@@ -106,6 +107,28 @@ async def test_timeout_returns_error_not_hang(sandbox):
     bash = make_bash_tool(sandbox)
     result = await bash.fn(command="sleep 5", timeout=1)
     assert result.startswith("Error: command timed out after 1s")
+
+
+@requires_bash
+@pytest.mark.asyncio
+async def test_timeout_kills_the_commands_children(sandbox):
+    """The timeout ends the call even when the shell's children hold the output pipe."""
+    bash = make_bash_tool(sandbox)
+    t0 = time.monotonic()
+    result = await bash.fn(command="sleep 30; echo late", timeout=1)
+    assert result.startswith("Error: command timed out after 1s")
+    assert time.monotonic() - t0 < 10
+
+
+@requires_bash
+@pytest.mark.asyncio
+async def test_background_child_does_not_hold_the_call(sandbox):
+    """A command that leaves a child running returns when the shell exits."""
+    bash = make_bash_tool(sandbox)
+    t0 = time.monotonic()
+    result = await bash.fn(command="sleep 8 & echo started")
+    assert result == "started"
+    assert time.monotonic() - t0 < 6
 
 
 # -- workdir scoping ------------------------------------------------------------

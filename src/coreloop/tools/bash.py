@@ -15,10 +15,13 @@ Guardrails:
 *   The working directory is validated to stay inside the allowed root (this does
     NOT confine the command itself -- only its initial ``cwd``).
 *   Output is middle-truncated at a configurable char limit.
-*   Timeout kills the entire process group (Unix) or the process (Windows).
+*   Timeout kills the entire process group (Unix) or process tree (Windows).
+*   The call returns when the shell exits: children it leaves running (``cmd &``)
+    do not hold it, though what they print within a short grace period is kept.
 """
 
 import asyncio
+import contextlib
 import os
 import re
 import signal
@@ -41,6 +44,9 @@ DEFAULT_DANGEROUS_PATTERNS: list[str] = [
     r"chmod\s+777\s+/",
     r">\s*/dev/sda",
 ]
+
+_DRAIN_GRACE = 1.0  # seconds to keep reading output after the shell exits
+_KILL_GRACE = 5.0  # seconds to wait for a killed shell to exit
 
 
 def make_bash_tool(
@@ -120,19 +126,40 @@ def make_bash_tool(
                 cwd=cwd,
                 preexec_fn=_preexec_setpgid if sys.platform != "win32" else None,
             )
-            try:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_timeout)
-            except TimeoutError:
-                _kill_process_group(proc)
-                await proc.communicate()
-                return (
-                    f"Error: command timed out after {_timeout}s. "
-                    "Try increasing timeout or simplifying the command."
-                )
         except FileNotFoundError:
             return "Error: bash not found on PATH"
         except OSError as exc:
             return f"Error: {exc}"
+
+        # Wait for the shell, not for EOF: children it leaves running, or that
+        # survive a kill, keep the pipe open and would hold the call.
+        assert proc.stdout is not None
+        buf = bytearray()
+        reader = asyncio.create_task(_pump(proc.stdout, buf))
+        timed_out = False
+        try:
+            try:
+                await asyncio.wait_for(_exited(proc), timeout=_timeout)
+            except TimeoutError:
+                timed_out = True
+                await _kill_process_group(proc)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(_exited(proc), timeout=_KILL_GRACE)
+            await asyncio.wait({reader}, timeout=_DRAIN_GRACE)
+        finally:
+            reader.cancel()
+            if proc.returncode is None:  # cancelled: do not leave the command running
+                await _kill_process_group(proc)
+            # Stop reading from children still running; Process has no public close.
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+        if timed_out:
+            return (
+                f"Error: command timed out after {_timeout}s. "
+                "Try increasing timeout or simplifying the command."
+            )
+        stdout = bytes(buf)
 
         # --- decode with raw byte cap ---
         raw = stdout[:max_raw_bytes]
@@ -180,13 +207,43 @@ def _preexec_setpgid() -> None:
         setpgrp()
 
 
-def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+async def _exited(proc: asyncio.subprocess.Process) -> None:
+    """Wait until the shell has exited.
+
+    Not ``proc.wait()``: that also waits for the output pipe to close, which
+    children the shell leaves running keep open.
+    """
+    while proc.returncode is None:
+        await asyncio.sleep(0.05)
+
+
+async def _pump(stream: asyncio.StreamReader, buf: bytearray) -> None:
+    """Append everything read from *stream* to *buf* until EOF."""
+    while chunk := await stream.read(65536):
+        buf.extend(chunk)
+
+
+async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
     """Terminate the process group, falling back to SIGKILL after 2 s.
 
-    On Windows falls back to ``proc.kill()`` immediately.
+    On Windows kills the process tree with ``taskkill /T``: ``proc.kill()``
+    alone stops only Git Bash's launcher, leaving its ``bash.exe`` and the
+    command's processes running.
     """
     if sys.platform == "win32":
-        proc.kill()
+        with contextlib.suppress(OSError):
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/F",
+                "/T",
+                "/PID",
+                str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
         return
 
     try:

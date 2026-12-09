@@ -87,6 +87,10 @@ except BaseException:
 _send({"type": "done", "stdout": _buf.getvalue(), "error": _err})
 '''
 
+# Longest protocol line read from the script: a call's arguments, or the
+# script's whole output. asyncio's default of 64 KiB fails ordinary writes.
+_LINE_LIMIT = 64 * 1024 * 1024
+
 _DESCRIPTION = (
     "Run a Python script. Your other tools are available in it as Python functions "
     "that take keyword arguments and return the tool's result as a string; a failed "
@@ -128,6 +132,7 @@ def make_code_tool(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
+            limit=_LINE_LIMIT,
         )
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         stderr_task = asyncio.create_task(proc.stderr.read())

@@ -256,6 +256,44 @@ async def test_hook_error_propagates_from_any_hook():
 
 
 @pytest.mark.asyncio
+async def test_hook_error_on_one_call_cancels_the_others():
+    cancelled: list[str] = []
+
+    async def slow() -> str:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append("slow")
+            raise
+        return "never"
+
+    slow_tool = ToolInfo(
+        name="slow", description="", parameters={"type": "object", "properties": {}}, fn=slow
+    )
+
+    class Veto(AgentHooks):
+        async def on_before_tool(self, agent, name, args, call) -> ToolDecision:
+            if name == "echo":
+                await asyncio.sleep(0.05)  # let slow start first
+                raise HookError("vetoed")
+            return None
+
+    both = Message(
+        role="assistant",
+        tool_calls=[
+            ToolCall(id="a", function=FunctionCall(name="slow", arguments="{}")),
+            ToolCall(id="b", function=FunctionCall(name="echo", arguments="{}")),
+        ],
+    )
+    agent = Agent(
+        model="t", cache_dir=None, tools=[slow_tool, _echo_tool()], hooks=[Script(both), Veto()]
+    )
+    with pytest.raises(HookError, match="vetoed"):
+        await _drain(agent)
+    assert cancelled == ["slow"]
+
+
+@pytest.mark.asyncio
 async def test_noncritical_hook_exception_is_swallowed():
     class Broken(AgentHooks):
         async def on_after_turn(self, agent: Agent) -> None:

@@ -27,6 +27,19 @@
 - Examples 1 to 9 are renamed with a zero-padded number (`example01_minimal.py`) so they
   sort in order.
 
+### Fixed
+
+- **`bash` no longer hangs on children it leaves running.** The call returns when the
+  shell exits, so `server &` no longer holds it until the child exits or `tool_timeout`.
+  On Windows a timeout kills the whole process tree (`taskkill /T`); before, it killed
+  only Git Bash's launcher and waited for the command to finish anyway.
+- **A sync tool that times out no longer blocks exit.** Sync tools run in daemon threads;
+  an abandoned `asyncio.to_thread` worker held up `asyncio.run` until it returned.
+- **Code mode accepts tool calls and output over 64 KiB** (asyncio's default line limit),
+  such as `write` with a large file.
+- **A `HookError` in one parallel tool call cancels the others** instead of leaving them
+  running, holding the serial lock or a subprocess.
+
 ### Documentation
 
 - README is now a short landing page (why coreloop, CLI and library quick starts, feature

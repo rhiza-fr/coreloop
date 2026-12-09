@@ -172,6 +172,26 @@ async def test_run_tool_timeout():
 
 
 @pytest.mark.asyncio
+async def test_sync_tool_runs_in_a_daemon_thread():
+    """A sync tool abandoned on timeout must not hold up interpreter exit."""
+    import threading
+
+    def where() -> str:
+        return str(threading.current_thread().daemon)
+
+    assert (await run_tool(_make_tool("t", fn=where), {}, timeout=5.0)).content == "True"
+
+
+@pytest.mark.asyncio
+async def test_sync_tool_exception_is_caught():
+    def boom() -> str:
+        raise ValueError("kaboom")
+
+    result = await run_tool(_make_tool("t", fn=boom), {}, timeout=5.0)
+    assert result.is_error and "kaboom" in result.content
+
+
+@pytest.mark.asyncio
 async def test_run_tool_exception_is_caught():
     """An exception raised by the tool is caught and returned as an error string."""
 

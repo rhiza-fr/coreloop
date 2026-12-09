@@ -96,7 +96,7 @@ async def search(query: str, ctx: RunContext) -> ToolResult:
 agent = Agent(model="qwen3.5:9b", tools=[search])   # or tools=["search"]
 ```
 
-Schema is inferred from annotations (`str`, `int`, `float`, `bool`, `list[T]`, `dict`, `Optional[T]`, `Literal[...]`); the description and parameter descriptions come from the numpy-style docstring. Sync functions run in a worker thread. A `RunContext` parameter (agent, call, run_id, turn, usage) is left out of the schema. `@tool(parallel_safe=False)` serialises calls; `@tool(name=, description=, allow_override=True)`.
+Schema is inferred from annotations (`str`, `int`, `float`, `bool`, `list[T]`, `dict`, `Optional[T]`, `Literal[...]`); the description and parameter descriptions come from the numpy-style docstring. Sync functions run in a daemon thread. A `RunContext` parameter (agent, call, run_id, turn, usage) is left out of the schema. `@tool(parallel_safe=False)` serialises calls; `@tool(name=, description=, allow_override=True)`.
 
 ## Hooks
 

@@ -764,7 +764,17 @@ class Agent:
     async def _run_tools(self, calls: Sequence[ToolCall]) -> AsyncIterator[Event]:
         for tc in calls:
             yield self._emit(ToolStart(run_id=self._run_id, turn=self._turn_index, call=tc))
-        results = await asyncio.gather(*[exec_tool(tc, self) for tc in calls])
+        tasks = [asyncio.ensure_future(exec_tool(tc, self)) for tc in calls]
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            # A call raised (HookError) or the run was cancelled: stop the other
+            # calls and wait for their cleanup, so none runs on holding the
+            # serial lock or a subprocess.
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         for tc, result, tool_duration in results:
             tool_msg = Message(
                 role="tool",

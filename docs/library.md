@@ -195,8 +195,8 @@ async def read_env(name: str) -> str: ...
 The decorated object is both a `ToolInfo` and directly callable (`await my_tool(...)`
 works alongside registration).
 
-**Sync tools.** A plain `def` works too; it runs in a worker thread so it does not block
-the loop. On timeout the thread is abandoned, not killed.
+**Sync tools.** A plain `def` works too; it runs in a daemon thread so it does not block
+the loop. On timeout the thread is abandoned, not killed, and does not keep the process from exiting.
 
 **Run context.** Annotate a parameter as `RunContext` to receive the run: it is left out of
 the schema and filled in by the agent.
