@@ -26,7 +26,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
         Parameters
         ----------
         path :
-            Relative or absolute path to the file.
+            Path to the file, relative to the root or absolute inside it.
         old_text :
             Exact text to replace, including indentation. It must appear exactly once in the file.
         new_text :

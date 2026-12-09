@@ -92,11 +92,12 @@ _send({"type": "done", "stdout": _buf.getvalue(), "error": _err})
 _LINE_LIMIT = 64 * 1024 * 1024
 
 _DESCRIPTION = (
-    "Run a Python script. Your other tools are available in it as Python functions "
-    "that take keyword arguments and return the tool's result as a string; a failed "
+    "Run a Python script that can call your other tools.\n\n"
+    "Your other tools are available in it as Python functions that take keyword arguments and return the tool's result as a string; a failed "
     "call raises ToolError. Only what the script prints is returned to you, so print "
     "the results you need. Use this to chain many tool calls, loop over items, or "
-    "filter and combine results in one step."
+    "filter and combine results in one step. Each call runs in a new process in the "
+    "project root, so variables do not carry over."
 )
 
 

@@ -20,16 +20,17 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
     ) -> str:
         """Use this to find where a pattern, symbol, or string appears across files. Faster than reading files one by one.
 
-        Matches are printed as ``path:line:text``; pass the line number to ``read``'s ``offset``.
+        Uses ripgrep: skips hidden files and files ignored by .gitignore. Matches are
+        printed as ``path:line:text``; pass the line number to ``read``'s ``offset``.
 
         Parameters
         ----------
         pattern :
-            Regular expression to search for.
+            Regular expression to search for (ripgrep syntax, case-sensitive).
         path :
-            Directory or file to search in (relative to root).
+            Directory or file to search in, relative to the root or absolute inside it.
         file_type :
-            Restrict search to files of this type (e.g. ``py``, ``js``, ``ts``).
+            Only search files of this ripgrep type (e.g. ``py``, ``js``, ``ts``).
         after_context :
             Number of lines to show after each match.
         files_with_matches :
@@ -43,7 +44,7 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
         if after_context is not None and after_context < 0:
             return "Error: after_context must be >= 0"
 
-        cmd = ["rg", "-n", "-e", pattern]
+        cmd = ["rg", "-n", "--with-filename", "-e", pattern]
         if file_type:
             cmd += ["--type", file_type]
         if after_context is not None:

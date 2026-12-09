@@ -117,7 +117,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         url: str,
         extract_mode: Literal["markdown", "raw", "metadata"] = "markdown",
     ) -> str:
-        """Use this to read a specific web page when you already have its URL.
+        """Use this to read a specific web page when you already have its URL. Long pages are cut off.
 
         Parameters
         ----------

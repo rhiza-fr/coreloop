@@ -21,7 +21,7 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
         Parameters
         ----------
         path :
-            Relative or absolute path to the file.
+            Path to the file, relative to the root or absolute inside it.
         content :
             The complete new content of the file.
         """

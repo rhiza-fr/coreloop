@@ -15,16 +15,19 @@ def make_read_tool(
     root_path = Path(root).resolve()
 
     async def read(path: str, offset: int = 1, limit: int = max_lines) -> str:
-        """Use this to read a file's contents. For large files, page through sections with offset and limit.
+        """Use this to read a text file. Returns the lines as they are, without line numbers.
+
+        For large files, page through sections with offset and limit. Returns nothing
+        when offset is past the end of the file.
 
         Parameters
         ----------
         path :
-            Relative or absolute path to the file.
+            Path to the file, relative to the root or absolute inside it.
         offset :
             Line number to start reading from (1-based).
         limit :
-            Maximum number of lines to return (default 100).
+            Maximum number of lines to return.
         """
         try:
             safe = _resolve_safe_strict(path, root_path)
@@ -71,4 +74,8 @@ def make_read_tool(
             result += f"\n[Truncated: showing lines {_offset + 1}-{_offset + _limit}. Call again with offset={_offset + _limit + 1} to continue.]"
         return result
 
-    return _make_tool_info(read)
+    info = _make_tool_info(read)
+    info.parameters["properties"]["limit"]["description"] = (
+        f"Maximum number of lines to return (at most {max_lines})."
+    )
+    return info

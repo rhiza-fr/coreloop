@@ -12,12 +12,14 @@ def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
     root_path = Path(root).resolve()
 
     async def ls(path: str = ".") -> str:
-        """Use this to explore directory contents before reading or editing files.
+        """Use this to list a directory before reading or editing files. Not recursive.
+
+        One entry per line: subdirectories end in /, files show their size.
 
         Parameters
         ----------
         path :
-            Relative or absolute path to the directory.
+            Path to the directory, relative to the root or absolute inside it.
         """
         try:
             safe = _resolve_safe_strict(path, root_path)

@@ -16,7 +16,7 @@ All file tools reject path traversal and are scoped to `root`.
 | `ls` | List a directory |
 | `edit` | Replace an exact string in a file; fails on ambiguous matches; keeps LF or CRLF line endings |
 | `write` | Create a file or replace its whole content (atomic); creates parent directories |
-| `grep` | Regex search via `rg`, results as `path:line:text`; supports `type`, `after_context`, `files_with_matches` |
+| `grep` | Regex search via `rg`, skips hidden and `.gitignore`d files, results as `path:line:text`; supports `file_type`, `after_context`, `files_with_matches` |
 | `bash` | Run arbitrary shell commands via `bash -c` (Git Bash on Windows, never WSL); kills the entire process group (Unix) or process tree (Windows) on timeout; returns when the shell exits, even if it left children running |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
 

@@ -57,3 +57,28 @@ def test_default_system_accepts_tool_without_description(tmp_path):
     assert tools is not None
     tools[0].description = ""
     assert "- read: \n" in default_system(tools, str(tmp_path))
+
+
+def test_default_system_without_tools_says_so(tmp_path):
+    system = default_system([], str(tmp_path))
+    assert "You have no tools" in system
+    assert "Rules:" not in system
+
+
+def test_default_system_read_only_tools_omit_change_rules(tmp_path):
+    system = default_system(build_tools("read,ls,grep", str(tmp_path)), str(tmp_path))
+    assert "Make changes only with tool calls" not in system
+    assert "CLAUDE.md" in system
+    assert "\n\n-" not in system  # no empty rules block
+
+
+def test_default_system_web_tools_omit_file_rules(tmp_path):
+    from coreloop.tool_registry import ToolInfo
+
+    async def fn() -> str:
+        return ""
+
+    probe = ToolInfo(name="probe", description="Probe.", parameters={}, fn=fn)
+    system = default_system([probe], str(tmp_path))
+    assert "CLAUDE.md" not in system and "Make changes" not in system
+    assert system.endswith("- When the task is done, reply with a short summary.")

@@ -83,14 +83,17 @@ def make_bash_tool(
     ) -> str:
         """Run a shell command with bash and return its combined stdout and stderr.
 
-        Very long output is shortened in the middle.
+        Each call starts a new shell, so cd and variables do not carry over. On Windows
+        this is Git Bash: use Unix syntax. A non-zero exit is reported on the first line
+        as "Exit code: N". Commands get no input (stdin is empty). Very long output is
+        shortened in the middle.
 
         Parameters
         ----------
         command :
             Shell command to run.
         timeout :
-            Seconds before the command is killed (at most 300).
+            Seconds before the command is killed.
         workdir :
             Directory to run the command in, inside the project root. Defaults to the root.
         """
@@ -121,6 +124,7 @@ def make_bash_tool(
                 executable,
                 "-c",
                 command,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 cwd=cwd,
@@ -188,7 +192,11 @@ def make_bash_tool(
 
         return output.rstrip("\n")
 
-    return _make_tool_info(bash, parallel_safe=False)
+    info = _make_tool_info(bash, parallel_safe=False)
+    info.parameters["properties"]["timeout"]["description"] = (
+        f"Seconds before the command is killed (at most {max_timeout})."
+    )
+    return info
 
 
 # ---------------------------------------------------------------------------

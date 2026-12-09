@@ -63,6 +63,15 @@ async def test_finds_pattern_in_files(sandbox):
 
 @requires_rg
 @pytest.mark.asyncio
+async def test_single_file_matches_include_path(sandbox):
+    """Searching one file still prints path:line:text, as the description says."""
+    grep = make_grep_tool(sandbox)
+    result = await grep.fn(pattern="hello", path="alpha.py")
+    assert "alpha.py:1:def hello():" in result
+
+
+@requires_rg
+@pytest.mark.asyncio
 async def test_no_matches_returns_sentinel(sandbox):
     """A pattern with no matches returns the '(no matches)' sentinel."""
     grep = make_grep_tool(sandbox)
