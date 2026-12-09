@@ -72,6 +72,16 @@ async def test_single_file_matches_include_path(sandbox):
 
 @requires_rg
 @pytest.mark.asyncio
+async def test_paths_are_relative_to_root(sandbox):
+    """Match paths are root-relative with forward slashes, from the root or a subdirectory."""
+    grep = make_grep_tool(sandbox)
+    for path in (".", "sub", str(Path(sandbox) / "sub")):
+        result = await grep.fn(pattern="world", path=path, file_type="py")
+        assert result.splitlines() == ["sub/gamma.py:1:def world():"]
+
+
+@requires_rg
+@pytest.mark.asyncio
 async def test_no_matches_returns_sentinel(sandbox):
     """A pattern with no matches returns the '(no matches)' sentinel."""
     grep = make_grep_tool(sandbox)
