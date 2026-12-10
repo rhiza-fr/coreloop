@@ -216,7 +216,8 @@ async def search(query: str, ctx: RunContext) -> ToolResult:
 
 **Structured results.** Return a `ToolResult` instead of a string: `content` is what the
 LLM sees, `data` stays on the tool message for your code, and `is_error` flags failure.
-Validation errors, timeouts and exceptions set `is_error` too. Both are on the tool
+Validation errors, timeouts, exceptions and the built-in tools' own failures (such as
+`edit` not finding its text) set `is_error` too. Both are on the tool
 `Message` and the `ToolEnd` event; neither is sent to the API.
 
 **Concurrency.** Tool calls from one LLM turn run in parallel. Pass
