@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
-from ._shared import _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
+from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
 
 
 def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
@@ -26,7 +26,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
         Parameters
         ----------
         path :
-            Relative or absolute path to the file.
+            Path to the file, relative to the root or absolute inside it.
         old_text :
             Exact text to replace, including indentation. It must appear exactly once in the file.
         new_text :
@@ -36,7 +36,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
             try:
                 safe = _resolve_safe(path, root_path)
             except ValueError as exc:
-                return f"Error: {exc}"
+                return _fail(f"Error: {exc}")
             if not Path(safe).exists():
                 try:
                     Path(safe).parent.mkdir(parents=True, exist_ok=True)
@@ -52,22 +52,22 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
                         tmp_path = tmp.name
                     os.replace(tmp_path, safe)
                 except OSError as exc:
-                    return f"Error: cannot create {path!r}: {exc}"
+                    return _fail(f"Error: cannot create {path!r}: {exc}")
                 return f"Created {path!r}"
             # file exists and old_text is empty -- fall through to the empty-file check below
         else:
             try:
                 safe = _resolve_safe_strict(path, root_path)
             except ValueError as exc:
-                return f"Error: {exc}"
+                return _fail(f"Error: {exc}")
 
         try:
             file_size = Path(safe).stat().st_size
         except OSError as exc:
-            return f"Error: cannot stat {path!r}: {exc}"
+            return _fail(f"Error: cannot stat {path!r}: {exc}")
 
         if file_size > max_bytes:
-            return (
+            return _fail(
                 f"Error: {path!r} is too large to edit "
                 f"({_fmt_size(file_size)} > {_fmt_size(max_bytes)})"
             )
@@ -79,9 +79,9 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
         try:
             content = await asyncio.to_thread(_read_all)
         except UnicodeDecodeError:
-            return f"Error: {path!r} contains non-UTF-8 bytes; cannot edit"
+            return _fail(f"Error: {path!r} contains non-UTF-8 bytes; cannot edit")
         except OSError as exc:
-            return f"Error: cannot read {path!r}: {exc}"
+            return _fail(f"Error: cannot read {path!r}: {exc}")
 
         # Match and write a CRLF file in LF form, then restore its line endings.
         crlf = "\r\n" in content and "\n" not in content.replace("\r\n", "")
@@ -92,7 +92,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
 
         if not old_text:
             if content:
-                return (
+                return _fail(
                     f"Error: {path!r} already has content. "
                     "Pass old_text with the exact text to replace. "
                     "Empty old_text only works for creating new files. "
@@ -101,14 +101,14 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
             idx = 0
         else:
             if old_text not in content:
-                return f"Error: old_text not found in {path!r}"
+                return _fail(f"Error: old_text not found in {path!r}")
 
             count = content.count(old_text)
 
             if count == 1:
                 idx = content.find(old_text)
             else:
-                return (
+                return _fail(
                     f"Error: old_text {old_text!r} appears {count} times in "
                     f"{path!r}. Use a longer, unique excerpt as old_text."
                 )
@@ -136,7 +136,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
-            return f"Error: cannot write {path!r}: {exc}"
+            return _fail(f"Error: cannot write {path!r}: {exc}")
 
         return f"Replaced 1 occurrence in {path!r}"
 

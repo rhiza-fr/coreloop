@@ -36,7 +36,7 @@ import asyncio
 from coreloop import Agent, Message
 
 agent = Agent(
-    model="gpt-4o-mini",
+    model="gpt-5-mini",
     base_url="https://api.openai.com/v1",
     api_key="sk-...",
     tools=["read", "ls", "grep"],
@@ -195,8 +195,8 @@ async def read_env(name: str) -> str: ...
 The decorated object is both a `ToolInfo` and directly callable (`await my_tool(...)`
 works alongside registration).
 
-**Sync tools.** A plain `def` works too; it runs in a worker thread so it does not block
-the loop. On timeout the thread is abandoned, not killed.
+**Sync tools.** A plain `def` works too; it runs in a daemon thread so it does not block
+the loop. On timeout the thread is abandoned, not killed, and does not keep the process from exiting.
 
 **Run context.** Annotate a parameter as `RunContext` to receive the run: it is left out of
 the schema and filled in by the agent.
@@ -216,7 +216,8 @@ async def search(query: str, ctx: RunContext) -> ToolResult:
 
 **Structured results.** Return a `ToolResult` instead of a string: `content` is what the
 LLM sees, `data` stays on the tool message for your code, and `is_error` flags failure.
-Validation errors, timeouts and exceptions set `is_error` too. Both are on the tool
+Validation errors, timeouts, exceptions and the built-in tools' own failures (such as
+`edit` not finding its text) set `is_error` too. Both are on the tool
 `Message` and the `ToolEnd` event; neither is sent to the API.
 
 **Concurrency.** Tool calls from one LLM turn run in parallel. Pass
@@ -437,8 +438,9 @@ answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", con
 `Agent.from_profile("openai")` reads the same `~/.coreloop.toml` profiles as `core`; the
 file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
-`tools`. Unknown keys are silently ignored. The shipped `src/coreloop/.coreloop.toml` includes
-pre-configured profiles for Ollama, OpenAI, Groq, DeepSeek, Together, and OpenRouter.
+`tools`. An unknown key logs a warning on `coreloop.profiles` and is ignored. The shipped
+`src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai` profiles, and commented-out
+ones for OpenRouter, Groq, DeepSeek and Together.
 
 `resolve_profile("openai")` returns that `AgentConfig` without building an agent.
 
@@ -454,7 +456,8 @@ which context window the model is served with and stores it in
 
 coreloop logs through the standard `logging` module and adds no handlers. Logger names
 are stable: `coreloop.agent` (run loop), `coreloop.api` (HTTP requests, retries),
-`coreloop.tools` (tool execution), `coreloop.hooks` (swallowed hook errors). Configure
+`coreloop.tools` (tool execution), `coreloop.hooks` (swallowed hook errors), `coreloop.mcp`
+(MCP sessions), `coreloop.profiles` (unknown profile keys). Configure
 them like any other logger:
 
 ```python

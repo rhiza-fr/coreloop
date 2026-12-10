@@ -96,7 +96,7 @@ async def search(query: str, ctx: RunContext) -> ToolResult:
 agent = Agent(model="qwen3.5:9b", tools=[search])   # or tools=["search"]
 ```
 
-Schema is inferred from annotations (`str`, `int`, `float`, `bool`, `list[T]`, `dict`, `Optional[T]`, `Literal[...]`); the description and parameter descriptions come from the numpy-style docstring. Sync functions run in a worker thread. A `RunContext` parameter (agent, call, run_id, turn, usage) is left out of the schema. `@tool(parallel_safe=False)` serialises calls; `@tool(name=, description=, allow_override=True)`.
+Schema is inferred from annotations (`str`, `int`, `float`, `bool`, `list[T]`, `dict`, `Optional[T]`, `Literal[...]`); the description and parameter descriptions come from the numpy-style docstring. Sync functions run in a daemon thread. A `RunContext` parameter (agent, call, run_id, turn, usage) is left out of the schema. `@tool(parallel_safe=False)` serialises calls; `@tool(name=, description=, allow_override=True)`.
 
 ## Hooks
 
@@ -148,5 +148,5 @@ In `core`: `[config.mcp.servers.<name>]` with `command`/`args`/`env`/`cwd` (stdi
 - `await agent.discover_context_window()`: sets `agent.served_context_window` from llama.cpp `/props` or Ollama `/api/show` (None if the server does not say).
 - `Message`: `role`, `content`, `attachments` (`ImagePart.from_path/from_url`), `tool_calls`, `tool_call_id`, `name`, `reasoning` (not sent back), `partial`, `usage`, `model`, `duration`, `meta` (never sent), `is_error`/`data` (tool messages, never sent).
 - `save_messages(messages, path)` / `load_messages(path)`: JSONL history. `read_trace(path)`: load a trace.
-- Loggers: `coreloop.agent`, `coreloop.api`, `coreloop.tools`, `coreloop.hooks`, `coreloop.mcp`; no handlers added.
+- Loggers: `coreloop.agent`, `coreloop.api`, `coreloop.tools`, `coreloop.hooks`, `coreloop.mcp`, `coreloop.profiles`; no handlers added.
 - Retries: 429/5xx/connection errors before streaming, `max_retries` (default 2), honours Retry-After.

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from ..tool_registry import ToolInfo, _context_param, _infer_parameters, parse_docstring
+from ..types import ToolError
 
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
 
@@ -43,6 +44,11 @@ def _resolve_safe_strict(requested: str, root: "Path | str") -> str:
     if not os.path.exists(resolved):
         raise ValueError(f"path does not exist: {requested!r}")
     return resolved
+
+
+def _fail(text: str) -> ToolError:
+    """A tool's own failure: still a str, but reported with is_error set."""
+    return ToolError(text)
 
 
 def _fmt_size(size: float) -> str:

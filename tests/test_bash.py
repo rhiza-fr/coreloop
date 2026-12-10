@@ -172,19 +172,28 @@ def test_preexec_setpgid_calls_setpgrp_when_available():
     mock_setpgrp.assert_called_once()
 
 
-def test_kill_process_group_windows_calls_proc_kill():
-    """On Windows the function falls back to proc.kill() directly."""
-    from unittest.mock import MagicMock
+@pytest.mark.asyncio
+async def test_kill_process_group_windows_kills_the_tree():
+    """On Windows the function runs taskkill /T on the process, then proc.kill()."""
+    from unittest.mock import AsyncMock, MagicMock
 
     from coreloop.tools.bash import _kill_process_group
 
     proc = MagicMock()
-    with patch("sys.platform", "win32"):
-        _kill_process_group(proc)
+    proc.pid = 1234
+    killer = MagicMock()
+    killer.wait = AsyncMock(return_value=0)
+    with (
+        patch("sys.platform", "win32"),
+        patch("asyncio.create_subprocess_exec", AsyncMock(return_value=killer)) as spawn,
+    ):
+        await _kill_process_group(proc)
+    assert spawn.call_args.args == ("taskkill", "/F", "/T", "/PID", "1234")
     proc.kill.assert_called_once()
 
 
-def test_kill_process_group_unix_sends_sigterm():
+@pytest.mark.asyncio
+async def test_kill_process_group_unix_sends_sigterm():
     """On Unix the function sends SIGTERM to the process group."""
     import signal as _signal
     from unittest.mock import MagicMock
@@ -199,12 +208,13 @@ def test_kill_process_group_unix_sends_sigterm():
         patch("os.killpg", create=True) as mock_killpg,
         patch("threading.Timer") as mock_timer,
     ):
-        _kill_process_group(proc)
+        await _kill_process_group(proc)
     mock_killpg.assert_called_once_with(5678, _signal.SIGTERM)
     mock_timer.assert_called_once()
 
 
-def test_kill_process_group_unix_falls_back_on_os_error():
+@pytest.mark.asyncio
+async def test_kill_process_group_unix_falls_back_on_os_error():
     """An OSError from os.getpgid causes fallback to proc.kill()."""
     from unittest.mock import MagicMock
 
@@ -216,7 +226,7 @@ def test_kill_process_group_unix_falls_back_on_os_error():
         patch("sys.platform", "linux"),
         patch("os.getpgid", side_effect=OSError("no such process"), create=True),
     ):
-        _kill_process_group(proc)
+        await _kill_process_group(proc)
     proc.kill.assert_called_once()
 
 
@@ -236,3 +246,23 @@ def test_preexec_setpgid_no_op_when_setpgrp_absent():
             # setattr, not assignment: os.setpgrp does not exist on Windows,
             # so a direct attribute write fails type checking there.
             setattr(_os, "setpgrp", original)  # noqa: B010
+
+
+@requires_bash
+@pytest.mark.asyncio
+async def test_command_gets_empty_stdin(sandbox):
+    """stdin is /dev/null, so a command reading input never takes the REPL's input."""
+    import asyncio
+
+    real = asyncio.create_subprocess_exec
+    seen: dict = {}
+
+    async def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return await real(*args, **kwargs)
+
+    bash = make_bash_tool(sandbox)
+    with patch("asyncio.create_subprocess_exec", spy):
+        result = await bash.fn(command="cat; echo done", timeout=10)
+    assert seen["stdin"] == asyncio.subprocess.DEVNULL
+    assert result == "done"

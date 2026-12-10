@@ -107,6 +107,24 @@ async def test_hooks_apply_to_script_calls():
 
 
 @pytest.mark.asyncio
+async def test_script_calls_take_large_arguments():
+    async def size(text: str) -> str:
+        return str(len(text))
+
+    tool = ToolInfo(
+        name="size",
+        description="Length.",
+        parameters={"type": "object", "properties": {"text": {"type": "string"}}},
+        fn=size,
+    )
+    code = "print(size(text='x' * 200_000))"
+    agent = Agent(model="t", tools=[tool, "python"], hooks=Script(_run_script(code)))
+    msg = await _result(agent)
+    assert msg.content == "200000\n"
+    assert not msg.is_error
+
+
+@pytest.mark.asyncio
 async def test_tool_functions_have_signatures_and_docs():
     code = "import inspect\nprint(inspect.signature(add))\nprint(add.__doc__)"
     agent = Agent(model="t", tools=[_add_tool(), "python"], hooks=Script(_run_script(code)))

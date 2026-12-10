@@ -2,11 +2,23 @@
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-10
+
 ### Breaking
 
 - **The `core` CLI is behind the `cli` extra.** `typer` and `rich` are no longer installed
   with the library: install `coreloop[cli]` (or `uv tool install "coreloop[cli]"`) for
   `core`. Without it, `core` exits with that hint.
+
+### Added
+
+- **The REPL prompt shows context usage** as `[used/window] You:`: used is the last
+  reply's prompt plus completion tokens, window is what the server serves the model with.
+  `Agent.discover_context_window()` asks llama.cpp (`/props`) or Ollama (`/api/show`)
+  and stores it in `served_context_window` (None for other servers); forks inherit it
+  unless they change model or endpoint. `coreloop._api_client.discover_context_window()`
+  is the standalone probe. The REPL header colours its keys and `repl(header=)` accepts a
+  Rich `Text`.
 
 ### Changed
 
@@ -17,8 +29,34 @@
   Groq, DeepSeek, Together and OpenRouter profiles are commented-out templates.
 - **An unknown profile key logs a warning** (logger `coreloop.profiles`) instead of being
   ignored silently, so a typo such as `tool_timout` shows up.
+- **`grep` prints match paths relative to the root** (`src/pkg/mod.py:13:...`, `/`
+  separators) instead of repeating the absolute path on every line, and a single-file
+  search also prints `path:line:text`. Code that parses `grep` output sees the new format.
+- **Tool descriptions and the default system prompt are precise.** Descriptions state
+  output formats and the configured limits; `default_system()` gives a short prompt with
+  no tools, and adds the change-with-tools and read-`CLAUDE.md` rules only when a tool
+  can change or read files. `bash` gives commands an empty stdin.
 - Examples 1 to 9 are renamed with a zero-padded number (`example01_minimal.py`) so they
   sort in order.
+
+### Fixed
+
+- **Built-in tool failures set `is_error`.** `read`, `ls`, `edit`, `write`, `grep`, `bash`,
+  `web_search` and `web_fetch` returned their own errors (`Error: old_text not found ...`)
+  as plain text, so `ToolEnd.result.is_error` and `ToolResult.is_error` were `False` and
+  hooks or event consumers had to match on the text. They now return `ToolError`
+  (`coreloop.types`, a `str` subclass), so called directly they still return a `str`.
+
+- **`bash` no longer hangs on children it leaves running.** The call returns when the
+  shell exits, so `server &` no longer holds it until the child exits or `tool_timeout`.
+  On Windows a timeout kills the whole process tree (`taskkill /T`); before, it killed
+  only Git Bash's launcher and waited for the command to finish anyway.
+- **A sync tool that times out no longer blocks exit.** Sync tools run in daemon threads;
+  an abandoned `asyncio.to_thread` worker held up `asyncio.run` until it returned.
+- **Code mode accepts tool calls and output over 64 KiB** (asyncio's default line limit),
+  such as `write` with a large file.
+- **A `HookError` in one parallel tool call cancels the others** instead of leaving them
+  running, holding the serial lock or a subprocess.
 
 ### Documentation
 

@@ -15,10 +15,13 @@ Guardrails:
 *   The working directory is validated to stay inside the allowed root (this does
     NOT confine the command itself -- only its initial ``cwd``).
 *   Output is middle-truncated at a configurable char limit.
-*   Timeout kills the entire process group (Unix) or the process (Windows).
+*   Timeout kills the entire process group (Unix) or process tree (Windows).
+*   The call returns when the shell exits: children it leaves running (``cmd &``)
+    do not hold it, though what they print within a short grace period is kept.
 """
 
 import asyncio
+import contextlib
 import os
 import re
 import signal
@@ -26,7 +29,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 
 from ..tool_registry import ToolInfo
-from ._shared import _make_tool_info, _resolve_safe_strict
+from ._shared import _fail, _make_tool_info, _resolve_safe_strict
 
 DEFAULT_DANGEROUS_PATTERNS: list[str] = [
     # rm -rf (any flag order/combo containing r or f) targeting the filesystem
@@ -41,6 +44,9 @@ DEFAULT_DANGEROUS_PATTERNS: list[str] = [
     r"chmod\s+777\s+/",
     r">\s*/dev/sda",
 ]
+
+_DRAIN_GRACE = 1.0  # seconds to keep reading output after the shell exits
+_KILL_GRACE = 5.0  # seconds to wait for a killed shell to exit
 
 
 def make_bash_tool(
@@ -77,21 +83,24 @@ def make_bash_tool(
     ) -> str:
         """Run a shell command with bash and return its combined stdout and stderr.
 
-        Very long output is shortened in the middle.
+        Each call starts a new shell, so cd and variables do not carry over. On Windows
+        this is Git Bash: use Unix syntax. A non-zero exit is reported on the first line
+        as "Exit code: N". Commands get no input (stdin is empty). Very long output is
+        shortened in the middle.
 
         Parameters
         ----------
         command :
             Shell command to run.
         timeout :
-            Seconds before the command is killed (at most 300).
+            Seconds before the command is killed.
         workdir :
             Directory to run the command in, inside the project root. Defaults to the root.
         """
         # --- dangerous command guard ---
         for pattern in _patterns:
             if pattern.search(command):
-                return f"Error: command matches blocked pattern ({pattern.pattern!r})"
+                return _fail(f"Error: command matches blocked pattern ({pattern.pattern!r})")
 
         # --- resolve working directory ---
         cwd = str(root_path)
@@ -99,7 +108,7 @@ def make_bash_tool(
             try:
                 cwd = _resolve_safe_strict(workdir, root_path)
             except ValueError as exc:
-                return f"Error: {exc}"
+                return _fail(f"Error: {exc}")
 
         # --- clamp timeout ---
         _timeout = min(int(timeout or default_timeout), max_timeout)
@@ -107,7 +116,7 @@ def make_bash_tool(
         # --- resolve bash executable ---
         executable = _resolve_bash()
         if executable is None:
-            return _bash_not_found_hint()
+            return _fail(_bash_not_found_hint())
 
         # --- spawn subprocess ---
         try:
@@ -115,24 +124,46 @@ def make_bash_tool(
                 executable,
                 "-c",
                 command,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 cwd=cwd,
                 preexec_fn=_preexec_setpgid if sys.platform != "win32" else None,
             )
-            try:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_timeout)
-            except TimeoutError:
-                _kill_process_group(proc)
-                await proc.communicate()
-                return (
-                    f"Error: command timed out after {_timeout}s. "
-                    "Try increasing timeout or simplifying the command."
-                )
         except FileNotFoundError:
-            return "Error: bash not found on PATH"
+            return _fail("Error: bash not found on PATH")
         except OSError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
+
+        # Wait for the shell, not for EOF: children it leaves running, or that
+        # survive a kill, keep the pipe open and would hold the call.
+        assert proc.stdout is not None
+        buf = bytearray()
+        reader = asyncio.create_task(_pump(proc.stdout, buf))
+        timed_out = False
+        try:
+            try:
+                await asyncio.wait_for(_exited(proc), timeout=_timeout)
+            except TimeoutError:
+                timed_out = True
+                await _kill_process_group(proc)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(_exited(proc), timeout=_KILL_GRACE)
+            await asyncio.wait({reader}, timeout=_DRAIN_GRACE)
+        finally:
+            reader.cancel()
+            if proc.returncode is None:  # cancelled: do not leave the command running
+                await _kill_process_group(proc)
+            # Stop reading from children still running; Process has no public close.
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+        if timed_out:
+            return _fail(
+                f"Error: command timed out after {_timeout}s. "
+                "Try increasing timeout or simplifying the command."
+            )
+        stdout = bytes(buf)
 
         # --- decode with raw byte cap ---
         raw = stdout[:max_raw_bytes]
@@ -161,7 +192,11 @@ def make_bash_tool(
 
         return output.rstrip("\n")
 
-    return _make_tool_info(bash, parallel_safe=False)
+    info = _make_tool_info(bash, parallel_safe=False)
+    info.parameters["properties"]["timeout"]["description"] = (
+        f"Seconds before the command is killed (at most {max_timeout})."
+    )
+    return info
 
 
 # ---------------------------------------------------------------------------
@@ -180,13 +215,43 @@ def _preexec_setpgid() -> None:
         setpgrp()
 
 
-def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+async def _exited(proc: asyncio.subprocess.Process) -> None:
+    """Wait until the shell has exited.
+
+    Not ``proc.wait()``: that also waits for the output pipe to close, which
+    children the shell leaves running keep open.
+    """
+    while proc.returncode is None:
+        await asyncio.sleep(0.05)
+
+
+async def _pump(stream: asyncio.StreamReader, buf: bytearray) -> None:
+    """Append everything read from *stream* to *buf* until EOF."""
+    while chunk := await stream.read(65536):
+        buf.extend(chunk)
+
+
+async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
     """Terminate the process group, falling back to SIGKILL after 2 s.
 
-    On Windows falls back to ``proc.kill()`` immediately.
+    On Windows kills the process tree with ``taskkill /T``: ``proc.kill()``
+    alone stops only Git Bash's launcher, leaving its ``bash.exe`` and the
+    command's processes running.
     """
     if sys.platform == "win32":
-        proc.kill()
+        with contextlib.suppress(OSError):
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/F",
+                "/T",
+                "/PID",
+                str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
         return
 
     try:

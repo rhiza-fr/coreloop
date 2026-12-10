@@ -11,7 +11,7 @@ from typing import Literal
 import httpx
 
 from .tool_registry import ToolInfo
-from .tools._shared import _make_tool_info
+from .tools._shared import _fail, _make_tool_info
 
 _DEFAULT_TIMEOUT = 15.0
 _MAX_CONTENT_BYTES = 1_000_000
@@ -96,7 +96,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             msg = str(exc)
             if "SearXNG URL not configured" in msg:
                 msg += " or set [config.tool.web_search] url in ~/.coreloop.toml"
-            return f"Error: {msg}"
+            return _fail(f"Error: {msg}")
 
         results = data.get("results", [])[:max_results]
         if not results:
@@ -117,7 +117,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         url: str,
         extract_mode: Literal["markdown", "raw", "metadata"] = "markdown",
     ) -> str:
-        """Use this to read a specific web page when you already have its URL.
+        """Use this to read a specific web page when you already have its URL. Long pages are cut off.
 
         Parameters
         ----------
@@ -135,10 +135,10 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
                 r = await client.get(url)
                 r.raise_for_status()
                 if (cl := r.headers.get("content-length")) and int(cl) > _MAX_CONTENT_BYTES:
-                    return f"Error: Content too large ({cl} bytes)"
+                    return _fail(f"Error: Content too large ({cl} bytes)")
                 page_html = r.text
         except Exception as exc:  # noqa: BLE001 -- any fetch failure becomes a tool error string
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
 
         if extract_mode == "raw":
             return page_html[: max_chars or _MAX_RAW_CHARS]

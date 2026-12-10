@@ -43,6 +43,9 @@ _TOOL_RULES = {
     "including indentation, and appear exactly once.",
     "bash": "Use bash to run code and tests and check your work.",
 }
+# Tools that can change files, and tools that can read them.
+_CHANGING_TOOLS = frozenset({"edit", "write", "bash", "python"})
+_READING_TOOLS = frozenset({"read", "bash", "python"})
 
 
 def _settings(profile: dict[str, Any] | None, keys: dict[str, str]) -> dict[str, Any]:
@@ -124,17 +127,27 @@ def build_tools(
 
 def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) -> str:
     """System prompt for a coding agent with *tools*, used when none is configured."""
-    names = [t.name for t in tools]
-    listing = "\n".join(f"- {t.name}: {t.description.partition('\n')[0]}" for t in tools)
-    rules = "\n".join(f"- {rule}" for name, rule in _TOOL_RULES.items() if name in names)
+    names = {t.name for t in tools}
     where = str(Path(root).resolve()) if root else str(Path.cwd())
+    if not tools:
+        return (
+            f"You are a coding agent for the project in {where}. You have no tools, "
+            "so you cannot read or change its files: work from what the user gives you."
+        )
+    listing = "\n".join(f"- {t.name}: {t.description.partition('\n')[0]}" for t in tools)
+    rules = [rule for name, rule in _TOOL_RULES.items() if name in names]
+    if names & _CHANGING_TOOLS:
+        rules.append("Make changes only with tool calls. Code in a text reply is not saved.")
+    if names & _READING_TOOLS:
+        rules.append(
+            "If CLAUDE.md or AGENTS.md exists in the project, read it: it describes the "
+            "project's commands and conventions."
+        )
+    rules.append("When the task is done, reply with a short summary.")
+    body = "\n".join(f"- {rule}" for rule in rules)
     return (
-        f"You are a coding agent. You work on files under {where} using these tools:\n"
-        f"{listing}\n\nRules:\n{rules}\n"
-        "- Make changes only with tool calls. Code in a text reply is not saved.\n"
-        "- If CLAUDE.md or AGENTS.md exists in the project, read it: it describes the "
-        "project's commands and conventions.\n"
-        "- When the task is done, reply with a short summary."
+        f"You are a coding agent for the project in {where}. Your tools:\n"
+        f"{listing}\n\nRules:\n{body}"
     )
 
 

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
-from ._shared import _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
+from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
 
 
 def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
@@ -12,26 +12,28 @@ def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
     root_path = Path(root).resolve()
 
     async def ls(path: str = ".") -> str:
-        """Use this to explore directory contents before reading or editing files.
+        """Use this to list a directory before reading or editing files. Not recursive.
+
+        One entry per line: subdirectories end in /, files show their size.
 
         Parameters
         ----------
         path :
-            Relative or absolute path to the directory.
+            Path to the directory, relative to the root or absolute inside it.
         """
         try:
             safe = _resolve_safe_strict(path, root_path)
         except ValueError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
 
         safe_path = Path(safe)
         if not safe_path.is_dir():
-            return f"Error: {path!r} is not a directory"
+            return _fail(f"Error: {path!r} is not a directory")
 
         try:
             entries = sorted(os.listdir(safe))
         except OSError as exc:
-            return f"Error: cannot list {path!r}: {exc}"
+            return _fail(f"Error: cannot list {path!r}: {exc}")
 
         lines: list[str] = []
         for name in entries[:max_entries]:

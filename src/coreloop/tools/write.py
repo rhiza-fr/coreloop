@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
-from ._shared import _fmt_size, _make_tool_info, _resolve_safe
+from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe
 
 
 def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
@@ -21,19 +21,21 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
         Parameters
         ----------
         path :
-            Relative or absolute path to the file.
+            Path to the file, relative to the root or absolute inside it.
         content :
             The complete new content of the file.
         """
         try:
             safe = Path(_resolve_safe(path, root_path))
         except ValueError as exc:
-            return f"Error: {exc}"
+            return _fail(f"Error: {exc}")
         data = content.encode("utf-8")
         if len(data) > max_bytes:
-            return f"Error: content is too large ({_fmt_size(len(data))} > {_fmt_size(max_bytes)})"
+            return _fail(
+                f"Error: content is too large ({_fmt_size(len(data))} > {_fmt_size(max_bytes)})"
+            )
         if safe.is_dir():
-            return f"Error: {path!r} is a directory"
+            return _fail(f"Error: {path!r} is a directory")
         tmp_path = None
         try:
             safe.parent.mkdir(parents=True, exist_ok=True)
@@ -49,7 +51,7 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
                     os.unlink(tmp_path)
                 except OSError:
                     pass
-            return f"Error: cannot write {path!r}: {exc}"
+            return _fail(f"Error: cannot write {path!r}: {exc}")
         return f"Wrote {len(data)} bytes to {path!r}"
 
     return _make_tool_info(write, parallel_safe=False)

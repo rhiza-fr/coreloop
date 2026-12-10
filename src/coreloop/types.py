@@ -48,6 +48,13 @@ class ToolResult(BaseModel):
     is_error: bool = False
 
 
+class ToolError(str):
+    """A str a tool returns to report its own failure: the result gets is_error set.
+
+    The built-in tools use it so failures stay plain strings for direct callers.
+    """
+
+
 class ImageUrl(BaseModel):
     """An image reference: an http(s) URL or a ``data:`` URI."""
 
