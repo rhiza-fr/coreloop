@@ -158,11 +158,6 @@ def make_bash_tool(
             transport = getattr(proc, "_transport", None)
             if transport is not None:
                 transport.close()
-        if timed_out:
-            return _fail(
-                f"Error: command timed out after {_timeout}s. "
-                "Try increasing timeout or simplifying the command."
-            )
         stdout = bytes(buf)
 
         # --- decode with raw byte cap ---
@@ -184,6 +179,14 @@ def make_bash_tool(
                 f"Simplify the command or write output to a file.]\n"
                 f"{tail}"
             )
+
+        if timed_out:  # keep what it printed: often enough to see where it stuck
+            msg = (
+                f"Error: command timed out after {_timeout}s. "
+                "Try increasing timeout or simplifying the command."
+            )
+            output = output.rstrip("\n")
+            return _fail(f"{msg}\nOutput before the timeout:\n{output}" if output else msg)
 
         # --- prepend exit code on failure ---
         exit_code = proc.returncode

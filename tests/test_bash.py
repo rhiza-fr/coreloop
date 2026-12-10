@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from coreloop.tools.bash import make_bash_tool
+from coreloop.types import ToolError
 
 _HAS_BASH = shutil.which("bash") is not None
 requires_bash = pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
@@ -59,6 +60,27 @@ async def test_max_timeout_clamps_requested_timeout(sandbox):
     result = await bash.fn(command="sleep 2", timeout=9999)
     # Should time out at 1s, not 9999s
     assert result.startswith("Error: command timed out after 1s")
+
+
+@requires_bash
+@pytest.mark.asyncio
+async def test_timeout_keeps_output_so_far(sandbox):
+    """A timed-out command returns what it printed before the kill, flagged as an error."""
+    bash = make_bash_tool(sandbox, max_timeout=1)
+    result = await bash.fn(command="echo step1; echo step2; sleep 5; echo never", timeout=1)
+    assert isinstance(result, ToolError)
+    assert result.startswith("Error: command timed out after 1s")
+    assert result.endswith("Output before the timeout:\nstep1\nstep2")
+    assert "never" not in result
+
+
+@requires_bash
+@pytest.mark.asyncio
+async def test_timeout_without_output_is_the_bare_error(sandbox):
+    """A command that printed nothing gets the plain timeout message."""
+    bash = make_bash_tool(sandbox, max_timeout=1)
+    result = await bash.fn(command="sleep 5", timeout=1)
+    assert "Output before the timeout" not in result
 
 
 # -- max_raw_bytes truncates raw output before decoding -------------------------
