@@ -198,3 +198,38 @@ async def test_rg_timeout_returns_error(sandbox):
         grep = make_grep_tool(sandbox, search_timeout=0.01)
         result = await grep.fn(pattern="hello")
     assert "timed out" in result
+
+
+@requires_rg
+def test_root_search_ignores_piped_stdin(sandbox):
+    """With stdin a pipe (core -p in a script or CI), grep still searches the root."""
+    import subprocess
+    import sys
+
+    script = (
+        "import asyncio, sys\n"
+        "from coreloop.tools.grep import make_grep_tool\n"
+        "print(asyncio.run(make_grep_tool(sys.argv[1]).fn(pattern='goodbye')))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, sandbox],
+        input="goodbye from stdin\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "beta.txt:2:goodbye world" in proc.stdout
+    assert "stdin" not in proc.stdout
+
+
+@requires_rg
+@pytest.mark.asyncio
+async def test_path_starting_with_dash(sandbox):
+    """A directory whose name starts with '-' is searched, not parsed as an rg flag."""
+    (Path(sandbox) / "-odd").mkdir()
+    (Path(sandbox) / "-odd" / "x.py").write_text("needle\n")
+    grep = make_grep_tool(sandbox)
+    result = await grep.fn(pattern="needle", path="-odd")
+    assert result.strip() == "-odd/x.py:1:needle"

@@ -56,12 +56,13 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
             cmd.append("--files-with-matches")
         rel = os.path.relpath(safe, root_path)
         if rel != ".":  # with no path rg searches the cwd and prints paths without a "./" prefix
-            cmd.append(rel)
+            cmd += ["--", rel]
 
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=root_path,
+                stdin=asyncio.subprocess.DEVNULL,  # rg searches a piped stdin instead of the cwd
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
