@@ -218,6 +218,7 @@ def test_root_search_ignores_piped_stdin(sandbox):
         text=True,
         encoding="utf-8",
         timeout=30,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert "beta.txt:2:goodbye world" in proc.stdout
