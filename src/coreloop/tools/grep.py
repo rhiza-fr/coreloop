@@ -72,7 +72,9 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
                 await proc.communicate()
                 return _fail(f"Error: grep timed out after {search_timeout} seconds")
         except FileNotFoundError:
-            return _fail("Error: 'rg' (ripgrep) not found on PATH. Install it from https://github.com/BurntSushi/ripgrep or via your package manager (e.g. 'apt install ripgrep', 'brew install ripgrep').")
+            return _fail(
+                "Error: 'rg' (ripgrep) not found on PATH. Install it from https://github.com/BurntSushi/ripgrep or via your package manager (e.g. 'apt install ripgrep', 'brew install ripgrep')."
+            )
         except OSError as exc:
             return _fail(f"Error: {exc}")
 

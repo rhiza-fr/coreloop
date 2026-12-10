@@ -311,7 +311,11 @@ async def test_builtin_tool_failure_sets_is_error(tmp_path):
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     tool = make_edit_tool(str(tmp_path))
     agent = _make_agent(tool)
-    _, bad, _ = await exec_tool(_make_tc("edit", '{"path": "a.py", "old_text": "y", "new_text": "z"}'), agent)
+    _, bad, _ = await exec_tool(
+        _make_tc("edit", '{"path": "a.py", "old_text": "y", "new_text": "z"}'), agent
+    )
     assert bad.is_error and bad.content.startswith("Error: old_text not found")
-    _, good, _ = await exec_tool(_make_tc("edit", '{"path": "a.py", "old_text": "x", "new_text": "z"}'), agent)
+    _, good, _ = await exec_tool(
+        _make_tc("edit", '{"path": "a.py", "old_text": "x", "new_text": "z"}'), agent
+    )
     assert not good.is_error

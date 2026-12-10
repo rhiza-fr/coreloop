@@ -31,7 +31,9 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
             return _fail(f"Error: {exc}")
         data = content.encode("utf-8")
         if len(data) > max_bytes:
-            return _fail(f"Error: content is too large ({_fmt_size(len(data))} > {_fmt_size(max_bytes)})")
+            return _fail(
+                f"Error: content is too large ({_fmt_size(len(data))} > {_fmt_size(max_bytes)})"
+            )
         if safe.is_dir():
             return _fail(f"Error: {path!r} is a directory")
         tmp_path = None
