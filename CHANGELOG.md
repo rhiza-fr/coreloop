@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **A `bash` timeout keeps the output printed so far.** The error now ends with
+  `Output before the timeout:` and what the command printed, so the model can see where
+  it stuck instead of only that it did.
+
 ## [0.4.0] — 2026-12-10
 
 ### Breaking
