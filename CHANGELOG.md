@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-10
+
 ### Breaking
 
 - **The `core` CLI is behind the `cli` extra.** `typer` and `rich` are no longer installed
@@ -24,6 +26,13 @@
   Groq, DeepSeek, Together and OpenRouter profiles are commented-out templates.
 - **An unknown profile key logs a warning** (logger `coreloop.profiles`) instead of being
   ignored silently, so a typo such as `tool_timout` shows up.
+- **`grep` prints match paths relative to the root** (`src/pkg/mod.py:13:...`, `/`
+  separators) instead of repeating the absolute path on every line, and a single-file
+  search also prints `path:line:text`.
+- **Tool descriptions and the default system prompt are precise.** Descriptions state
+  output formats and the configured limits; `default_system()` gives a short prompt with
+  no tools, and adds the change-with-tools and read-`CLAUDE.md` rules only when a tool
+  can change or read files. `bash` gives commands an empty stdin.
 - Examples 1 to 9 are renamed with a zero-padded number (`example01_minimal.py`) so they
   sort in order.
 
