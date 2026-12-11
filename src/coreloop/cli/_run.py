@@ -2,6 +2,8 @@
 
 import inspect
 import os
+import re
+import sys
 from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,6 +11,10 @@ from typing import Any
 
 import httpx
 import typer
+from prompt_toolkit import PromptSession
+from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.lexers import SimpleLexer
 from rich.console import Console
 from rich.text import Text
 
@@ -183,9 +189,50 @@ async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> bool:
     return True
 
 
+# Built-in aliases; a command of the same name takes precedence.
+_ALIASES = {"/clear": "/new"}
+# A lone "/word" that names no command is a typo, not a prompt; "/etc/hosts" is a path.
+_COMMAND_LIKE = re.compile(r"/[A-Za-z][\w-]*")
+
+
+_KEY_STYLE = "#b08050"  # greyed orange, as in the status line
+_NAME_STYLE = "bright_magenta"
+_VALUE_STYLE = "cyan"
+_HINT_STYLE = "bright_black"
+_WARN_STYLE = "yellow"
+_WARN_PREFIXES = ("Not a directory:", "Unknown command:")
+# "/help  List..." or "  read: ..."
+_NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
+_LABEL_ROW = re.compile(r"([A-Z][^:]{0,40}:)( .*)?")  # "Model: x" or "Enabled:"
+_HINT = re.compile(r"\s+\([^()]*\)$")  # trailing "(/model <name> to change)"
+
+
+def _style_line(line: str) -> Text:
+    """One line of command output: names, labels, values and hints in their own colours."""
+    if line.startswith(_WARN_PREFIXES):
+        return Text(line, style=_WARN_STYLE)
+    out = Text()
+    hint = _HINT.search(line)
+    body = line[: hint.start()] if hint else line
+    if m := _NAME_ROW.fullmatch(body):
+        indent, name, rest = m.group(1), m.group(2), m.group(3) or ""
+        out.append(indent)
+        out.append(name.rstrip(":"), style=_NAME_STYLE)
+        out.append((":" if name.endswith(":") else "") + rest)
+    elif m := _LABEL_ROW.fullmatch(body):
+        out.append(m.group(1), style=_KEY_STYLE)
+        out.append(m.group(2) or "", style=_VALUE_STYLE)
+    else:
+        out.append(body, style=_COMMAND_STYLE)
+    if hint:
+        out.append(hint.group(), style=_HINT_STYLE)
+    return out
+
+
 def _command_output(text: str) -> None:
     """Print a slash command's output, styled apart from the conversation."""
-    _console.print(text, style=_COMMAND_STYLE, markup=False, highlight=False)
+    for line in text.splitlines():
+        _console.print(_style_line(line), highlight=False)
 
 
 def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command]:
@@ -195,7 +242,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
     """
 
     def new(agent: Agent, _arg: str) -> str:
-        """Start a new conversation."""
+        """Start a new conversation (also /clear)."""
         agent.reset()
         return "Started new conversation."
 
@@ -254,7 +301,7 @@ def _default_header(agent: Agent, profile: str | None = None) -> Text:
     for key, value in pairs:
         if header:
             header.append("  ")
-        header.append(f"{key}=", style="#b08050")  # greyed orange
+        header.append(f"{key}=", style=_KEY_STYLE)
         header.append(value)
     return header
 
@@ -279,6 +326,18 @@ def _context_label(agent: Agent) -> str:
     if window:
         return f"[{_fmt_tokens(used)}/{_fmt_tokens(window)}] "
     return f"[{_fmt_tokens(used)}] " if used else ""
+
+
+def _prompt_session(**kwargs: Any) -> PromptSession[str]:
+    """Line editor for a terminal: Enter sends, a paste keeps its newlines as one
+    message, Alt+Enter (or Esc then Enter) inserts a newline. Typed text is green."""
+    keys = KeyBindings()
+
+    @keys.add("escape", "enter")
+    def _newline(event: Any) -> None:
+        event.current_buffer.insert_text("\n")
+
+    return PromptSession(key_bindings=keys, lexer=SimpleLexer("ansigreen"), **kwargs)
 
 
 async def repl(
@@ -314,6 +373,8 @@ async def repl(
     preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
     _herdr.report("idle")
     probed_model: str | None = None
+    # Piped stdin (and tests) keep the plain line reader.
+    session = _prompt_session() if sys.stdin.isatty() and sys.stdout.isatty() else None
 
     try:
         while True:
@@ -323,11 +384,18 @@ async def repl(
                 probed_model = agent.model
                 await discover()
             try:
-                # reset=False leaves green on, so the typed text is green too.
-                label = _context_label(agent) + typer.style(
-                    "You", fg="green", bold=True, reset=False
-                )
-                user_input = typer.prompt(label)
+                if session is not None:
+                    user_input = await session.prompt_async(
+                        FormattedText(
+                            [("", _context_label(agent)), ("ansigreen bold", "You"), ("", ": ")]
+                        )
+                    )
+                else:
+                    # reset=False leaves green on, so the typed text is green too.
+                    label = _context_label(agent) + typer.style(
+                        "You", fg="green", bold=True, reset=False
+                    )
+                    user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break
@@ -336,9 +404,12 @@ async def repl(
 
             text = user_input.strip()
             name, _, arg = text.partition(" ")
-            if name.lower() in ("/quit", "/exit", "/q"):
+            key = name.lower()
+            if key in ("/quit", "/exit", "/q"):
                 break
-            if (fn := cmds.get(name.lower())) is not None:
+            if key not in cmds:
+                key = _ALIASES.get(key, key)
+            if (fn := cmds.get(key)) is not None:
                 try:
                     out = fn(agent, arg.strip())
                     if inspect.isawaitable(out):
@@ -351,10 +422,14 @@ async def repl(
                 if out:
                     _command_output(out)
                 # Commands that change the session show where it now stands.
-                if name.lower() == "/new" or (arg.strip() and name.lower() in ("/model", "/root")):
+                failed = bool(out) and out.startswith(_WARN_PREFIXES)
+                if key == "/new" or (arg.strip() and key in ("/model", "/root") and not failed):
                     _console.print(_default_header(agent), style="cyan")
                 continue
             if not text:
+                continue
+            if _COMMAND_LIKE.fullmatch(text) and not Path(text).exists():
+                _command_output(f"Unknown command: {text}. Commands: {'  '.join(['/quit', *cmds])}")
                 continue
 
             _herdr.report("working")

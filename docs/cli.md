@@ -103,15 +103,21 @@ that profile only.
 
 ## REPL commands
 
-REPL commands: `/quit` `/exit` `/q` to exit; `/new` to clear history;
+REPL commands: `/quit` `/exit` `/q` to exit; `/new` (or `/clear`) to clear history;
 `/model <name>` to switch models; `/root <path>` to change the file-tool root;
 `/tools` to list the enabled tools and the others `--tools` can enable; `/help` to list
-the commands. `/model` and `/root` alone show the current value. The prompt shows context
+the commands. `/model` and `/root` alone show the current value. A lone `/word` that
+names no command (and no existing path) prints the available commands instead of being
+sent to the model; `/etc/hosts` or `/bogus please` still go to the model. The prompt shows context
 use as `[1.2k/64k] You:`: the last reply's prompt plus completion tokens over the window
 the server reports (llama.cpp `/props`, Ollama `/api/show`, asked once per model);
 `[1.2k] You:` when the server does not say. The window is set on the server: llama.cpp
 `-c`, Ollama a Modelfile `PARAMETER num_ctx` or `OLLAMA_CONTEXT_LENGTH` (its OpenAI
 endpoint ignores `num_ctx`).
+
+In a terminal, Enter sends the message and a multi-line paste arrives as one message;
+Alt+Enter (or Esc then Enter) inserts a newline, and Up recalls earlier input. With piped
+stdin, each line is a message.
 
 ## Tools
 
@@ -245,7 +251,8 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
             asyncio.run(repl(agent, commands={"/usage": usage}))
 ```
 
-`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`); map a
+`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, and `/clear` as an alias of
+`/new`); map a
 name to None to remove one. A command may be async, the leading `/` is optional, and a
 command that raises prints the error without ending the REPL.
 

@@ -85,7 +85,7 @@ for another provider, or `Agent.from_profile("openai")`. Stream messages with
 Requires Python 3.12+.
 
 ```bash
-pip install "coreloop[cli]"   # adds the core CLI (typer, rich)
+pip install "coreloop[cli]"   # adds the core CLI (typer, rich, prompt-toolkit)
 pip install "coreloop[web]"   # adds web_search and web_fetch
 pip install "coreloop[mcp]"   # adds MCP servers as tools
 ```
