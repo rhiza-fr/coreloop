@@ -13,6 +13,11 @@
   `Output before the timeout:` and what the command printed, so the model can see where
   it stuck instead of only that it did.
 
+### Fixed
+
+- **`core --tools ""` runs with no tools again.** An empty `--tools` was taken as
+  "not given", so the profile's tools were used.
+
 ## [0.4.0] — 2026-12-10
 
 ### Breaking
