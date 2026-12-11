@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **A multi-line paste in the `core` REPL is one message.** Input in a terminal now goes
+  through `prompt_toolkit` (new dependency of the `cli` extra): a pasted block keeps its
+  newlines instead of sending each line as its own prompt, Alt+Enter inserts a newline,
+  and Up recalls earlier input. Piped stdin still reads one message per line.
+
 - **A `bash` timeout keeps the output printed so far.** The error now ends with
   `Output before the timeout:` and what the command printed, so the model can see where
   it stuck instead of only that it did.

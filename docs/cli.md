@@ -113,6 +113,10 @@ the server reports (llama.cpp `/props`, Ollama `/api/show`, asked once per model
 `-c`, Ollama a Modelfile `PARAMETER num_ctx` or `OLLAMA_CONTEXT_LENGTH` (its OpenAI
 endpoint ignores `num_ctx`).
 
+In a terminal, Enter sends the message and a multi-line paste arrives as one message;
+Alt+Enter (or Esc then Enter) inserts a newline, and Up recalls earlier input. With piped
+stdin, each line is a message.
+
 ## Tools
 
 The bundled default profile enables `read`, `ls` and `grep`; `--tools ""` runs with none.

@@ -6,7 +6,7 @@ sidebar and ``herdr agent wait`` can block on it.  Outside herdr every call
 is a no-op.
 
 Reports are spawned with ``subprocess.Popen`` and never awaited: the REPL
-blocks the event loop in ``typer.prompt``, so an asyncio task would not run
+blocks the event loop in ``typer.prompt`` (piped stdin), so an asyncio task would not run
 until the user pressed enter.  Each report carries ``--seq`` set to
 ``time.time_ns()``, bumped past the previous value when the clock has not
 advanced (``time_ns`` ticks every ~16 ms on Windows before Python 3.13); herdr drops any report whose seq is not higher than the

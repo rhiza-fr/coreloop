@@ -2,6 +2,7 @@
 
 import inspect
 import os
+import sys
 from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,6 +10,10 @@ from typing import Any
 
 import httpx
 import typer
+from prompt_toolkit import PromptSession
+from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.lexers import SimpleLexer
 from rich.console import Console
 from rich.text import Text
 
@@ -281,6 +286,18 @@ def _context_label(agent: Agent) -> str:
     return f"[{_fmt_tokens(used)}] " if used else ""
 
 
+def _prompt_session(**kwargs: Any) -> PromptSession[str]:
+    """Line editor for a terminal: Enter sends, a paste keeps its newlines as one
+    message, Alt+Enter (or Esc then Enter) inserts a newline. Typed text is green."""
+    keys = KeyBindings()
+
+    @keys.add("escape", "enter")
+    def _newline(event: Any) -> None:
+        event.current_buffer.insert_text("\n")
+
+    return PromptSession(key_bindings=keys, lexer=SimpleLexer("ansigreen"), **kwargs)
+
+
 async def repl(
     agent: Agent,
     *,
@@ -314,6 +331,8 @@ async def repl(
     preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
     _herdr.report("idle")
     probed_model: str | None = None
+    # Piped stdin (and tests) keep the plain line reader.
+    session = _prompt_session() if sys.stdin.isatty() and sys.stdout.isatty() else None
 
     try:
         while True:
@@ -323,11 +342,18 @@ async def repl(
                 probed_model = agent.model
                 await discover()
             try:
-                # reset=False leaves green on, so the typed text is green too.
-                label = _context_label(agent) + typer.style(
-                    "You", fg="green", bold=True, reset=False
-                )
-                user_input = typer.prompt(label)
+                if session is not None:
+                    user_input = await session.prompt_async(
+                        FormattedText(
+                            [("", _context_label(agent)), ("ansigreen bold", "You"), ("", ": ")]
+                        )
+                    )
+                else:
+                    # reset=False leaves green on, so the typed text is green too.
+                    label = _context_label(agent) + typer.style(
+                        "You", fg="green", bold=True, reset=False
+                    )
+                    user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break

@@ -38,6 +38,7 @@ Changelog = "https://github.com/rhiza-fr/coreloop/blob/main/CHANGELOG.md"
 cli = [
     "typer>=0.29.3",
     "rich>=13.0.0",
+    "prompt-toolkit>=3.0.43",
 ]
 web = ["html-to-markdown>=3.23"]
 mcp = [
