@@ -201,7 +201,8 @@ _VALUE_STYLE = "cyan"
 _HINT_STYLE = "bright_black"
 _WARN_STYLE = "yellow"
 _WARN_PREFIXES = ("Not a directory:", "Unknown command:")
-_NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")  # "/help  List..." or "  read: ..."
+# "/help  List..." or "  read: ..."
+_NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
 _LABEL_ROW = re.compile(r"([A-Z][^:]{0,40}:)( .*)?")  # "Model: x" or "Enabled:"
 _HINT = re.compile(r"\s+\([^()]*\)$")  # trailing "(/model <name> to change)"
 
@@ -428,9 +429,7 @@ async def repl(
             if not text:
                 continue
             if _COMMAND_LIKE.fullmatch(text) and not Path(text).exists():
-                _command_output(
-                    f"Unknown command: {text}. Commands: {'  '.join(['/quit', *cmds])}"
-                )
+                _command_output(f"Unknown command: {text}. Commands: {'  '.join(['/quit', *cmds])}")
                 continue
 
             _herdr.report("working")
