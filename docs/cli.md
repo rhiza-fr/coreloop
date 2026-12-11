@@ -251,7 +251,8 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
             asyncio.run(repl(agent, commands={"/usage": usage}))
 ```
 
-`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`); map a
+`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, and `/clear` as an alias of
+`/new`); map a
 name to None to remove one. A command may be async, the leading `/` is optional, and a
 command that raises prints the error without ending the REPL.
 

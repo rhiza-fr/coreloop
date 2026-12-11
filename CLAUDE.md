@@ -69,4 +69,4 @@ The library is a minimal, dependency-light agent loop built on top of any OpenAI
 
 Logger names are fixed strings, not `__name__`, so they survive module moves: `coreloop.agent`, `coreloop.api` (`_api_client.py`), `coreloop.tools` (`_tool_execution.py`), `coreloop.hooks`, `coreloop.mcp`, `coreloop.profiles`. The library adds no handlers; `_logging.setup_logging` is the CLI's Rich handler.
 
-Per-agent tools (`tools=[...]`) take name-priority over globally registered `@tool` functions. The `cli/` package needs the `[cli]` extra (`typer`, `rich`; in the dev group) and has its own `src/coreloop/cli/CLAUDE.md`.
+Per-agent tools (`tools=[...]`) take name-priority over globally registered `@tool` functions. The `cli/` package needs the `[cli]` extra (`typer`, `rich`, `prompt-toolkit`; in the dev group) and has its own `src/coreloop/cli/CLAUDE.md`.
