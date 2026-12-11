@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-11
+
 ### Changed
 
 - **A multi-line paste in the `core` REPL is one message.** Input in a terminal now goes
