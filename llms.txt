@@ -24,7 +24,12 @@ core --tools read,ls,grep,python --root .                # code mode
 core -p "..." --json                                     # every message as JSONL
 core -p "..." --trace run.jsonl                          # run events as JSONL
 core --plugin mypkg.plugin --tools read,my_tool          # load @tool functions and /commands
+core --fullscreen                                        # REPL in a full-screen pane (default: inline)
+core config set work model qwen3:14b                     # edit ~/.coreloop.toml, comments kept; also show/add/use/models/edit
+core update                                              # upgrade via uv tool / pipx / pip
 ```
+
+REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/save`, `/load`, `/retry`, `/compact`, `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
 
 ## Library quick start
 

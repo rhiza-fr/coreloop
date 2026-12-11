@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+### Added
+
+- **A new terminal UI for the `core` REPL.** The editor and a footer status bar stay at
+  the bottom of the terminal while the conversation prints above them: profile, model,
+  endpoint, thinking effort, context use and session tokens in the footer; replies
+  stream in and render as Markdown; tool calls show as one line with a collapsed
+  preview of the result (Ctrl+O expands it); thinking shows as a one-line note
+  (Ctrl+T shows it). The agent runs while the editor stays live: messages sent while it
+  works are queued, and Esc interrupts it. `--fullscreen` (or `[config.ui.core]
+  fullscreen`) keeps the conversation in a scrollable pane instead.
+
+- **A slash-command menu.** Typing `/` lists the commands with argument hints and
+  descriptions, showing the current value for those that change one. Arguments complete:
+  `/model` from the endpoint's model list, `/profile`, `/root`, `/think`.
+
+- **New REPL commands and input forms:** `/profile` (switch endpoint, model and key,
+  keeping tools and history), `/think` (reasoning effort; Shift+Tab cycles it), `/save`
+  and `/load` (conversations in `~/.coreloop/sessions/`), `/retry`, `/compact` (replace
+  the history with a summary), `/usage`, `/system`, `/copy`, `/config`, `/hotkeys`.
+  `/model` without a name lists the endpoint's models. `@path` attaches a file under the
+  root; `!cmd` runs a shell command and gives its output to the model with the next
+  message, `!!cmd` only shows it. Input history persists in `~/.coreloop/history`.
+
+- **Skills.** Markdown files in `~/.coreloop/skills/` or a project's `.coreloop/skills/`
+  become slash commands that send their instructions to the model, optionally adding
+  tools. The bundled `/self` skill lets the model change coreloop itself: its config
+  (`coreloop_config`) and its plugins and skills (`coreloop_extensions`). Every change is
+  shown and needs your approval; a plugin it writes is loaded at once and added to the
+  default profile's `plugins`.
+
+- **`core config`** shows and edits `~/.coreloop.toml` from the shell, keeping comments:
+  `show`, `set`, `unset`, `add` (interactive, with model completion from the endpoint),
+  `remove`, `use`, `models`, `edit`, `path`. A top-level `default_profile` picks the
+  profile `core` uses without `--profile`.
+
+- **`core update`** upgrades coreloop the way it was installed (uv tool, pipx or pip);
+  `--check` only reports.
+
+- **Library:** `Agent.base_url` and `Agent.api_key` are settable, `Agent.list_models()`
+  and `coreloop._api_client.list_models()` read `GET /models`, and
+  `profiles.default_profile_name()` / `profile_names()` read the config file. A REPL
+  command may return `coreloop.cli.Prompt` to send text to the model.
+
+### Changed
+
+- The `cli` extra adds `tomlkit`, for editing the config file without losing comments.
+- `/root` accepts `~` paths.
+
 ## [0.4.1] — 2026-12-11
 
 ### Changed

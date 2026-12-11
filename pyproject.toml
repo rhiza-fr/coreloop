@@ -39,6 +39,7 @@ cli = [
     "typer>=0.29.3",
     "rich>=13.0.0",
     "prompt-toolkit>=3.0.43",
+    "tomlkit>=0.13",
 ]
 web = ["html-to-markdown>=3.23"]
 mcp = [

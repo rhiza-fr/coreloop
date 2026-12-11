@@ -1,5 +1,10 @@
 # coreloop configuration
 #
+# `core config` edits this file from the shell (keeping comments); `core config use NAME`
+# sets the profile core uses without --profile:
+#
+# default_profile = "openai"
+#
 # Profiles are named agent configurations. Every profile inherits from
 # [profiles.default] — keys in a named profile override the default.
 #
@@ -129,3 +134,5 @@ max_chars = 20000
 # Turns per run before core stops it; 0 means no limit. core reports when a run hits it.
 max_turns            = 0
 tool_result_preview  = 300
+# The REPL in a full-screen pane (scroll with PgUp/PgDn) instead of the terminal's scrollback.
+fullscreen           = false

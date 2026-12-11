@@ -1,5 +1,6 @@
 """REPL slash commands without an argument show the current value instead of chatting."""
 
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -222,9 +223,9 @@ async def test_help_lists_commands_with_docstrings(
     await _run.repl(cast("Any", _Agent(str(tmp_path))), commands=commands)
     out = capsys.readouterr().out
     assert "/help" in out.split("Commands:")[1].splitlines()[0]
-    assert "/quit   End the session (also /exit, /q)." in out
-    assert "/model  Show the model, or switch to another: /model <name>." in out
-    assert "/usage  Show token usage.\n" in out
+    assert re.search(r"^/quit +End the session \(also /exit, /q\)\.$", out, re.MULTILINE)
+    assert re.search(r"^/model +Show the model and the endpoint's models", out, re.MULTILINE)
+    assert re.search(r"^/usage +Show token usage\.$", out, re.MULTILINE)
     assert "/bare\n" in out
     assert "More detail" not in out
     assert "Start a new conversation." not in out

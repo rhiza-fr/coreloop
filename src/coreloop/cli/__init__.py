@@ -15,10 +15,18 @@ except ImportError:
 from .. import __version__
 from .._logging import setup_logging
 from ..agent import Agent
-from ..profiles import config_path, get_config, load_profile, resolve_profile
+from ..profiles import (
+    config_path,
+    default_profile_name,
+    get_config,
+    load_profile,
+    resolve_profile,
+)
 from ..toolset import BUILTIN_TOOL_NAMES, build_tools, default_system, load_plugins
+from ._config_cli import config_app as _config_app
 from ._run import (
     Command,
+    Prompt,
     _default_header,
     builtin_commands,
     cli_errors,
@@ -33,6 +41,7 @@ from ._run import (
 __all__ = [
     "Command",
     "Lifespan",
+    "Prompt",
     "app",
     "builtin_commands",
     "cli_errors",
@@ -125,8 +134,11 @@ def main(
         rich_help_panel=_R,
     ),
     # -- model -----------------------------------------------------------------
-    profile: str = typer.Option(
-        "default", "--profile", help="Named profile from ~/.coreloop.toml", rich_help_panel=_P
+    profile: str | None = typer.Option(
+        None,
+        "--profile",
+        help="Named profile from ~/.coreloop.toml (default: its default_profile, else default)",
+        rich_help_panel=_P,
     ),
     model: str | None = typer.Option(
         None,
@@ -212,6 +224,13 @@ def main(
         False, "--no-cache", help="Disable LLM response caching", rich_help_panel=_A
     ),
     # -- output ----------------------------------------------------------------
+    fullscreen: bool | None = typer.Option(
+        None,
+        "--fullscreen/--inline",
+        help="REPL in a full-screen pane, or inline in the terminal's scrollback "
+        "(default: [config.ui.core] fullscreen, else inline)",
+        rich_help_panel=_O,
+    ),
     json_out: bool = typer.Option(
         False, "--json", help="Output all non-partial messages as JSONL", rich_help_panel=_O
     ),
@@ -269,6 +288,7 @@ def main(
     _ensure_home_config()
 
     with cli_errors():
+        profile = profile or default_profile_name()
         agent_cfg = resolve_profile(profile)
         raw = load_profile(profile)
         load_plugins([*(raw.get("plugins") or []), *(plugin or [])])
@@ -334,9 +354,30 @@ def main(
             if prompt is not None:
                 return await once(agent, prompt, json_out=json_out)
             header = _default_header(agent, profile)
-            await repl(agent, profile=raw, commands=commands, header=header)
+            await repl(
+                agent,
+                profile=raw,
+                commands=commands,
+                header=header,
+                profile_name=profile,
+                fullscreen=fullscreen,
+            )
             return True
 
     with cli_errors(agent):
         if not asyncio.run(session()):
             raise typer.Exit(1)
+
+
+@app.command()
+def update(
+    check: bool = typer.Option(False, "--check", help="Only report whether a newer version exists"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Upgrade without asking"),
+) -> None:
+    """Upgrade coreloop to the latest release, the way it was installed (uv tool, pipx, pip)."""
+    from ._update import run
+
+    raise typer.Exit(run(check=check, yes=yes, echo=typer.echo, confirm=typer.confirm))
+
+
+app.add_typer(_config_app, name="config")

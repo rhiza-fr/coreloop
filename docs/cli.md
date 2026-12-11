@@ -78,7 +78,7 @@ that profile only.
 | `-s, --system` | — | System prompt |
 | `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
 | **Model** | | |
-| `--profile` | `default` | Named profile from `~/.coreloop.toml` |
+| `--profile` | `default_profile`, else `default` | Named profile from `~/.coreloop.toml` |
 | `-m, --model` | profile value | Model name — overrides profile (`CORELOOP_MODEL`) |
 | `--base-url` | profile value | API base URL — overrides profile (`CORELOOP_BASE_URL`) |
 | `--api-key` | profile value | API key — overrides profile (`CORELOOP_API_KEY`) |
@@ -96,28 +96,152 @@ that profile only.
 | `--cache-dir` | profile value | LLM response cache directory |
 | `--no-cache` | off | Disable response caching |
 | **Output** | | |
+| `--fullscreen/--inline` | inline | REPL in a full-screen pane, or in the terminal's scrollback (`[config.ui.core] fullscreen`) |
 | `--json` | off | Output all non-partial messages as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
 | `-l, --log-level` | — | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `-V, --version` | — | Show version and exit |
 
-## REPL commands
+## The REPL
 
-REPL commands: `/quit` `/exit` `/q` to exit; `/new` (or `/clear`) to clear history;
-`/model <name>` to switch models; `/root <path>` to change the file-tool root;
-`/tools` to list the enabled tools and the others `--tools` can enable; `/help` to list
-the commands. `/model` and `/root` alone show the current value. A lone `/word` that
-names no command (and no existing path) prints the available commands instead of being
-sent to the model; `/etc/hosts` or `/bogus please` still go to the model. The prompt shows context
-use as `[1.2k/64k] You:`: the last reply's prompt plus completion tokens over the window
-the server reports (llama.cpp `/props`, Ollama `/api/show`, asked once per model);
-`[1.2k] You:` when the server does not say. The window is set on the server: llama.cpp
-`-c`, Ollama a Modelfile `PARAMETER num_ctx` or `OLLAMA_CONTEXT_LENGTH` (its OpenAI
-endpoint ignores `num_ctx`).
+In a terminal, `core` keeps an input editor at the bottom of the screen, between two
+rules, with a footer status bar under it: profile, model, endpoint host, thinking
+effort, context use (`ctx 12% of 64k`, from the window the server reports), the
+session's prompt and completion tokens, and the file-tool root. Narrow terminals drop
+the least useful parts first. The conversation prints above the editor into the
+terminal's own scrollback, so it can be scrolled and copied as usual; with
+`--fullscreen` (or `[config.ui.core] fullscreen = true`) it stays in a pane instead,
+scrolled with PgUp/PgDn and the mouse wheel. With piped stdin, `core` reads one
+message per line and prints plain text.
 
-In a terminal, Enter sends the message and a multi-line paste arrives as one message;
-Alt+Enter (or Esc then Enter) inserts a newline, and Up recalls earlier input. With piped
-stdin, each line is a message.
+Replies stream in as they are written and are rendered as Markdown when complete. Tool
+calls show as `● read(path=...)` with the first lines of their result; Ctrl+O expands
+or collapses tool output. A model's thinking shows as a one-line note
+(`∴ thought for 12s`); Ctrl+T shows it in full. Each run ends with a grey line of time,
+turns, tokens and tokens per second.
+
+The agent runs while the editor stays live: a message sent while it works is queued
+and sent when it finishes, and Esc interrupts it (keeping what had streamed).
+
+| Key | Action |
+|-----|--------|
+| Enter | send (queued while the agent works) |
+| Alt+Enter, Ctrl+J, `\` then Enter | new line; a paste keeps its newlines as one message |
+| Tab | complete a `/command`, its argument, or an `@file` |
+| Up / Down | earlier input (prefix search); history is kept in `~/.coreloop/history` |
+| Esc | interrupt the agent |
+| Ctrl+C | interrupt, else clear the input; twice on empty input quits |
+| Ctrl+D | quit (on empty input) |
+| Shift+Tab | cycle thinking effort: none, low, medium, high |
+| Ctrl+O / Ctrl+T | expand tool output / show thinking |
+| Ctrl+L | redraw the screen |
+
+Typing `/` opens a menu of commands, each with its argument hint and description;
+commands that change something show the current value first (the model, the root, the
+thinking effort, context use). Arguments complete too: `/model ` lists the models the
+endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
+`/think ` the efforts.
+
+- `!cmd` runs a shell command in the root (Git Bash on Windows) and shows its output,
+  which goes to the model with your next message; `!!cmd` only shows it.
+- `@path` attaches a file under the root to the message (`@` completes file names,
+  using `rg --files` so `.gitignore` applies). Other `@words` are left alone.
+
+### Commands
+
+| Command | Action |
+|---------|--------|
+| `/help` | list commands |
+| `/model [name]` | show the model and the endpoint's models, or switch |
+| `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts; tools and history are kept |
+| `/think [effort]` | show or set `reasoning_effort` (`none`, `low`, `medium`, `high`) |
+| `/tools` | list the enabled tools and the others `--tools` can enable |
+| `/root [path]` | show or change the file-tool root |
+| `/new` (`/clear`) | start a new conversation |
+| `/save [path]` | save the conversation as JSONL (default `~/.coreloop/sessions/`) |
+| `/load [n or path]` | list saved conversations, or load one |
+| `/retry` | send the last message again |
+| `/compact [focus]` | replace the history with a summary the model writes, to free context |
+| `/usage` | context use and the last run's tokens |
+| `/system` | show the system prompt |
+| `/copy` | copy the last reply to the clipboard (OSC 52, and `clip`/`pbcopy`/`wl-copy`) |
+| `/config [edit, use <p>, show <p>]` | the config file and profiles; `edit` opens `$EDITOR` |
+| `/hotkeys` | the keyboard shortcuts |
+| `/self [request]` | have the model change coreloop's own config, plugins and skills (see [Skills](#skills)) |
+| `/quit` (`/exit`, `/q`) | end the session |
+
+A lone `/word` that names no command (and no existing path) prints the available
+commands instead of being sent to the model; `/etc/hosts` or `/bogus please` still go to
+the model. The context window is set on the server: llama.cpp `-c`, Ollama a Modelfile
+`PARAMETER num_ctx` or `OLLAMA_CONTEXT_LENGTH` (its OpenAI endpoint ignores `num_ctx`).
+
+## Skills
+
+A skill is a slash command that sends instructions to the model: a Markdown file,
+`<name>/SKILL.md` or `<name>.md`, in `~/.coreloop/skills/` or a project's
+`.coreloop/skills/` (which wins on a name clash). Frontmatter is optional:
+
+```markdown
+---
+name: review
+description: Review the uncommitted changes
+tools: read, grep, bash
+---
+Review the uncommitted changes in {coreloop:root}. Run `git diff` first. Report only
+real problems, most severe first, with file and line.
+```
+
+`/review focus on error handling` adds the listed `tools` to the session if they are
+missing, then sends the body followed by the request. `{coreloop:root}`,
+`{coreloop:model}`, `{coreloop:profile}`, `{coreloop:home}` and `{coreloop:config_path}`
+are filled in.
+
+The bundled `/self` skill teaches the model how coreloop is configured and extended, and
+gives it two tools: `coreloop_config` (show the config with secrets hidden, set or unset
+a key, add a profile, pick the default profile) and `coreloop_extensions` (list, read
+and write plugins in `~/.coreloop/plugins/` and skills in `~/.coreloop/skills/`). Every
+change is shown and needs a `y` from you. A plugin it writes is imported at once (its
+commands work straight away, its tools are enabled for the session) and added to
+`[profiles.default] plugins`; a skill it writes is a command at once. It refuses to
+write a literal API key: use a `{{VAR}}` reference.
+
+```text
+/self add a /time command that prints the local date and time
+/self make a profile "groq" for llama-3.3-70b-versatile using GROQ_API_KEY
+/self write a skill /commit that drafts a commit message from git diff --cached
+```
+
+`CORELOOP_HOME` moves `~/.coreloop` (history, sessions, plugins, skills).
+
+## `core config`
+
+`core config` edits `~/.coreloop.toml` (or `$CORELOOP_CONFIG`) in place, keeping its
+comments and layout:
+
+```bash
+core config                                   # file, default profile, each profile's model and endpoint
+core config show work                         # a profile's own keys (secrets hidden); --merged for the effective ones
+core config set work model qwen3:14b          # values are TOML: 120, true, ["read","ls"], or a plain string
+core config set work config.tool.read.max_lines 200
+core config unset work llm_timeout
+core config add groq --base-url https://api.groq.com/openai/v1 --api-key-env GROQ_API_KEY --model llama-3.3-70b-versatile
+core config add local                         # in a terminal: asks for the URL and key variable, Tab-completes the model
+core config use work                          # core without --profile now uses work
+core config models work                       # the models work's endpoint serves
+core config remove work
+core config edit                              # open in $VISUAL / $EDITOR
+```
+
+`core config use NAME` writes a top-level `default_profile = "NAME"`; `--profile`
+overrides it.
+
+## `core update`
+
+`core update` checks PyPI for a newer release and upgrades the way coreloop was
+installed: `uv tool upgrade coreloop`, `pipx upgrade coreloop`, or `pip install --upgrade
+coreloop` in the running environment. It asks first (`--yes` skips the question);
+`--check` only reports. An editable install from a checkout is left alone, with a note
+to update the checkout.
 
 ## Tools
 
@@ -154,7 +278,7 @@ reported (on stderr with `-p`, which then exits 1). There is no turn limit by de
 with `-n` or `[config.ui.core] max_turns` to stop a small model that loops on tool calls. A `-p` run
 that ends on an empty reply (or, with `write` or `edit` enabled, on a reply holding a code block)
 gets up to two follow-up prompts asking for a tool call. `[config.ui.core] tool_result_preview`
-sets how many characters of each tool result the REPL shows (default 300). With Ollama, also check
+sets how many characters of each tool result the REPL shows collapsed (default 300, at most three lines). With Ollama, also check
 the model's context length: Ollama truncates longer prompts, dropping the oldest messages,
 and its `/v1` endpoint ignores per-request `num_ctx`, so set it with
 `OLLAMA_CONTEXT_LENGTH` or a Modelfile.
@@ -179,12 +303,12 @@ def now() -> str:
     ...
 
 
-def usage(agent: Agent, arg: str) -> str:  # return text to print, or None
-    """Show token usage of the last run."""  # first line shown by /help
+def tokens(agent: Agent, arg: str) -> str:  # return text to print, or None
+    """Show token usage of the last run."""  # first line shown by /help and the / menu
     return f"prompt tokens: {agent.run_usage.prompt_tokens}"
 
 
-commands["/usage"] = usage
+commands["/tokens"] = tokens
 ```
 
 A plugin that needs a resource for the whole session (a server connection, a database)
@@ -251,10 +375,12 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
             asyncio.run(repl(agent, commands={"/usage": usage}))
 ```
 
-`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, and `/clear` as an alias of
-`/new`); map a
-name to None to remove one. A command may be async, the leading `/` is optional, and a
-command that raises prints the error without ending the REPL.
+`commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, `/think`, `/usage`,
+`/system`, `/save`, `/load`, and `/clear` as an alias of `/new`); map a name to None to remove
+one. A command may be async, the leading `/` is optional, and a command that raises prints the
+error without ending the REPL. A command that returns `Prompt("...")` (from `coreloop.cli`)
+sends that text to the model as if typed; skills are commands of this kind. Pass
+`repl(..., profile_name="default")` to add `/profile` and `/config`.
 
 Plugins cover tools and slash commands. To add shell subcommands as well, keep all of
 `core`'s options by importing its Typer app and pointing your own entry point at it:
