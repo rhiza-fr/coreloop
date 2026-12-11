@@ -120,7 +120,8 @@ async def test_custom_commands_add_replace_and_remove(
     assert "hello World" in out
     assert "custom model" in out
     assert "/new" not in out.split("Commands:")[1].splitlines()[0]
-    assert agent.prompts == ["/new"]  # removed command goes to the model as text
+    assert "Unknown command: /new." in out  # a removed command is not sent to the model
+    assert agent.prompts == []
 
 
 @pytest.mark.asyncio
@@ -242,3 +243,75 @@ def test_header_colours_keys_and_skips_highlighting(tmp_path: Path):
     out = cap.get()
     assert "\x1b[38;2;176;128;80mmodel=\x1b[0m\x1b[36mqwen4-35B" in out  # orange key, plain value
     assert "\x1b[35m" not in out  # no repr highlighting (magenta values)
+
+
+@pytest.mark.asyncio
+async def test_clear_is_an_alias_of_new(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter(["hello", "/clear", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+    agent.messages = [Message(role="user", content="old")]
+    await _run.repl(cast("Any", agent))
+    out = capsys.readouterr().out
+    assert agent.messages == []
+    assert "Started new conversation." in out
+    assert agent.prompts == ["hello"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_command_lists_commands_instead_of_chatting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    existing = tmp_path / "notes"
+    existing.mkdir()
+    inputs = iter(["/bogus", "/etc/hosts", "/bogus please", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+    await _run.repl(cast("Any", agent))
+    out = capsys.readouterr().out
+    assert "Unknown command: /bogus. Commands: /quit  /new  /model" in out
+    # A path or a sentence still goes to the model.
+    assert agent.prompts == ["/etc/hosts", "/bogus please"]
+
+
+@pytest.mark.asyncio
+async def test_lone_word_naming_an_existing_path_goes_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(_run.Path, "exists", lambda self: str(self) in ("/tmp", "\\tmp"))
+    inputs = iter(["/tmp", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+    await _run.repl(cast("Any", agent))
+    assert agent.prompts == ["/tmp"]
+
+
+def test_command_output_styles_names_labels_values_and_warnings():
+    def spans(line: str) -> list[tuple[str, str]]:
+        t = _run._style_line(line)
+        return [(t.plain[s.start : s.end], str(s.style)) for s in t.spans]
+
+    assert spans("/help   List commands.") == [("/help", "bright_magenta")]
+    assert spans("  read: Use this to read.") == [("read", "bright_magenta")]
+    assert spans("Model: m  (/model <name> to change)") == [
+        ("Model:", "#b08050"),
+        (" m", "cyan"),
+        ("  (/model <name> to change)", "bright_black"),
+    ]
+    assert str(_run._style_line("Not a directory: D:/nope").style) == "yellow"
+    assert spans("Started new conversation.") == [("Started new conversation.", "magenta")]
+
+
+@pytest.mark.asyncio
+async def test_failed_root_change_does_not_reprint_the_status_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    inputs = iter([f"/root {tmp_path / 'missing'}", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+    agent = _Agent(str(tmp_path))
+    await _run.repl(cast("Any", agent))
+    out = capsys.readouterr().out
+    assert "Not a directory:" in out
+    assert out.count("model=m") == 1  # the startup header only

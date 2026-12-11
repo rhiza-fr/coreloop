@@ -1,6 +1,7 @@
 """Ctrl-C ends the CLI with exit code 130 and no traceback."""
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -40,6 +41,22 @@ def test_unknown_tool_exits_1(monkeypatch: pytest.MonkeyPatch):
     result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "--tools", "read,nope"])
     assert result.exit_code == 1
     assert "Unknown tool 'nope'" in result.output
+
+
+def test_empty_tools_flag_disables_profile_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    config = tmp_path / "coreloop.toml"
+    config.write_text('[profiles.default]\nmodel = "m"\ntools = "read,ls"\n', encoding="utf-8")
+    monkeypatch.setenv("CORELOOP_CONFIG", str(config))
+    seen: list[set[str]] = []
+
+    async def run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
+        seen.append(set(self.tools))
+        yield Message(role="assistant", content="done")
+
+    monkeypatch.setattr(Agent, "run", run)
+    result = CliRunner().invoke(app, ["--no-cache", "--tools", "", "-p", "hi"])
+    assert result.exit_code == 0, result.output
+    assert seen == [set()]
 
 
 def test_plugin_commands_reach_the_core_repl(monkeypatch: pytest.MonkeyPatch):

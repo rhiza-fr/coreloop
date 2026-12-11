@@ -4,9 +4,31 @@
 
 ### Changed
 
+- **A multi-line paste in the `core` REPL is one message.** Input in a terminal now goes
+  through `prompt_toolkit` (new dependency of the `cli` extra): a pasted block keeps its
+  newlines instead of sending each line as its own prompt, Alt+Enter inserts a newline,
+  and Up recalls earlier input. Piped stdin still reads one message per line.
+
 - **A `bash` timeout keeps the output printed so far.** The error now ends with
   `Output before the timeout:` and what the command printed, so the model can see where
   it stuck instead of only that it did.
+
+- **`/clear` starts a new conversation in the `core` REPL**, like `/new`.
+
+- **A mistyped REPL command is not sent to the model.** A lone `/word` that names no
+  command (and no existing path) prints the available commands. Input with a space or a
+  second `/`, such as `/etc/hosts`, is still a prompt.
+
+- **REPL command output has colour structure.** Command and tool names stand out, labels
+  and values use the status line's colours, hints are grey, and errors such as
+  `Not a directory` are yellow, instead of the whole block in one magenta.
+
+### Fixed
+
+- **A failed `/root` no longer reprints the status line**, as if the root had changed.
+
+- **`core --tools ""` runs with no tools again.** An empty `--tools` was taken as
+  "not given", so the profile's tools were used.
 
 ## [0.4.0] — 2026-12-10
 

@@ -309,7 +309,7 @@ def main(
     if extra_body is not None:
         agent_cfg.llm_extra_body = extra_body
 
-    # Resolve tools: --tools flag overrides profile tools list
+    # Resolve tools: --tools flag overrides profile tools list; --tools "" means none
     tools_opt = tools
     if tools_opt is None and agent_cfg.tools:
         tools_opt = ",".join(agent_cfg.tools)
@@ -319,7 +319,7 @@ def main(
     with cli_errors():
         built_tools = (
             build_tools(tools_opt, agent_cfg.root, raw, searxng_url=searxng_url)
-            if tools_opt
+            if tools_opt is not None
             else None
         )
         agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
