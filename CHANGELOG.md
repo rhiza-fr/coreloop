@@ -29,25 +29,29 @@
   become slash commands that send their instructions to the model, optionally adding
   tools. The bundled `/self` skill lets the model change coreloop itself: its config
   (`coreloop_config`) and its plugins and skills (`coreloop_extensions`). Every change is
-  shown and needs your approval; a plugin it writes is loaded at once and added to the
-  default profile's `plugins`.
+  shown and needs your `y`; a plugin it writes is loaded at once (written again, it is
+  reloaded) and added to the default profile's `plugins`. A skill cannot take a REPL
+  command's name, and a project's skill asks before it adds tools.
 
 - **`core config`** shows and edits `~/.coreloop.toml` from the shell, keeping comments:
   `show`, `set`, `unset`, `add` (interactive, with model completion from the endpoint),
   `remove`, `use`, `models`, `edit`, `path`. A top-level `default_profile` picks the
   profile `core` uses without `--profile`.
 
-- **`core update`** upgrades coreloop the way it was installed (uv tool, pipx or pip);
-  `--check` only reports.
+- **`core update`** upgrades coreloop the way it was installed (uv tool, pipx or pip,
+  keeping the extras); `--check` only reports.
 
 - **Library:** `Agent.base_url` and `Agent.api_key` are settable, `Agent.list_models()`
-  and `coreloop._api_client.list_models()` read `GET /models`, and
+  and `coreloop._api_client.list_models()` read `GET /models`,
+  `tool_registry.unregister()` removes a registered tool, and
   `profiles.default_profile_name()` / `profile_names()` read the config file. A REPL
   command may return `coreloop.cli.Prompt` to send text to the model.
 
 ### Changed
 
 - The `cli` extra adds `tomlkit`, for editing the config file without losing comments.
+  Without it `core` still runs; only `core config` asks for it.
+- With `$CORELOOP_CONFIG` set, `core` no longer copies that file to `~/.coreloop.toml`.
 - `/root` accepts `~` paths.
 
 ## [0.4.1] — 2026-12-11

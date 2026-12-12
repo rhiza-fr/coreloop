@@ -1,5 +1,6 @@
 """``core update``: find how coreloop was installed and upgrade it the same way."""
 
+import importlib.util
 import itertools
 import json
 import shutil
@@ -8,6 +9,8 @@ import sys
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 import httpx
 
@@ -51,7 +54,7 @@ def detect(prefix: Path | None = None, direct_url: dict | None = None) -> Instal
     prefix = prefix or Path(sys.prefix)
     direct = _direct_url() if direct_url is None else direct_url
     if direct.get("dir_info", {}).get("editable"):
-        src = direct.get("url", "").removeprefix("file:///").removeprefix("file://")
+        src = url2pathname(unquote(urlparse(direct.get("url", "")).path))
         return Install(
             "editable",
             None,
@@ -62,21 +65,35 @@ def detect(prefix: Path | None = None, direct_url: dict | None = None) -> Instal
         return Install("uv-tool", ["uv", "tool", "upgrade", "coreloop"])
     if "pipx" in prefix.parts:
         return Install("pipx", ["pipx", "upgrade", "coreloop"])
-    return Install("pip", [sys.executable, "-m", "pip", "install", "--upgrade", "coreloop"])
+    spec = f"coreloop[{','.join(installed_extras())}]"
+    return Install("pip", [sys.executable, "-m", "pip", "install", "--upgrade", spec])
+
+
+def installed_extras() -> list[str]:
+    """The extras whose packages are present: ``cli`` (this is the CLI), plus ``web``
+    and ``mcp``. Plain ``pip install --upgrade coreloop`` would not install what a
+    newer release adds to them."""
+    extras = ["cli"]
+    for extra, module in (("web", "html_to_markdown"), ("mcp", "mcp")):
+        if importlib.util.find_spec(module) is not None:
+            extras.append(extra)
+    return extras
 
 
 def _version_key(v: str) -> tuple[int, ...]:
-    """Release numbers padded to three, then 0 for a release or -1 for a pre-release
-    (``0.4.2.dev0``, ``0.5.0rc1`` sort below ``0.4.2``, ``0.5.0``)."""
+    """Release numbers padded to three, then -1 for a pre-release, 0 for a release or
+    1 for a post-release (``0.4.2.dev0`` < ``0.4.2`` < ``0.4.2.post1``); a ``+local``
+    part is ignored."""
     nums: list[int] = []
     pre = 0
-    for part in v.split("."):
+    for part in v.split("+", 1)[0].split("."):
         if part.isdigit():
             nums.append(int(part))
             continue
         if digits := "".join(itertools.takewhile(str.isdigit, part)):
             nums.append(int(digits))
-        pre = -1
+            part = part[len(digits) :]
+        pre = 1 if part.startswith("post") else -1
         break
     nums += [0] * (3 - len(nums))
     return (*nums, pre)

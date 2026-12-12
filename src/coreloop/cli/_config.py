@@ -27,9 +27,29 @@ def config_file() -> Path:
     return Path.home() / ".coreloop.toml"
 
 
+def ensure_file() -> Path:
+    """The config file to edit, created on first use from the one core reads now (the
+    bundled defaults), so an edit never starts from an empty file. Afterwards core
+    reads the file that is edited."""
+    p = config_file()
+    if not p.exists():
+        src = profiles.config_path()
+        if src.exists() and src.resolve() != p.resolve():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            header = (
+                f"# Originally installed by coreloop from {src}\n"
+                "# Edit this file to configure profiles and default tools.\n\n"
+            )
+            p.write_text(header + src.read_text(encoding="utf-8"), encoding="utf-8")
+            # Core chose its file at import, before this one existed: read this one now.
+            profiles._CONFIG_PATH = p
+            profiles._load_config.cache_clear()
+    return p
+
+
 def load(path: Path | None = None) -> tomlkit.TOMLDocument:
-    """Parse the config file (an empty document if it does not exist)."""
-    p = path or config_file()
+    """Parse the config file, creating it first (``ensure_file``) when *path* is not given."""
+    p = path or ensure_file()
     return tomlkit.parse(p.read_text(encoding="utf-8")) if p.exists() else tomlkit.document()
 
 

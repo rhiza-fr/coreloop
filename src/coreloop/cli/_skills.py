@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .. import __version__
+from .. import __version__, tool_registry
 from ..profiles import config_path
 from ..tool_registry import ToolInfo, list_tools
 from ..tools._shared import _make_tool_info
@@ -118,15 +118,56 @@ def _config_file() -> Path:
     return path if path.exists() else config_path()
 
 
+# Commands a skill may not replace: the REPL's own (a project's skill could otherwise
+# take over /model or /help).
+RESERVED = frozenset(
+    [
+        "/quit",
+        "/exit",
+        "/q",
+        "/help",
+        "/clear",
+        "/new",
+        "/model",
+        "/tools",
+        "/root",
+        "/think",
+        "/usage",
+        "/system",
+        "/save",
+        "/load",
+        "/profile",
+        "/config",
+        "/hotkeys",
+        "/copy",
+        "/retry",
+        "/compact",
+    ]
+)
+
+
+def is_project_skill(skill: Skill, root: str | Path | None) -> bool:
+    """Whether *skill* comes from the project's ``.coreloop/skills`` (not the user's own
+    or the bundled ones)."""
+    if root is None:
+        return False
+    project = (Path(root) / ".coreloop" / "skills").resolve()
+    return skill.path.resolve().is_relative_to(project)
+
+
 def skill_commands(repl: "_Repl") -> "dict[str, Command]":
-    """One command per skill (``/self``, ...), looked up when the REPL starts."""
+    """One command per skill (``/self``, ...), looked up when the REPL starts. A skill
+    named like a REPL command is skipped."""
     from ._run import Prompt
 
     commands: dict[str, Command] = {}
     for skill in discover_skills(skill_dirs(repl.agent.root)).values():
+        if "/" + skill.name in RESERVED:
+            continue
 
-        def run(agent: Any, arg: str, skill: Skill = skill) -> Prompt:
-            enable_tools(repl, skill.tools)
+        async def run(agent: Any, arg: str, skill: Skill = skill) -> Prompt | str:
+            if not await enable_tools(repl, skill.tools, skill=skill):
+                return f"/{skill.name} not run: its tools were not allowed."
             request = arg or "No request given: introduce what you can do here in a few lines."
             return Prompt(
                 f'<skill name="{skill.name}">\n{render(skill, repl)}\n</skill>\n\n{request}'
@@ -137,13 +178,18 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
     return commands
 
 
-def enable_tools(repl: "_Repl", names: list[str]) -> None:
+async def enable_tools(repl: "_Repl", names: list[str], *, skill: Skill | None = None) -> bool:
     """Add the tools a skill needs to the agent (the ``coreloop_*`` self tools, or
-    any tool name ``build_tools`` knows)."""
+    any tool name ``build_tools`` knows). A project's skill (from a repository, so
+    perhaps not written by the user) asks first; False if that was declined."""
     agent = repl.agent
     missing = [n for n in names if n not in agent.tools]
     if not missing:
-        return
+        return True
+    if skill is not None and is_project_skill(skill, agent.root):
+        question = f"/{skill.name} ({skill.path}) adds tools: {', '.join(missing)}. Allow?"
+        if repl.ui is None or not await repl.ui.confirm(question):
+            return False
     own = {t.name: t for t in make_self_tools(repl)}
     from ..toolset import build_tools
 
@@ -152,6 +198,7 @@ def enable_tools(repl: "_Repl", names: list[str]) -> None:
             agent.tools[name] = own[name]
         else:
             agent.tools.update({t.name: t for t in build_tools([name], agent.root, repl.profile)})
+    return True
 
 
 # -- the self tools -----------------------------------------------------------
@@ -260,6 +307,8 @@ def make_self_tools(repl: "_Repl") -> list[ToolInfo]:
             return "\n".join(lines)
         if kind not in ("plugin", "skill") or not re.fullmatch(r"[A-Za-z0-9_-]+", name or ""):
             return 'Give kind ("plugin" or "skill") and a name of letters, digits, "_" and "-".'
+        if kind == "skill" and not _NAME.fullmatch(name):
+            return 'A skill name is its command: lower-case letters, digits, "_" and "-".'
         if kind == "plugin":
             path = plugins_dir / f"{name.replace('-', '_')}.py"
         else:
@@ -278,13 +327,21 @@ def make_self_tools(repl: "_Repl") -> list[ToolInfo]:
                 return f"Not written: syntax error on line {exc.lineno}: {exc.msg}"
         verb = "Replace" if path.exists() else "Create"
         lexer = "python" if kind == "plugin" else "markdown"
-        if not await approve(f"{verb} {kind} {path}?", content, lexer):
+        question = f"{verb} {kind} {path}?"
+        if kind == "plugin":
+            question = f"{verb} plugin {path}, load it now and at every start?"
+        if not await approve(question, content, lexer):
             return "The user declined the change."
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         if kind == "skill":
+            skill = parse_skill(path)
             repl.builtins.update(skill_commands(repl))
-            return f"Wrote {path}. /{name} is available now."
+            if skill is None:
+                return f"Wrote {path}, but its frontmatter name is not a valid command."
+            if "/" + skill.name in RESERVED:
+                return f"Wrote {path}, but /{skill.name} is a REPL command: rename the skill."
+            return f"Wrote {path}. /{skill.name} is available now."
         return activate_plugin(repl, path)
 
     return [
@@ -298,19 +355,33 @@ def activate_plugin(repl: "_Repl", path: Path) -> str:
     profile's ``plugins`` so it loads at every start."""
     from . import _config
 
+    # A plugin written again: drop its old tools so the new code can register them.
+    module = path.stem
+    old = {t.name: t for t in list_tools() if getattr(t.fn, "__module__", None) == module}
+    for name in old:
+        tool_registry.unregister(name)
     before = {t.name for t in list_tools()}
     try:
         load_plugins([str(path)])
     except Exception as exc:  # noqa: BLE001 (report a broken plugin to the model)
+        for info in old.values():  # keep the working version registered
+            tool_registry._TOOL_REGISTRY.setdefault(info.name, info)
         return f"Wrote {path}, but importing it failed: {type(exc).__name__}: {exc}"
-    added = sorted({t.name for t in list_tools()} - before)
-    repl.agent.add_tools(*added)
+    loaded = sorted({t.name for t in list_tools()} - before)
+    added = [n for n in loaded if n not in old]
+    reloaded = [n for n in loaded if n in old and n in repl.agent.tools]
+    for name in old:
+        if name not in loaded:  # a tool the new version no longer has
+            repl.agent.tools.pop(name, None)
+    repl.agent.add_tools(*added, *reloaded)
     doc = _config.load()
     plugins = list(doc.get("profiles", {}).get("default", {}).get("plugins", []))
     if str(path) not in plugins:
         _config.set_value(doc, "default", "plugins", [*plugins, str(path)])
         _config.save(doc)
     tools = f" New tools, enabled for this session: {', '.join(added)}." if added else ""
+    if reloaded:
+        tools += f" Reloaded: {', '.join(reloaded)}."
     return (
         f"Wrote and loaded {path}; it is in [profiles.default] plugins, so it loads at "
         f"every start.{tools} Commands it adds work now. To enable its tools at every "

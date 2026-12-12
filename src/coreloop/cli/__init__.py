@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
-from pathlib import Path
 from typing import Any
 
 try:
@@ -16,14 +15,12 @@ from .. import __version__
 from .._logging import setup_logging
 from ..agent import Agent
 from ..profiles import (
-    config_path,
     default_profile_name,
     get_config,
     load_profile,
     resolve_profile,
 )
 from ..toolset import BUILTIN_TOOL_NAMES, build_tools, default_system, load_plugins
-from ._config_cli import config_app as _config_app
 from ._run import (
     Command,
     Prompt,
@@ -98,18 +95,13 @@ def _mcp_lifespan(profile: dict[str, Any]) -> list[Lifespan]:
 
 
 def _ensure_home_config() -> None:
-    dst = Path.home() / ".coreloop.toml"
-    if dst.exists():
+    """Create ``~/.coreloop.toml`` from the bundled config on first run, and read it
+    from then on (``$CORELOOP_CONFIG`` names the file to use instead)."""
+    try:
+        from ._config import ensure_file
+    except ImportError:  # no tomlkit: core still runs, from the config it found
         return
-    src = config_path()
-    if src == dst:
-        return
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    header = (
-        f"# Originally installed by coreloop from {src}\n"
-        "# Edit this file to configure profiles and default tools.\n\n"
-    )
-    dst.write_text(header + src.read_text())
+    ensure_file()
 
 
 @app.callback(invoke_without_command=True)
@@ -378,6 +370,18 @@ def update(
     from ._update import run
 
     raise typer.Exit(run(check=check, yes=yes, echo=typer.echo, confirm=typer.confirm))
+
+
+try:
+    from ._config_cli import config_app as _config_app
+except ImportError as _exc:
+    # tomlkit missing (an upgrade that skipped the cli extra): the rest of core works.
+    _missing = _exc.name
+    _config_app = typer.Typer(name="config", help="View and edit profiles (needs tomlkit).")
+
+    @_config_app.callback(invoke_without_command=True)
+    def _config_unavailable() -> None:
+        raise SystemExit(f'core config needs {_missing}: pip install "coreloop[cli]"')
 
 
 app.add_typer(_config_app, name="config")

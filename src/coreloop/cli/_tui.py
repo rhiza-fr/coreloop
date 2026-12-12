@@ -160,9 +160,12 @@ def render_ansi(renderable: RenderableType, width: int) -> list[str]:
 
 def short_path(path: str | Path) -> str:
     """*path* with the home directory written as ``~``."""
-    p = str(Path(path).resolve())
-    home = str(Path.home())
-    return "~" + p[len(home) :] if p.lower().startswith(home.lower()) else p
+    p = Path(path).resolve()
+    try:
+        rel = p.relative_to(Path.home())
+    except ValueError:
+        return str(p)
+    return "~" if rel == Path() else str(Path("~") / rel)
 
 
 def fmt_tokens(n: int) -> str:
@@ -456,6 +459,7 @@ class ReplUI:
         self._notice_until = 0.0
         self._ctrl_c_at = 0.0
         self._confirm: tuple[str, asyncio.Future[bool]] | None = None
+        self._side_task: asyncio.Task[Any] | None = None  # /compact's model call
         self._ticker: asyncio.Task[None] | None = None
         self._last_reply = ""
         self._models_url: str | None = None
@@ -685,15 +689,19 @@ class ReplUI:
             self.set_effort(nxt)
             self.notice(f"Thinking effort: {nxt}", 1.5)
 
+        # Inline, what is already printed stays in the terminal's scrollback as it is.
+        later = "" if self.fullscreen else " from now on"
+
         @kb.add("c-o")
         def _expand(event: KeyPressEvent) -> None:
             self.expanded = not self.expanded
-            self.notice(f"Tool output {'expanded' if self.expanded else 'collapsed'}", 1.5)
+            state = "expanded" if self.expanded else "collapsed"
+            self.notice(f"Tool output {state}{later}", 1.5)
 
         @kb.add("c-t")
         def _thinking(event: KeyPressEvent) -> None:
             self.show_thinking = not self.show_thinking
-            self.notice(f"Thinking {'shown' if self.show_thinking else 'hidden'}", 1.5)
+            self.notice(f"Thinking {'shown' if self.show_thinking else 'hidden'}{later}", 1.5)
 
         @kb.add("c-l")
         def _redraw(event: KeyPressEvent) -> None:
@@ -707,7 +715,8 @@ class ReplUI:
         def _page_down(event: KeyPressEvent) -> None:
             self.transcript.scroll(-max(1, self.transcript._height - 2))
 
-        for key, answer in (("y", True), ("Y", True), ("enter", True), ("n", False), ("N", False)):
+        # Only y approves: Enter, typed just as the question appears, must not.
+        for key, answer in (("y", True), ("Y", True), ("n", False), ("N", False)):
 
             @kb.add(key, filter=confirming)
             def _confirm_key(event: KeyPressEvent, answer: bool = answer) -> None:
@@ -921,8 +930,11 @@ class ReplUI:
         self._inputs.put_nowait(None)
 
     def interrupt(self) -> None:
-        """Stop the running agent now (abandoning running tools)."""
-        if self.running:
+        """Stop the running agent now (abandoning running tools), or /compact."""
+        if self._side_task is not None:
+            self._side_task.cancel()
+            self.notice("Interrupted", 2.0)
+        elif self.running:
             self.agent.abort()
             self.notice("Interrupted", 2.0)
 
@@ -1301,8 +1313,8 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
             ask += f" Focus on: {arg}"
         ui.running = True
         ui._run_started = time.monotonic()
-        try:
-            reply = await complete(
+        ui._side_task = asyncio.ensure_future(
+            complete(
                 [*agent.messages, Message(role="user", content=ask)],
                 model=agent.model,
                 base_url=agent.base_url,
@@ -1311,9 +1323,19 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
                 llm_extra_body=agent.llm_extra_body,
                 cache_dir=None,
             )
+        )
+        try:
+            reply = await ui._side_task
+        except asyncio.CancelledError:
+            if (task := asyncio.current_task()) is not None and task.cancelling():
+                raise  # the session itself is ending
+            return "Compact interrupted; the history is unchanged."
         finally:
             ui.running = False
-        summary = reply.content or ""
+            ui._side_task = None
+        summary = (reply.content or "").strip()
+        if not summary:
+            return "Compact failed: the model returned no summary; the history is unchanged."
         agent.start(
             [
                 Message(role="user", content=f"Summary of our conversation so far:\n\n{summary}"),

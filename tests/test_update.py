@@ -28,6 +28,23 @@ def test_version_order():
     assert not _update._newer("0.4.1", "0.4.2.dev0")
     assert not _update._newer("0.4.1", "0.4.1")
     assert _update._newer("0.10.0", "0.9.9")
+    assert _update._newer("0.4.2.post1", "0.4.2")
+    assert not _update._newer("0.4.2", "0.4.2.post1")
+    assert _update._newer("0.5.0", "0.5.0rc1")
+    assert not _update._newer("0.4.2", "0.4.2+local")
+
+
+def test_pip_upgrade_keeps_the_extras(tmp_path: Path):
+    pip = _update.detect(tmp_path / "venv", {})
+    assert pip.command is not None
+    spec = pip.command[-1]
+    assert spec.startswith("coreloop[cli")  # a new CLI dependency gets installed too
+
+
+def test_editable_path_is_a_real_path():
+    url = Path("/src/coreloop").resolve().as_uri()
+    detail = _update.detect(Path("x"), {"url": url, "dir_info": {"editable": True}}).detail
+    assert str(Path("/src/coreloop").resolve()) in detail
 
 
 def _flow(monkeypatch: pytest.MonkeyPatch, latest: str | None, kind: str = "uv-tool", **kw):

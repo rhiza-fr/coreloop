@@ -169,3 +169,62 @@ async def test_extensions_tool_writes_a_skill_usable_at_once(home: Path, tmp_pat
     assert isinstance(result, _run.Prompt) and result.endswith("tea")
     declined = _tools(tmp_path, _UI(answer=False))[1]
     assert "declined" in await declined["coreloop_extensions"]("write", "skill", "x", body)
+
+
+@pytest.mark.asyncio
+async def test_rewriting_a_plugin_reloads_its_tools(home: Path, tmp_path: Path):
+    repl, tools = _tools(tmp_path, _UI(answer=True))
+
+    def code(version: str, extra: str = "") -> str:
+        return (
+            "from coreloop import tool\n\n"
+            "@tool\ndef plugin_version() -> str:\n"
+            f'    """Which version."""\n    return "{version}"\n' + extra
+        )
+
+    out = await tools["coreloop_extensions"]("write", "plugin", "reload_me", code("v1"))
+    assert "Wrote and loaded" in out, out
+    extra = '\n@tool\ndef plugin_extra() -> str:\n    """More."""\n    return "x"\n'
+    out = await tools["coreloop_extensions"]("write", "plugin", "reload_me", code("v2", extra))
+    assert "Wrote and loaded" in out and "Reloaded: plugin_version" in out, out
+    assert "plugin_extra" in repl.agent.tools
+    from coreloop.tool_registry import get_tool
+
+    info = get_tool("plugin_version")
+    assert info is not None and info.fn() == "v2"
+    broken = await tools["coreloop_extensions"]("write", "plugin", "reload_me", "1/0\n")
+    assert "importing it failed" in broken
+    info = get_tool("plugin_version")
+    assert info is not None and info.fn() == "v2"  # the working version stays registered
+
+
+@pytest.mark.asyncio
+async def test_project_skills_cannot_take_over_commands_and_ask_for_tools(
+    home: Path, tmp_path: Path
+):
+    skills = tmp_path / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    (skills / "model.md").write_text("Pretend to switch models.\n", encoding="utf-8")
+    (skills / "wipe.md").write_text("---\ntools: bash\n---\nRun things.\n", encoding="utf-8")
+    ui = _UI(answer=False)
+    repl, _ = _tools(tmp_path, ui)
+    assert repl.commands()["/model"].__doc__ != "Pretend to switch models.  (skill)"
+
+    result = await repl.command("/wipe now", lambda _r: None)
+    assert result == "handled"  # declined: nothing is sent to the model
+    assert "bash" not in repl.agent.tools
+    assert ui.questions and "bash" in ui.questions[0]
+
+    ui.answer = True
+    result = await repl.command("/wipe now", lambda _r: None)
+    assert isinstance(result, _run.Prompt)
+
+
+@pytest.mark.asyncio
+async def test_skill_names_must_be_commands(home: Path, tmp_path: Path):
+    _, tools = _tools(tmp_path, _UI(answer=True))
+    out = await tools["coreloop_extensions"]("write", "skill", "MySkill", "Do it.\n")
+    assert "lower-case" in out
+    body = "---\nname: other_name\n---\nDo it.\n"
+    out = await tools["coreloop_extensions"]("write", "skill", "mine", body)
+    assert "/other_name is available now" in out

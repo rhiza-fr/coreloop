@@ -71,13 +71,14 @@ def path() -> None:
 
 @config_app.command()
 def show(
-    profile: str = typer.Argument("default", help="Profile name"),
+    profile: str | None = typer.Argument(None, help="Profile name (default: the default profile)"),
     merged: bool = typer.Option(
         False, "--merged", help="Show the effective settings (default profile merged in)"
     ),
 ) -> None:
     """Show a profile's settings (secrets hidden)."""
     doc = _doc()
+    profile = profile or _config.default_profile(doc)
     if not merged:
         try:
             typer.echo(_config.format_profile(doc, profile))

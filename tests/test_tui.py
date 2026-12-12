@@ -29,6 +29,7 @@ class _Agent:
         self.root = str(root)
         self.tools: dict[str, Any] = {}
         self.llm_extra_body: dict[str, Any] | None = None
+        self.llm_timeout: float | None = None
         self.served_context_window: int | None = 1000
         self.turn = 1
         self.last_run: RunEnd | None = None
@@ -280,3 +281,56 @@ async def test_library_warnings_go_to_the_transcript(tmp_path: Path):
     assert "warning: retry 1/2 in 1.0s" in _text(ui)
     assert "odd schema" in _text(ui)
     assert not logging.getLogger("coreloop").handlers
+
+
+@pytest.mark.asyncio
+async def test_only_y_approves_a_confirmation(tmp_path: Path):
+    agent = _Agent(tmp_path, _reply)
+    answers: list[bool] = []
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        holder: dict[str, _tui.ReplUI] = {}
+
+        async def ask(_agent: Any, _arg: str) -> str:
+            answers.append(await holder["ui"].confirm("Change it?"))
+            return "asked"
+
+        repl = _run._Repl(cast("Any", agent), profile=None, commands={"/ask": ask}, header=None)
+        ui = holder["ui"] = _tui.ReplUI(repl, fullscreen=True, history=InMemoryHistory())
+        repl.ui = ui
+        # Enter (typed just as the question appears) and other keys must not approve.
+        await _drive(ui, inp, ["/ask\r", 0.1, "\r", "x", 0.1, "n", 0.1, "/ask\r", 0.1, "y"])
+    assert answers == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_compact_keeps_history_when_it_fails_or_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import importlib
+
+    complete_module = importlib.import_module("coreloop.complete")
+    agent = _Agent(tmp_path, _reply)
+    agent._messages = [Message(role="user", content="q"), Message(role="assistant", content="a")]
+    agent.llm_timeout = None  # type: ignore[attr-defined]
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        ui = _ui(agent)
+        compact = _tui.ui_commands(ui)["/compact"]
+
+        async def empty(*_a: Any, **_k: Any) -> Message:
+            return Message(role="assistant", content="  ")
+
+        monkeypatch.setattr(complete_module, "complete", empty)
+        assert "history is unchanged" in await compact(agent, "")
+
+        async def slow(*_a: Any, **_k: Any) -> Message:
+            await asyncio.sleep(10)
+            return Message(role="assistant", content="never")
+
+        monkeypatch.setattr(complete_module, "complete", slow)
+        task = asyncio.create_task(compact(agent, ""))
+        await asyncio.sleep(0.05)
+        assert ui.running
+        ui.interrupt()
+        assert "interrupted" in await asyncio.wait_for(task, 2)
+        assert not ui.running
+    assert [m.content for m in agent.messages] == ["q", "a"]

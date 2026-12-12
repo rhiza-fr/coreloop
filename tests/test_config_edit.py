@@ -148,3 +148,38 @@ def test_agent_endpoint_is_settable():
     agent.api_key = None
     assert agent.base_url == "http://b/v1"
     assert agent.api_key is None
+
+
+def test_first_edit_starts_from_the_bundled_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """With no ~/.coreloop.toml yet, `core config set` copies the config core reads
+    (the bundled one) and edits that, instead of writing a one-profile stub."""
+    from coreloop import profiles
+
+    bundled = tmp_path / "bundled.toml"
+    bundled.write_text(CONFIG, encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.delenv("CORELOOP_CONFIG", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(profiles, "_CONFIG_PATH", bundled)
+    profiles._load_config.cache_clear()
+
+    result = CliRunner().invoke(app, ["config", "set", "qq", "model", "foo"])
+    assert result.exit_code == 0, result.output
+    text = (home / ".coreloop.toml").read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    assert data["profiles"]["default"]["model"] == "m"
+    assert data["profiles"]["qq"] == {"model": "foo"}
+    assert "# my comment" in text
+    # Core now reads the edited file, not the bundled one.
+    assert profiles.config_path() == home / ".coreloop.toml"
+    assert profiles.resolve_profile("qq").model == "foo"
+    assert tomllib.loads(bundled.read_text(encoding="utf-8")) == tomllib.loads(CONFIG)
+
+
+def test_config_show_defaults_to_the_default_profile(config: Path):
+    doc = _config.load()
+    _config.use_profile(doc, "work")
+    _config.save(doc)
+    shown = CliRunner().invoke(app, ["config", "show"])
+    assert "[profiles.work]" in shown.output

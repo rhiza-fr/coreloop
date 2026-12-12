@@ -286,6 +286,11 @@ def clear_registry() -> None:
     _TOOL_REGISTRY.clear()
 
 
+def unregister(name: str) -> ToolInfo | None:
+    """Remove *name* from the global registry (to reload a plugin); returns what it was."""
+    return _TOOL_REGISTRY.pop(name, None)
+
+
 def get_tool(name: str) -> ToolInfo | None:
     """Lookup a tool by name."""
     return _TOOL_REGISTRY.get(name)

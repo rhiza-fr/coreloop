@@ -194,7 +194,9 @@ real problems, most severe first, with file and line.
 `/review focus on error handling` adds the listed `tools` to the session if they are
 missing, then sends the body followed by the request. `{coreloop:root}`,
 `{coreloop:model}`, `{coreloop:profile}`, `{coreloop:home}` and `{coreloop:config_path}`
-are filled in.
+are filled in. A skill cannot take the name of a REPL command (`/model`, `/help`, ...).
+A project's skill comes with the repository, so you may not have written it: when it
+would add tools, `core` asks you first.
 
 The bundled `/self` skill teaches the model how coreloop is configured and extended, and
 gives it two tools: `coreloop_config` (show the config with secrets hidden, set or unset
@@ -233,13 +235,15 @@ core config edit                              # open in $VISUAL / $EDITOR
 ```
 
 `core config use NAME` writes a top-level `default_profile = "NAME"`; `--profile`
-overrides it.
+overrides it. Before `~/.coreloop.toml` exists, the first edit creates it from the
+bundled config, so the default profile and settings are kept.
 
 ## `core update`
 
 `core update` checks PyPI for a newer release and upgrades the way coreloop was
 installed: `uv tool upgrade coreloop`, `pipx upgrade coreloop`, or `pip install --upgrade
-coreloop` in the running environment. It asks first (`--yes` skips the question);
+"coreloop[cli]"` (plus `web` and `mcp` when installed) in the running environment, so new
+dependencies of the extras come too. It asks first (`--yes` skips the question);
 `--check` only reports. An editable install from a checkout is left alone, with a note
 to update the checkout.
 
