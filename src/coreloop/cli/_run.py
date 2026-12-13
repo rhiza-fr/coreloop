@@ -424,7 +424,7 @@ def _default_header(agent: Agent, profile: str | None = None) -> Text:
     return header
 
 
-def _fmt_tokens(n: int) -> str:
+def fmt_tokens(n: int) -> str:
     """Compact token count (k = 1024) for the context display: 200 -> '0.2k', 65536 -> '64k'."""
     k = n / 1024
     if k >= 10:
@@ -442,8 +442,8 @@ def _context_label(agent: Agent) -> str:
     used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
     window = getattr(agent, "served_context_window", None)
     if window:
-        return f"[{_fmt_tokens(used)}/{_fmt_tokens(window)}] "
-    return f"[{_fmt_tokens(used)}] " if used else ""
+        return f"[{fmt_tokens(used)}/{fmt_tokens(window)}] "
+    return f"[{fmt_tokens(used)}] " if used else ""
 
 
 def _prompt_session(**kwargs: Any) -> PromptSession[str]:

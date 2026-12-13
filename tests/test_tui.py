@@ -246,8 +246,8 @@ def test_footer_fits_and_drops_least_useful(tmp_path: Path):
 
 
 def test_helpers():
-    assert _tui.fmt_tokens(950) == "950"
-    assert _tui.fmt_tokens(12345) == "12.3k"
+    assert _tui.fmt_tokens(950) == "0.9k"
+    assert _tui.fmt_tokens(32768) == "32k"
     assert _tui.args_summary('{"path": "x", "n": 3}') == "path=x, n=3"
     assert _tui.args_summary("not json") == "not json"
     assert _tui.command_hint("/model", "Show or switch: /model <name>.") == "<name>"

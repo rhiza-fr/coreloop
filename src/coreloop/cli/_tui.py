@@ -66,7 +66,7 @@ from .. import __version__
 from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
 from ..types import Message, ToolCall, Usage
 from . import _herdr
-from ._run import Prompt
+from ._run import Prompt, fmt_tokens
 
 if TYPE_CHECKING:
     from ._run import _Repl
@@ -166,15 +166,6 @@ def short_path(path: str | Path) -> str:
     except ValueError:
         return str(p)
     return "~" if rel == Path() else str(Path("~") / rel)
-
-
-def fmt_tokens(n: int) -> str:
-    """Compact token count (k = 1000): 950 -> '950', 12345 -> '12.3k'."""
-    if n < 1000:
-        return str(n)
-    if n < 100_000:
-        return f"{n / 1000:.1f}k"
-    return f"{round(n / 1000)}k"
 
 
 def args_summary(arguments: str, limit: int = 100) -> str:
