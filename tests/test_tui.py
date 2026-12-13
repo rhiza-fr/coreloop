@@ -334,3 +334,53 @@ async def test_compact_keeps_history_when_it_fails_or_is_interrupted(
         assert "interrupted" in await asyncio.wait_for(task, 2)
         assert not ui.running
     assert [m.content for m in agent.messages] == ["q", "a"]
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_interrupts_clears_then_quits_on_a_quick_second_press(tmp_path: Path):
+    async def slow(agent: _Agent, messages: list[Message]) -> AsyncIterator[Any]:
+        await agent.aborted.wait()
+        yield _end(reason="aborted")
+
+    agent = _Agent(tmp_path, slow)
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        ui = _ui(agent)
+        task = asyncio.create_task(ui.run())
+        await asyncio.sleep(0.2)
+
+        async def send(text: str) -> None:
+            inp.send_text(text)
+            await asyncio.sleep(0.15)
+
+        await send("go\r")
+        assert ui.running
+        await send("\x03")  # running: interrupt, not quit
+        assert agent.aborted.is_set()
+        await asyncio.sleep(0.2)
+        assert not ui.running and not task.done()
+
+        await send("draft")
+        await send("\x03")  # text in the editor: clear it
+        assert ui.buffer.text == "" and not task.done()
+
+        await send("\x03")  # empty editor: warn
+        ui._ctrl_c_at -= 3  # the second press comes too late
+        await send("\x03")
+        assert not task.done()
+        await send("\x03")  # a quick second press quits
+        await asyncio.wait_for(task, 2)
+    assert "interrupted" in _text(ui)
+
+
+def test_history_file_lives_in_coreloop_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from prompt_toolkit.history import FileHistory
+
+    monkeypatch.setenv("CORELOOP_HOME", str(tmp_path / "home"))
+    history = _tui.ReplUI._history()
+    assert isinstance(history, FileHistory)
+    assert Path(str(history.filename)) == tmp_path / "home" / "history"
+
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+    monkeypatch.setenv("CORELOOP_HOME", str(blocker / "home"))  # cannot be created
+    assert isinstance(_tui.ReplUI._history(), InMemoryHistory)

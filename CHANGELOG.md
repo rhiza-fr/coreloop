@@ -17,8 +17,8 @@
   descriptions, showing the current value for those that change one. Arguments complete:
   `/model` from the endpoint's model list, `/profile`, `/root`, `/think`.
 
-- **New REPL commands and input forms:** `/profile` (switch endpoint, model and key,
-  keeping tools and history), `/think` (reasoning effort; Shift+Tab cycles it), `/save`
+- **New REPL commands and input forms:** `/profile` (switch to another profile's
+  endpoint, model, tools and settings, keeping history and the root), `/think` (reasoning effort; Shift+Tab cycles it), `/save`
   and `/load` (conversations in `~/.coreloop/sessions/`), `/retry`, `/compact` (replace
   the history with a summary), `/usage`, `/system`, `/copy`, `/config`, `/hotkeys`.
   `/model` without a name lists the endpoint's models. `@path` attaches a file under the

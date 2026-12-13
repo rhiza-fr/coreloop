@@ -153,7 +153,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 |---------|--------|
 | `/help` | list commands |
 | `/model [name]` | show the model and the endpoint's models, or switch |
-| `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts; tools and history are kept |
+| `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts, extra body, system prompt, tools and plugins; history and root are kept, so are tools the session added (MCP, `/self`) and a `/think` effort the profile does not set |
 | `/think [effort]` | show or set `reasoning_effort` (`none`, `low`, `medium`, `high`) |
 | `/tools` | list the enabled tools and the others `--tools` can enable |
 | `/root [path]` | show or change the file-tool root |

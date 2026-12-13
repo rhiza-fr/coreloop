@@ -281,7 +281,10 @@ async def test_unknown_command_lists_commands_instead_of_chatting(
 async def test_lone_word_naming_an_existing_path_goes_to_the_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    monkeypatch.setattr(_run.Path, "exists", lambda self: str(self) in ("/tmp", "\\tmp"))
+    exists = _run.Path.exists  # other paths (the config file) keep their real answer
+    monkeypatch.setattr(
+        _run.Path, "exists", lambda self: str(self) in ("/tmp", "\\tmp") or exists(self)
+    )
     inputs = iter(["/tmp", "/quit"])
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
     agent = _Agent(str(tmp_path))

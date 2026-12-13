@@ -549,19 +549,29 @@ class _Repl:
             _command_output(result, out)
         # Commands that change the session show where it now stands.
         failed = bool(result) and result.startswith(_WARN_PREFIXES)
-        changed = key == "/new" or (arg.strip() and key in ("/model", "/root") and not failed)
+        changed = key == "/new" or (
+            arg.strip() and key in ("/model", "/root", "/profile") and not failed
+        )
         if status_line and changed:
             out(Text.assemble(_default_header(self.agent), style="cyan"))
         return "handled"
 
 
+def _tool_names(tools: str | list[str] | None) -> list[str]:
+    """A profile's ``tools`` value (comma string or list) as names."""
+    if isinstance(tools, str):
+        tools = tools.split(",")
+    return [n.strip() for n in tools or [] if n.strip()]
+
+
 def _session_commands(repl: _Repl) -> dict[str, Command]:
     """Commands that switch or edit profiles: /profile, /config."""
     from ..profiles import load_profile, profile_names, resolve_profile
+    from ..toolset import load_plugins
     from . import _config
 
     def profile(agent: Agent, arg: str) -> str:
-        """Show the profiles, or switch endpoint and model: /profile <name>."""
+        """Show the profiles, or switch to one: /profile <name>."""
         if not arg:
             lines = [f"Profile: {repl.profile_name}  (/profile <name> to switch)", "Profiles:"]
             for name in profile_names():
@@ -570,16 +580,38 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
                 lines.append(f"  {name}: {model}{mark}")
             return "\n".join(lines)
         cfg = resolve_profile(arg)
+        raw = load_profile(arg)
+        load_plugins(raw.get("plugins") or [])
+        # Build the new profile's tools before changing anything, so a bad name fails cleanly.
+        new_tools = build_tools(cfg.tools or [], agent.root, raw)
+        was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+        # Replace the tools a profile gives (built-ins and the old profile's list); keep
+        # the ones the session added (MCP servers, /self tools, plugins loaded since).
+        old = BUILTIN_TOOL_NAMES | set(_tool_names((repl.profile or {}).get("tools")))
+        for name in [n for n in agent.tools if n in old]:
+            del agent.tools[name]
+        agent.tools.update({t.name: t for t in new_tools})
+        if cfg.system is not None:
+            agent.system = cfg.system
+        elif was_default:
+            agent.system = default_system(list(agent.tools.values()), agent.root)
+        # A thinking effort chosen in the session stays unless the profile sets one.
+        effort = (agent.llm_extra_body or {}).get("reasoning_effort")
+        extra = dict(cfg.llm_extra_body or {})
+        if effort is not None:
+            extra.setdefault("reasoning_effort", effort)
+        agent.llm_extra_body = extra or None
         agent.model = cfg.model
         agent.base_url = cfg.base_url
         agent.api_key = cfg.api_key
-        agent.llm_extra_body = cfg.llm_extra_body
         agent.llm_timeout = cfg.llm_timeout
         agent.http_request_timeout = cfg.http_request_timeout
         agent.tool_timeout = cfg.tool_timeout
         repl.profile_name = arg
-        repl.profile = load_profile(arg)
-        return f"Profile changed to {arg}: {cfg.model} at {cfg.base_url} (tools and history kept)"
+        repl.profile = raw
+        repl.preview_chars = int(get_config("ui.core.tool_result_preview", raw, 300))
+        tools = ", ".join(agent.tools) or "none"
+        return f"Profile changed to {arg}: {cfg.model} at {cfg.base_url}, tools: {tools}"
 
     async def config(agent: Agent, arg: str) -> str:
         """Show the config file and profiles: /config [edit | use <profile> | show <profile>]."""
