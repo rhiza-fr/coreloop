@@ -61,12 +61,62 @@ def test_inline_overrides_the_fullscreen_setting(
 
 @pytest.mark.parametrize(
     ("args", "message"),
-    [(["--json"], "--json needs -p"), (["-p", "hi", "--resume", "1"], "--resume opens the REPL")],
+    [
+        (["--json"], "--json needs -p"),
+        (["--resume", "a", "--session-id", "b"], "not both"),
+        (["-p", "hi", "--session-id", "../up"], "is not a session name"),
+        (["-p", "hi", "--session-id", "1"], "a position in the /resume list"),
+        (["-p", "hi", "--resume", "no-such-session"], "no saved session 'no-such-session'"),
+        (["-p", "-"], "stdin"),
+    ],
 )
-def test_options_for_the_other_mode_are_refused(args: list[str], message: str):
+def test_options_that_cannot_work_are_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, args: list[str], message: str
+):
+    monkeypatch.setenv("CORELOOP_HOME", str(tmp_path))
     result = CliRunner().invoke(app, ["--model", "m", "--no-cache", *args])
     assert result.exit_code == 1
     assert message in result.output
+
+
+def test_one_shot_turns_continue_a_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("CORELOOP_HOME", str(tmp_path))
+    sent: list[list[str | None]] = []
+
+    async def run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
+        self.start(messages)
+        sent.append([m.content for m in messages if m.role != "system"])
+        if messages[-1].content == "fail":
+            raise TimeoutError
+        answer = Message(role="assistant", content=f"answer {len(sent)}")
+        self.append(answer)
+        yield answer
+
+    monkeypatch.setattr(Agent, "run", run)
+    base = ["--model", "m", "--no-cache", "--tools", "", "--system", "now"]
+
+    def core(*args: str, stdin: str | None = None) -> Any:
+        return CliRunner().invoke(app, [*base, *args], input=stdin)
+
+    first = core("-p", "one", "--session-id", "bug1")
+    saved = tmp_path / "sessions" / "bug1.jsonl"
+    assert (first.exit_code, first.stdout) == (0, "answer 1\n")
+    assert f"New session: {saved}" in first.stderr
+
+    second = core("-p", "-", "--resume", "bug1", stdin="two\nlines \u00e9\n")
+    assert (second.exit_code, second.stdout) == (0, "answer 2\n")
+    assert sent[-1] == ["one", "answer 1", "two\nlines \u00e9"]
+
+    # A failed turn is saved, and the next prompt replaces the unanswered one.
+    assert core("-p", "fail", "--session-id", "bug1").exit_code == 1
+    assert "fail" in saved.read_text(encoding="utf-8")
+    third = core("-p", "three", "--session-id", "bug1", "--json")
+    assert sent[-1] == ["one", "answer 1", "two\nlines \u00e9", "answer 2", "three"]
+    assert len(third.stdout.splitlines()) == 2  # only this turn's messages
+
+    core("-p", "alone")
+    assert sent[-1] == ["alone"]
+    assert list(saved.parent.iterdir()) == [saved]
 
 
 def test_resume_hint_is_not_wrapped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

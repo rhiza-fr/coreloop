@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from typing import Any
@@ -21,16 +22,20 @@ from ..profiles import (
     resolve_profile,
 )
 from ..toolset import BUILTIN_TOOL_NAMES, build_tools, default_system, load_plugins
+from ..types import load_messages
 from ._run import (
     Command,
     Prompt,
     _default_header,
+    _sessions_dir,
     builtin_commands,
     cli_errors,
     end_note,
     once,
     print_http_error,
     repl,
+    session_file,
+    session_name_error,
     timeout_message,
     turn_limit,
 )
@@ -113,7 +118,7 @@ def main(
         None,
         "--prompt",
         "-p",
-        help="Run once and print result (non-interactive)",
+        help="Run once and print result (non-interactive); - reads the prompt from stdin",
         rich_help_panel=_R,
     ),
     system: str | None = typer.Option(
@@ -228,7 +233,14 @@ def main(
         None,
         "--resume",
         metavar="SESSION",
-        help="Continue a saved session: a number (1 = newest, as /load lists), name, or path",
+        help="Continue a saved session: a number (1 = newest, as /resume lists), name, or path",
+        rich_help_panel=_O,
+    ),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        metavar="NAME",
+        help="Continue the session with this name, or start it; with -p it saves the conversation",
         rich_help_panel=_O,
     ),
     json_out: bool = typer.Option(
@@ -276,9 +288,14 @@ def main(
     if json_out and prompt is None:
         typer.echo("Error: --json needs -p PROMPT", err=True)
         raise typer.Exit(1)
-    if resume is not None and prompt is not None:
-        typer.echo("Error: --resume opens the REPL, so it cannot be used with -p", err=True)
+    if resume is not None and session_id is not None:
+        typer.echo("Error: use --resume or --session-id, not both", err=True)
         raise typer.Exit(1)
+    if prompt == "-":
+        prompt = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace").strip()
+        if not prompt:
+            typer.echo("Error: -p - reads the prompt from stdin, which was empty", err=True)
+            raise typer.Exit(1)
 
     if log_level is not None:
         _valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -353,19 +370,27 @@ def main(
 
     session_path = None
     if resume is not None:
-        from ..types import load_messages
-        from ._run import session_file
-
         if (session_path := session_file(resume)) is None:
             typer.echo(
-                f"Error: no saved session {resume!r} (core, then /load, lists them)", err=True
+                f"Error: no saved session {resume!r} (core, then /resume, lists them)", err=True
             )
             raise typer.Exit(1)
-        with cli_errors():
-            messages = load_messages(session_path)
-        agent.start(messages)
-        agent.system = agent.system  # replaces the saved system prompt with the current one
-        typer.echo(f"Resumed {len(messages)} messages from {session_path}")
+    elif session_id is not None:
+        if error := session_name_error(session_id):
+            typer.echo(f"Error: {error}", err=True)
+            raise typer.Exit(1)
+        session_path = _sessions_dir() / f"{session_id}.jsonl"
+    if session_path is not None:
+        # With -p, stdout is only the answer.
+        if session_path.is_file():
+            with cli_errors():
+                messages = load_messages(session_path)
+            agent.start(messages)
+            agent.system = agent.system  # replaces the saved system prompt with the current one
+            note = f"Resumed {len(messages)} messages from {session_path}"
+        else:
+            note = f"New session: {session_path}"
+        typer.echo(note, err=prompt is not None)
 
     async def session() -> bool:
         async with AsyncExitStack() as stack:
@@ -375,7 +400,7 @@ def main(
             if agent_cfg.system is None and built_tools:
                 agent.system = default_system(list(agent.tools.values()), agent_cfg.root)
             if prompt is not None:
-                return await once(agent, prompt, json_out=json_out)
+                return await once(agent, prompt, json_out=json_out, session=session_path)
             header = _default_header(agent, profile)
             await repl(
                 agent,

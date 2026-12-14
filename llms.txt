@@ -25,12 +25,14 @@ core -p "..." --json                                     # every message as JSON
 core -p "..." --trace run.jsonl                          # run events as JSONL
 core --plugin mypkg.plugin --tools read,my_tool          # load @tool functions and /commands
 core --inline                                            # REPL in the scrollback, even if [config.ui.core] fullscreen = true
-core --resume 1                                          # continue the newest autosaved session
+core --resume 1                                          # continue the newest saved session
+core -p "..." --session-id bug1                          # one turn of a named session (created if new); stdout is only the answer
+core -p - --resume bug1 < prompt.txt                     # next turn, prompt from stdin
 core config set work model qwen3:14b                     # edit ~/.coreloop.toml, comments kept; also show/add/use/models/edit
 core update                                              # upgrade via uv tool / pipx / pip
 ```
 
-REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/save`, `/load` (sessions autosave on exit; `[config.ui.core] autosave = false` turns it off), `/retry`, `/compact`, `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
+REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
 
 ## Library quick start
 

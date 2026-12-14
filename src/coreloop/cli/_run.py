@@ -177,30 +177,41 @@ def cli_errors(agent: Agent | None = None) -> Generator[None]:
         raise typer.Exit(1) from None
 
 
-async def once(agent: Agent, prompt: str, *, json_out: bool = False) -> bool:
+async def once(
+    agent: Agent, prompt: str, *, json_out: bool = False, session: Path | None = None
+) -> bool:
     """Run the agent once and print the final response.
 
     Returns False if the run ended without a final answer (see ``end_note``).
 
+    With *session*, the prompt continues the agent's history (load it first with
+    ``agent.start()``) and the conversation is saved to that file, also when the run
+    fails. Without it, the run starts afresh and nothing is saved.
+
     If the run ends on an empty reply or on code that was not saved, sends up to
     ``_MAX_NUDGES`` follow-up prompts and continues the same conversation.
     """
-    messages = [Message(role="user", content=prompt)]
+    history = answered(agent.messages) if session is not None else []
+    messages = [*history, Message(role="user", content=prompt)]
     final: str | None = None
-    for attempt in range(_MAX_NUDGES + 1):
-        if json_out:
-            typer.echo(messages[-1].model_dump_json(exclude_none=True))
-        async for msg in agent.run(messages):
-            if msg.partial:
-                continue
+    try:
+        for attempt in range(_MAX_NUDGES + 1):
             if json_out:
-                typer.echo(msg.model_dump_json(exclude_none=True))
-            elif msg.role == "assistant" and msg.content:
-                final = msg.content
-        nudge = nudge_for(agent) if attempt < _MAX_NUDGES else None
-        if nudge is None:
-            break
-        messages = agent.messages + [Message(role="user", content=nudge)]
+                typer.echo(messages[-1].model_dump_json(exclude_none=True))
+            async for msg in agent.run(messages):
+                if msg.partial:
+                    continue
+                if json_out:
+                    typer.echo(msg.model_dump_json(exclude_none=True))
+                elif msg.role == "assistant" and msg.content:
+                    final = msg.content
+            nudge = nudge_for(agent) if attempt < _MAX_NUDGES else None
+            if nudge is None:
+                break
+            messages = agent.messages + [Message(role="user", content=nudge)]
+    finally:
+        if session is not None:
+            save_messages(agent.messages, session)
     if not json_out and final is not None:
         typer.echo(final)
     if note := end_note(agent):
@@ -220,7 +231,7 @@ _NAME_STYLE = "bright_magenta"
 _VALUE_STYLE = "cyan"
 _HINT_STYLE = "bright_black"
 _WARN_STYLE = "yellow"
-_WARN_PREFIXES = ("Not a directory:", "Unknown command:")
+_WARN_PREFIXES = ("Not a directory:", "Unknown command:", "No saved session:")
 # "/help  List..." or "  read: ..."
 _NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
 _LABEL_ROW = re.compile(r"([A-Z][^:]{0,40}:)( .*)?")  # "Model: x" or "Enabled:"
@@ -274,13 +285,22 @@ def _saved_sessions() -> list[Path]:
 
 
 def session_file(arg: str) -> Path | None:
-    """A saved session by number (1 is the newest, as /load lists them), name, or path."""
+    """A saved session by number (1 is the newest, as /resume lists them), name, or path."""
     saved = _saved_sessions()
     if arg.isdigit() and 1 <= int(arg) <= len(saved):
         return saved[int(arg) - 1]
     for path in (_sessions_dir() / f"{arg}.jsonl", Path(arg).expanduser()):
         if path.is_file():
             return path
+    return None
+
+
+def session_name_error(name: str) -> str | None:
+    """Why *name* cannot name a session, or None if it can."""
+    if name.isdigit():
+        return f"{name!r} is a number, which means a position in the /resume list."
+    if not re.fullmatch(r"\w[\w .-]*", name) or name.endswith((".", " ")):
+        return f"{name!r} is not a session name: use letters, digits, spaces and . _ -"
     return None
 
 
@@ -296,7 +316,7 @@ def _first_prompt(path: Path) -> str:
 
 def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command]:
     """The REPL's built-in commands: /new, /model, /tools, /root, /think, /usage,
-    /system, /save, /load.
+    /system. ``repl()`` adds /resume and /rename.
 
     *profile* (from ``load_profile()``) configures the tools /root rebuilds.
     """
@@ -379,35 +399,6 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         """Show the system prompt."""
         return agent.system or "No system prompt."
 
-    def save(agent: Agent, arg: str) -> str:
-        """Save the conversation as JSONL: /save [path]."""
-        if not agent.messages:
-            return "Nothing to save yet."
-        path = (
-            Path(arg).expanduser()
-            if arg
-            else _sessions_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
-        )
-        save_messages(agent.messages, path)
-        return f"Saved {len(agent.messages)} messages to {path}"
-
-    def load(agent: Agent, arg: str) -> str:
-        """Load a saved conversation: /load <path|number>; no argument lists recent ones."""
-        saved = _saved_sessions()
-        if not arg:
-            if not saved:
-                return f"No saved sessions in {_sessions_dir()}  (/save to save one)"
-            lines = ["Saved sessions:"]
-            lines += [f"  {i}: {p.stem}  {_first_prompt(p)}" for i, p in enumerate(saved[:15], 1)]
-            lines.append("Load one with /load <number> or /load <path>.")
-            return "\n".join(lines)
-        if (path := session_file(arg)) is None:
-            return f"Not a file: {arg}"
-        messages = load_messages(path)
-        agent.start(messages)
-        agent.system = agent.system  # replaces the saved system prompt with the current one
-        return f"Loaded {len(messages)} messages from {path}"
-
     return {
         "/new": new,
         "/model": model,
@@ -416,8 +407,6 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         "/think": think,
         "/usage": usage,
         "/system": system,
-        "/save": save,
-        "/load": load,
     }
 
 
@@ -500,11 +489,12 @@ class _Repl:
         self.ui: Any = None  # the terminal UI (_tui.ReplUI) when there is one
         self.preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
         self.autosave = bool(get_config("ui.core.autosave", profile, True))
-        # The file save_session() writes: the resumed or /load-ed one, else a new one.
+        # The file save_session() writes: the resumed or named one, else a new one.
         self.session_path: Path | None = None
         self._probed: tuple[str, str] | None = None
         from ._skills import skill_commands
 
+        self.builtins.update({"/resume": self._resume, "/rename": self._rename})
         self.builtins.update(skill_commands(self))
         if profile_name is not None:
             self.builtins.update(_session_commands(self))
@@ -520,14 +510,61 @@ class _Repl:
         return cmds
 
     def save_session(self) -> Path | None:
-        """Autosave: write the conversation to ``session_path`` (a new file in
-        ``~/.coreloop/sessions/`` the first time). None when off or nothing to save."""
-        if not self.autosave or not any(m.role == "user" for m in self.agent.messages):
+        """Write the conversation to ``session_path`` (a new file in
+        ``~/.coreloop/sessions/`` the first time). None when there is nothing to save, or
+        with autosave off for a session that was not resumed or named."""
+        if not any(m.role == "user" for m in self.agent.messages):
+            return None
+        if not self.autosave and self.session_path is None:
             return None
         if self.session_path is None:
             self.session_path = _sessions_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
         save_messages(self.agent.messages, self.session_path)
         return self.session_path
+
+    def save_turn(self, out: Callable[[Any], None]) -> None:
+        """Save after a run, so a crash or a closed terminal loses nothing."""
+        try:
+            self.save_session()
+        except OSError as exc:
+            out(Text(f"  Session not saved: {exc}", style="red"))
+
+    def _resume(self, agent: Agent, arg: str) -> str:
+        """Continue a saved session: /resume <number|name|path>; no argument lists them."""
+        if not arg:
+            if not (saved := _saved_sessions()):
+                return f"No saved sessions in {_sessions_dir()}"
+            lines = ["Saved sessions:"]
+            for i, p in enumerate(saved[:15], 1):
+                mark = "  (current)" if p == self.session_path else ""
+                lines.append(f"  {i}: {p.stem}  {_first_prompt(p)}{mark}")
+            lines.append("Continue one with /resume <number>, <name> or <path>.")
+            return "\n".join(lines)
+        if (path := session_file(arg)) is None:
+            return f"No saved session: {arg}"
+        self.save_session()  # keep the conversation being replaced
+        messages = load_messages(path)
+        agent.start(messages)
+        agent.system = agent.system  # replaces the saved system prompt with the current one
+        self.session_path = path
+        return f"Resumed {len(messages)} messages from {path}"
+
+    def _rename(self, _agent: Agent, arg: str) -> str:
+        """Name this session, for /resume and core --resume: /rename <name>."""
+        old = self.session_path
+        if not arg:
+            return f"Session: {old or 'not saved yet'}  (/rename <name> to change)"
+        if error := session_name_error(arg):
+            return error
+        new = (old.parent if old else _sessions_dir()) / f"{arg}.jsonl"
+        moving = old is not None and old.exists()
+        if new.exists() and not (old is not None and moving and new.samefile(old)):
+            return f"Not renamed: {new} already exists."
+        if old is not None and moving:
+            old.rename(new)
+        self.session_path = new
+        self.save_session()
+        return f"Session renamed to {arg}"
 
     def resume_hint(self, path: Path) -> str:
         """The line printed on exit: where the session went and how to continue it."""
@@ -577,13 +614,9 @@ class _Repl:
             return None
         builtin = fn is self.builtins.get(key)
         arg = arg.strip()
-        loaded = session_file(arg) if builtin and key == "/load" and arg else None
         if builtin and key == "/new":  # keep the conversation being cleared
             self.save_session()
             self.session_path = None
-        elif loaded is not None:  # keep the conversation being replaced
-            self.save_session()
-            arg = str(loaded)  # the save can renumber the list
         try:
             result = fn(self.agent, arg)
             if inspect.isawaitable(result):
@@ -593,8 +626,6 @@ class _Repl:
             detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
             out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style="red"))
             return "handled"
-        if loaded is not None:  # continue the loaded file
-            self.session_path = loaded
         if isinstance(result, Prompt):
             return result
         if result:
@@ -755,9 +786,9 @@ async def repl(
     *profile_name* enables /profile and /config. With piped stdin it is a plain
     line loop.
 
-    On exit the conversation is saved (unless ``[config.ui.core] autosave = false``)
-    to *session*, the file it was resumed from, or a new file in
-    ``~/.coreloop/sessions/``, and a ``core --resume`` hint is printed.
+    The conversation is saved after every run to *session* (the file to continue or
+    create), else to a new file in ``~/.coreloop/sessions/`` unless
+    ``[config.ui.core] autosave = false``. On exit a ``core --resume`` hint is printed.
     """
     state = _Repl(
         agent, profile=profile, commands=commands, header=header, profile_name=profile_name
@@ -846,6 +877,7 @@ async def _plain_repl(state: _Repl) -> None:
             else:
                 if note := end_note(agent):
                     _console.print(f"  {note}", style="yellow", markup=False)
+            state.save_turn(out)
             typer.echo()
             _herdr.report("idle")
     finally:

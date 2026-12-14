@@ -1,4 +1,4 @@
-"""/profile, /config, /think, /save and /load, and print_http_error."""
+"""/profile, /config, /think, /resume and /rename, and print_http_error."""
 
 import dataclasses
 import os
@@ -235,31 +235,56 @@ async def test_think_shows_and_sets_effort_keeping_other_keys(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_save_then_load_by_number_and_path(tmp_path: Path):
+async def test_resume_by_number_name_and_path(config: Path, tmp_path: Path):
     agent, repl = _repl(tmp_path)
-    assert "No saved sessions" in await _cmd(repl, "/load")
+    assert "No saved sessions" in await _cmd(repl, "/resume")
     agent.messages = [
         Message(role="user", content="first question\nsecond line"),
         Message(role="assistant", content="answer"),
     ]
-    saved = await _cmd(repl, "/save")
-    assert "Saved 2 messages to " in saved
+    saved = repl.save_session()
+    assert saved is not None
 
-    listing = await _cmd(repl, "/load")
+    listing = await _cmd(repl, "/resume")
     assert "  1: " in listing and "first question" in listing and "second line" not in listing
+    assert "(current)" in listing
 
-    agent.messages = []
-    assert "Loaded 2 messages" in await _cmd(repl, "/load 1")
-    assert [m.content for m in agent.started[-1]] == ["first question\nsecond line", "answer"]
-
-    path = tmp_path / "s.jsonl"
-    await _cmd(repl, f"/save {path}")
-    assert f"Loaded 2 messages from {path}" in await _cmd(repl, f"/load {path}")
-    assert "Not a file: 9" in await _cmd(repl, "/load 9")
+    for arg in ("1", saved.stem, str(saved)):
+        await _cmd(repl, "/new")
+        assert f"Resumed 2 messages from {saved}" in await _cmd(repl, f"/resume {arg}")
+        assert [m.content for m in agent.started[-1]] == ["first question\nsecond line", "answer"]
+    assert "No saved session: 9" in await _cmd(repl, "/resume 9")
 
 
 @pytest.mark.asyncio
-async def test_autosave_new_load_and_resume_hint(config: Path, tmp_path: Path):
+async def test_rename_moves_the_session_file(config: Path, tmp_path: Path):
+    agent, repl = _repl(tmp_path)
+    assert "not saved yet" in await _cmd(repl, "/rename")
+    first = repl.save_session()
+    assert first is not None
+    assert "Session renamed to bug1" in await _cmd(repl, "/rename bug1")
+    named = _run._sessions_dir() / "bug1.jsonl"
+    assert not first.exists() and _run._saved_sessions() == [named]
+    assert repl.session_path == named == repl.save_session()
+    assert f"Session: {named}" in await _cmd(repl, "/rename")
+
+    _run.save_messages([Message(role="user", content="other")], named.with_name("taken.jsonl"))
+    assert "already exists" in await _cmd(repl, "/rename taken")
+    assert "a position in the /resume list" in await _cmd(repl, "/rename 2")
+    assert "is not a session name" in await _cmd(repl, "/rename ../up")
+    assert repl.session_path == named
+
+    # Before anything is said, the name is kept for the first save.
+    agent.messages = []
+    repl.session_path = None
+    await _cmd(repl, "/rename later")
+    assert not named.with_name("later.jsonl").exists()
+    agent.messages = [Message(role="user", content="hi")]
+    assert repl.save_session() == named.with_name("later.jsonl")
+
+
+@pytest.mark.asyncio
+async def test_autosave_new_resume_and_resume_hint(config: Path, tmp_path: Path):
     agent, repl = _repl(tmp_path)
     first = repl.save_session()
     assert first is not None and first.parent == _run._sessions_dir()
@@ -276,24 +301,30 @@ async def test_autosave_new_load_and_resume_hint(config: Path, tmp_path: Path):
     assert repl.session_path is None
     assert repl.save_session() is None  # nothing to save after /new
 
-    # A /load-ed session is saved back to its own file.
-    await _cmd(repl, "/load 1")
+    # A resumed session is saved back to its own file.
+    await _cmd(repl, "/resume 1")
     assert repl.session_path == first
     repl.profile_name = "fast"
     assert "core --profile fast --resume" in repl.resume_hint(first)
 
+
+@pytest.mark.asyncio
+async def test_autosave_off_saves_only_named_sessions(config: Path, tmp_path: Path):
+    _agent, repl = _repl(tmp_path)
     repl.autosave = False
     assert repl.save_session() is None
+    await _cmd(repl, "/rename keep")
+    assert repl.save_session() == _run._sessions_dir() / "keep.jsonl"
 
 
 @pytest.mark.asyncio
-async def test_load_saves_the_conversation_it_replaces(config: Path, tmp_path: Path):
+async def test_resume_saves_the_conversation_it_replaces(config: Path, tmp_path: Path):
     agent, repl = _repl(tmp_path)
     other = tmp_path / "other.jsonl"
     _run.save_messages([Message(role="user", content="other")], other)
-    assert "Not a file" in await _cmd(repl, "/load missing")
+    assert "No saved session" in await _cmd(repl, "/resume missing")
     assert _run._saved_sessions() == []  # nothing replaced, nothing saved
-    await _cmd(repl, f"/load {other}")
+    await _cmd(repl, f"/resume {other}")
     assert [m.content for m in agent.messages] == ["other"]
     assert repl.session_path == other
     (saved,) = _run._saved_sessions()
@@ -301,21 +332,23 @@ async def test_load_saves_the_conversation_it_replaces(config: Path, tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_load_by_number_means_the_listed_file(config: Path, tmp_path: Path):
+async def test_resume_by_number_means_the_listed_file(config: Path, tmp_path: Path):
     agent, repl = _repl(tmp_path)
     listed = _run._sessions_dir() / "listed.jsonl"
     _run.save_messages([Message(role="user", content="listed")], listed)
-    await _cmd(repl, "/load 1")  # saving the current conversation makes a newer file
+    await _cmd(repl, "/resume 1")  # saving the current conversation makes a newer file
     assert [m.content for m in agent.messages] == ["listed"]
     assert repl.session_path == listed
 
 
-def test_load_uses_the_current_system_prompt(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_resume_uses_the_current_system_prompt(config: Path, tmp_path: Path):
     path = tmp_path / "s.jsonl"
     old = [Message(role="system", content="old"), Message(role="user", content="hi")]
     _run.save_messages(old, path)
     agent = Agent(model="m", system="new")
-    cast("Any", _run.builtin_commands()["/load"])(agent, str(path))
+    repl = _run._Repl(agent, profile=None, commands=None, header=None)
+    await _cmd(repl, f"/resume {path}")
     assert [m.content for m in agent.messages] == ["new", "hi"]
 
 

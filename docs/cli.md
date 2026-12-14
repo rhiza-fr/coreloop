@@ -76,7 +76,7 @@ that profile only.
 | Flag | Default | Description |
 |------|---------|-------------|
 | **Run** | | |
-| `-p, --prompt` | — | Run once and print final response |
+| `-p, --prompt` | — | Run once and print final response (`-`: read the prompt from stdin) |
 | `-s, --system` | — | System prompt |
 | `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
 | **Model** | | |
@@ -99,7 +99,8 @@ that profile only.
 | `--no-cache` | off | Disable response caching |
 | **Output** | | |
 | `--inline` | off | REPL in the terminal's scrollback, even if `[config.ui.core] fullscreen = true` |
-| `--resume SESSION` | — | Continue a saved session in the REPL (not with `-p`): a number (1 = newest, as `/load` lists), name, or path |
+| `--resume SESSION` | — | Continue a saved session: a number (1 = newest, as `/resume` lists), name, or path |
+| `--session-id NAME` | — | Continue the session with this name, or start it |
 | `--json` | off | With `-p`: print every message as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
 | `-l, --log-level` | — | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
@@ -125,10 +126,12 @@ the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output 
 thinking again in full. Each run ends with a grey line of time,
 turns, tokens and tokens per second.
 
-On exit, and before `/new` or `/load` replaces it, the conversation is saved to
-`~/.coreloop/sessions/<date>-<time>.jsonl`, and `core` prints how to continue it
-(`core --resume 20261214-153012`). A resumed or `/load`-ed session is saved back to its
-own file. `[config.ui.core] autosave = false` turns this off; `/save` still works.
+The conversation is saved after each run to `~/.coreloop/sessions/<date>-<time>.jsonl`,
+and on exit `core` prints how to continue it (`core --resume 20261214-153012`). A resumed
+session is saved back to its own file. `/rename bug1` names the session, so that
+`core --resume bug1` finds it; `core --session-id bug1` starts with that name, or continues
+the session if it exists. With `[config.ui.core] autosave = false` only sessions you resumed
+or named are saved.
 
 The agent runs while the editor stays live: a message sent while it works is queued
 and sent when it finishes, and Esc interrupts it (keeping what had streamed).
@@ -168,8 +171,8 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/tools` | list the enabled tools and the others `--tools` can enable |
 | `/root [path]` | show or change the file-tool root |
 | `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
-| `/save [path]` | save the conversation as JSONL (default `~/.coreloop/sessions/`) |
-| `/load [n or path]` | list saved conversations, or load one (the current one is autosaved first) |
+| `/resume [n, name or path]` | list saved sessions, or continue one (the current one is saved first) |
+| `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
 | `/compact [focus]` | replace the history with a summary the model writes, to free context |
 | `/usage` | context use and the last run's tokens |
@@ -289,7 +292,28 @@ and all their tools are added without `--tools`.
   JSONL; the format is described in [library.md](library.md#events-and-tracing). It works with `-p` and in the
   REPL, and is a log for inspection, not a conversation: `--resume` cannot read it.
 - A saved session holds only the messages, in the format `--json` prints, so `--resume` can
-  continue it. The REPL saves one on exit; `-p` does not.
+  continue it. The REPL saves one after each run; `-p` only with `--session-id` or `--resume`.
+
+## Driving core from a script or another LLM
+
+Each `core -p` call is one turn. Name a session to continue it in the next call:
+
+```bash
+core -p "Find the bug in parser.py" --session-id bug1 --tools read,grep --root .
+core -p "Now write a test for it"   --resume bug1 --tools read,grep,write --root .
+git diff | core -p - --resume bug1       # the prompt from stdin: long or multi-line text
+```
+
+- stdout is only the final answer. `New session: ...` or `Resumed ...`, warnings and errors go
+  to stderr. Add `--json` to get the turn's messages, tool results included, as JSON lines.
+- The exit code is 1 when there is no final answer. The turn is saved anyway: after
+  `--max-turns`, `core -p "continue" --resume bug1` goes on.
+- `--session-id NAME` continues the session if it exists, so it can be the same on every
+  call; `--resume NAME` fails if it does not.
+- Only the conversation is saved. Pass `--profile`, `--tools` and `--root` on each call.
+- `-p` never asks before it runs a tool: limit it with `--tools`, and note that `--root` does
+  not confine `bash` and `python`.
+- Do not run two turns of the same session at once: the last to finish overwrites the other.
 - `-l DEBUG` shows HTTP requests, retries and tool execution.
 
 ## Turn limits and small models
@@ -397,8 +421,8 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
 ```
 
 `commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, `/think`, `/usage`,
-`/system`, `/save`, `/load`, and `/clear` as an alias of `/new`); map a name to None to remove
-one. A command may be async, the leading `/` is optional, and a command that raises prints the
+`/system`, and `/clear` as an alias of `/new`), and `repl()` adds `/resume` and
+`/rename`; map a name to None to remove one. A command may be async, the leading `/` is optional, and a command that raises prints the
 error without ending the REPL. A command that returns `Prompt("...")` (from `coreloop.cli`)
 sends that text to the model as if typed; skills are commands of this kind. Pass
 `repl(..., profile_name="default")` to add `/profile` and `/config`.

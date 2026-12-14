@@ -562,7 +562,13 @@ class ReplUI:
             ):
                 if sub.startswith(word):
                     yield Completion(sub, start_position=-len(word), display_meta=meta)
-        elif name in ("/root", "/save", "/load"):
+        elif name == "/resume" and "/" not in word and "\\" not in word:
+            from ._run import _saved_sessions
+
+            for p in _saved_sessions():
+                if p.stem.lower().startswith(word.lower()):
+                    yield Completion(p.stem, start_position=-len(word))
+        elif name in ("/root", "/resume"):
             completer = PathCompleter(expanduser=True, only_directories=name == "/root")
             yield from completer.get_completions(Document(word, len(word)), event)
 
@@ -1099,6 +1105,7 @@ class ReplUI:
             self._tools.clear()
             self._stream = Message(role="assistant")
             self._run_task = None
+            self.repl.save_turn(self.print)
             _herdr.report("idle")
             self.app.invalidate()
 

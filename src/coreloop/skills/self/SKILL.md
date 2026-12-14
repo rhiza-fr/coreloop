@@ -102,7 +102,7 @@ menu), optional `tools` (comma list added when it runs). The body is the instruc
 
 ## REPL facts worth knowing
 
-Commands: /help, /model, /profile, /think, /tools, /root, /new, /save, /load, /usage,
-/compact, /retry, /copy, /config, /hotkeys. `!cmd` runs a shell command, `@path`
+Commands: /help, /model, /profile, /think, /tools, /root, /new, /resume, /rename,
+/usage, /compact, /retry, /copy, /config, /hotkeys. `!cmd` runs a shell command, `@path`
 attaches a file. Shift+Tab cycles thinking effort, Esc interrupts, Ctrl+O expands tool
 output. `core config ...` edits the config from the shell; `core update` upgrades.

@@ -24,17 +24,21 @@
   `/model` from the endpoint's model list, `/profile`, `/root`, `/think`.
 
 - **New REPL commands and input forms:** `/profile` (switch to another profile's
-  endpoint, model, tools and settings, keeping history and the root), `/think` (reasoning effort; Shift+Tab cycles it), `/save`
-  and `/load` (conversations in `~/.coreloop/sessions/`), `/retry`, `/compact` (replace
+  endpoint, model, tools and settings, keeping history and the root), `/think` (reasoning effort; Shift+Tab cycles it), `/resume`
+  and `/rename` (conversations in `~/.coreloop/sessions/`), `/retry`, `/compact` (replace
   the history with a summary), `/usage`, `/system`, `/copy`, `/config`, `/hotkeys`.
   `/model` without a name lists the endpoint's models. `@path` attaches a file under the
   root; `!cmd` runs a shell command and gives its output to the model with the next
   message, `!!cmd` only shows it. Input history persists in `~/.coreloop/history`.
 
 - **Sessions are saved automatically, and `core --resume` continues one.** The
-  conversation is saved to `~/.coreloop/sessions/` on exit and before `/new` or `/load`, with
-  a hint naming the `core --resume` command that continues it. A resumed or `/load`-ed session
-  is saved back to its own file. `[config.ui.core] autosave = false` turns it off.
+  conversation is saved to `~/.coreloop/sessions/` after each run, with a hint on exit naming
+  the `core --resume` command that continues it. A resumed session is saved back to its own
+  file. With `[config.ui.core] autosave = false` only named or resumed sessions are saved.
+
+- **One-shot runs can continue a conversation.** `core -p "..." --session-id NAME` starts or
+  continues a named session, and `core -p "..." --resume NAME` continues one, so a script or
+  another LLM can drive `core` turn by turn. `core -p -` reads the prompt from stdin.
 
 - **Skills.** Markdown files in `~/.coreloop/skills/` or a project's `.coreloop/skills/`
   become slash commands that send their instructions to the model, optionally adding
