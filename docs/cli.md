@@ -136,13 +136,20 @@ or named are saved.
 The agent runs while the editor stays live: a message sent while it works is queued
 and sent when it finishes, and Esc interrupts it (keeping what had streamed).
 
+After a run that used tools, once you have been idle for 3 seconds, the model writes a short
+recap above the editor: the goal, what is done, the question it is waiting on and the files
+edited. The next message it suggests is the grey text in the editor: Tab puts it there for you
+to edit or send. Typing cancels a recap that is being written, and Esc hides it. It is never
+part of the conversation the model sees. This happens only with an endpoint on your machine or
+network; elsewhere, ask with `/recap`. `[config.ui.core] auto_recap = false` turns it off.
+
 | Key | Action |
 |-----|--------|
 | Enter | send (queued while the agent works) |
 | Alt+Enter, Ctrl+J, `\` then Enter | new line; a paste keeps its newlines as one message |
-| Tab | complete a `/command`, its argument, or an `@file` |
+| Tab | complete a `/command`, its argument, or an `@file`; on an empty line, take the suggested message |
 | Up / Down | earlier input (prefix search); history is kept in `~/.coreloop/history` |
-| Esc | interrupt the agent |
+| Esc | interrupt the agent, or hide the recap |
 | Ctrl+C | interrupt, else clear the input; twice on empty input quits |
 | Ctrl+D | quit (on empty input) |
 | Shift+Tab | cycle thinking effort: none, low, medium, high |

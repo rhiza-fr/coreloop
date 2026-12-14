@@ -41,6 +41,7 @@ Built-in tools: `read`, `ls`, `grep` (read-only), `edit`, `write`, `bash`, `pyth
 `[profiles.<name>.config]`: `config.tool.read.max_lines`, `config.tool.bash.default_timeout`,
 `config.tool.web_search.url`, `config.ui.core.max_turns` (0 = no limit),
 `config.ui.core.tool_result_preview`, `config.ui.core.fullscreen` (true/false),
+`config.ui.core.auto_recap` (true/false),
 `config.mcp.servers.<name>` (`command`/`args` or `url`) for MCP servers.
 
 ## Plugins (Python)

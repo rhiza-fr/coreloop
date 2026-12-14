@@ -6,8 +6,11 @@ already proves (the files edited, whether a question is still open) is read from
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+
+import httpx
 
 from ..types import Message
 
@@ -24,7 +27,9 @@ none if that depends on something only the user knows
 Name files, commands and options in full: the user cannot see the conversation."""
 
 _LINE = re.compile(r"[*\s]*(Goal|Done|Decided|Question|Next)[*\s]*:[*\s]*(.*)")
-_PLACEHOLDER = re.compile(r"\(|.*[\[<]\s*(describe|your)\b", re.IGNORECASE)
+_PLACEHOLDER = re.compile(
+    r"\(|a message\b|describe the task\b|.*[\[<]\s*(describe|your)\b", re.IGNORECASE
+)
 _NONE = re.compile(r"none\b\s*([^\w\s].*)?", re.IGNORECASE)
 
 
@@ -34,7 +39,8 @@ def _plain(text: str) -> str:
 
 
 def recap_rows(text: str, history: list[Message]) -> list[tuple[str, str]]:
-    """The (label, value) lines of the model's recap *text*, without the "none" ones.
+    """The (label, value) lines of the model's recap *text*, without the "none" ones, and
+    the files edited in *history*. Empty when *text* is not a recap.
 
     Models also return questions that were answered long ago, so a question that is not in
     the last message of *history* is dropped, and with it the suggested answer to it.
@@ -56,7 +62,19 @@ def recap_rows(text: str, history: list[Message]) -> list[tuple[str, str]]:
             rows.pop("Next", None)
     if _PLACEHOLDER.match(rows.get("Next", "")):  # "[describe the task]": nothing to send
         del rows["Next"]
+    if rows and (files := edited_files(history)):
+        rows["Edited"] = ", ".join(files)
     return list(rows.items())
+
+
+def is_local(base_url: str) -> bool:
+    """Whether the endpoint is on this machine or network, so a call nobody asked for
+    costs no money and sends nothing outside."""
+    host = httpx.URL(base_url).host
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith((".lan", ".local")))
 
 
 def edited_files(history: list[Message]) -> list[str]:

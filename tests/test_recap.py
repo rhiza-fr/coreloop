@@ -10,7 +10,7 @@ from _tui_harness import FakeAgent, make_ui, reply
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.output import DummyOutput
 
-from coreloop.cli._recap import edited_files, recap_rows
+from coreloop.cli._recap import edited_files, is_local, recap_rows
 from coreloop.types import FunctionCall, Message, ToolCall
 
 RECAP = """Goal: fix the parser
@@ -65,10 +65,33 @@ def test_a_question_in_quote_marks_is_still_a_quote():
 
 
 @pytest.mark.parametrize(
-    "value", ["I want to work on [describe the task]", "Fix <your task>", "(the user decides)"]
+    "value",
+    [
+        "I want to work on [describe the task]",
+        "Fix <your task>",
+        "(the user decides)",
+        "Describe the task you want done",
+    ],
 )
 def test_a_placeholder_is_not_a_suggestion(value: str):
     assert recap_rows(f"Goal: x\nNext: {value}", [_assistant("ok")]) == [("Goal", "x")]
+
+
+@pytest.mark.parametrize(
+    ("url", "local"),
+    [
+        ("http://localhost:8080/v1", True),
+        ("http://192.168.0.101:8080", True),
+        ("http://[::1]:8080/v1", True),
+        ("http://ai.lan:11434/v1", True),
+        ("http://chris-desktop:8080/v1", True),
+        ("https://api.openai.com/v1", False),
+        ("http://8.8.8.8/v1", False),
+        ("", False),
+    ],
+)
+def test_is_local(url: str, local: bool):
+    assert is_local(url) is local
 
 
 def test_a_reply_in_another_format_gives_no_rows():

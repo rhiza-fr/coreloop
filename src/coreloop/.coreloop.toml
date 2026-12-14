@@ -138,3 +138,5 @@ tool_result_preview  = 300
 fullscreen           = false
 # Save every REPL conversation to ~/.coreloop/sessions/; false: only named or resumed ones.
 autosave             = true
+# After a run that used tools, show a recap above the editor (local endpoints only).
+auto_recap           = true

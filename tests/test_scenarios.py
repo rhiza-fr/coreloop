@@ -161,6 +161,36 @@ def recapper(mp: pytest.MonkeyPatch, root: Path) -> None:
     mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
 
 
+def auto_recap(
+    next_message: str = "run the tests", delay: float = 0.05, seconds: float = 0.0
+) -> Setup:
+    """The recap panel comes after *delay*; its model call takes *seconds*. The
+    session's data is the list of calls made."""
+
+    def setup(mp: pytest.MonkeyPatch, root: Path) -> list[str]:
+        import importlib
+
+        calls: list[str] = []
+
+        async def complete(*_a: Any, **_k: Any) -> Message:
+            calls.append("started")
+            await asyncio.sleep(seconds)
+            calls.append("finished")
+            text = f"Goal: fix the parser\nDone: read a\nQuestion: none\nNext: {next_message}"
+            return Message(role="assistant", content=text)
+
+        mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
+        mp.setattr(_tui, "RECAP_DELAY", delay)
+        return calls
+
+    return setup
+
+
+def live(s: Any) -> str:
+    """The text between the conversation and the editor."""
+    return "".join(text for _, text, *_ in s.tui._live())
+
+
 def failing(exc: BaseException) -> Script:
     """A model whose first request raises *exc*; later ones reply normally."""
 
@@ -269,6 +299,90 @@ SCENARIOS = [
         # Typed, then Tab once the menu is there; Enter on a complete /name runs it.
         ["/hotk", TAB, Check("completed", lambda s: s.tui.buffer.text == "/hotkeys"), ENTER]
         + [See("Shift+Tab")],
+    ),
+    Scenario(
+        "after work with tools a recap appears, and tab takes its suggestion",
+        ("Tab",),
+        [
+            "go" + ENTER,
+            See("done"),
+            Check("panel", lambda s: "fix the parser" in live(s)),
+            Check("suggestion", lambda s: "run the tests" in s.tui._placeholder()),
+            Check("history unchanged", lambda s: "parser" not in str(s.agent.messages)),
+            TAB,
+            Check("in the editor", lambda s: s.tui.buffer.text == "run the tests"),
+            Check("not sent", lambda s: s.sent() == ["go"]),
+            Check("panel still there", lambda s: "fix the parser" in live(s)),
+            ENTER,
+            Sent("run the tests"),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "the next message or command clears the recap and its suggestion",
+        (),
+        [
+            "go" + ENTER,
+            Check("panel", lambda s: "fix the parser" in live(s)),
+            "/usage" + ENTER,
+            See("Context:"),
+            Check("cleared", lambda s: live(s) == "" and "tests" not in s.tui._placeholder()),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "typing cancels a recap being written",
+        (),
+        [
+            "go" + ENTER,
+            Check("started", lambda s: s.data == ["started"]),
+            "x",
+            0.6,
+            Check("stopped", lambda s: s.data == ["started"] and live(s) == ""),
+            CTRL_C,
+        ],
+        script=read_tool,
+        setup=auto_recap(seconds=0.4),
+    ),
+    Scenario(
+        "typing before the recap starts means there is none",
+        (),
+        ["go" + ENTER, See("done"), "x", 0.6, Check("no call", lambda s: s.data == []), CTRL_C],
+        script=read_tool,
+        setup=auto_recap(delay=0.4),
+    ),
+    Scenario(
+        "esc hides the recap",
+        ("Esc",),
+        [
+            "go" + ENTER,
+            Check("panel", lambda s: "fix the parser" in live(s)),
+            ESC,
+            Check("hidden", lambda s: live(s) == "" and "tests" not in s.tui._placeholder()),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "a reply without tool calls gets no recap",
+        (),
+        ["hi" + ENTER, See("Hello there"), 0.3, Check("no call", lambda s: s.data == [])],
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "a remote endpoint gets no automatic recap",
+        (),
+        [
+            Check("remote", lambda s: setattr(s.agent, "base_url", "https://api.x.com/v1") is None),
+            "go" + ENTER,
+            See("done"),
+            0.3,
+            Check("no call", lambda s: s.data == []),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
     ),
     Scenario(
         "up and down walk the input history",

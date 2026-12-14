@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -67,7 +68,7 @@ from .. import __version__
 from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
 from ..types import Message, ToolCall, Usage
 from . import _herdr
-from ._recap import RECAP_PROMPT, edited_files, recap_rows
+from ._recap import RECAP_PROMPT, is_local, recap_rows
 from ._run import Prompt, fmt_tokens
 
 if TYPE_CHECKING:
@@ -115,9 +116,9 @@ EFFORTS = ("none", "low", "medium", "high")
 HOTKEYS = [
     ("Enter", "send (queued while the agent works)"),
     ("Alt+Enter, Ctrl+J, \\ Enter", "new line"),
-    ("Tab", "complete a /command, its argument or an @file"),
+    ("Tab", "complete a /command, its argument or an @file; take the suggested message"),
     ("Up / Down", "earlier input (prefix search)"),
-    ("Esc", "interrupt the agent"),
+    ("Esc", "interrupt the agent, or hide the recap"),
     ("Ctrl+C", "interrupt, else clear the input; twice on empty input quits"),
     ("Ctrl+D", "quit (on empty input)"),
     ("Shift+Tab", "cycle thinking effort: none, low, medium, high"),
@@ -132,6 +133,7 @@ HOTKEYS = [
 _MENTION = re.compile(r"(?<![^\s(])@([^\s]+)")
 _MAX_ATTACH = 200_000
 _FILE_CACHE_SECONDS = 15.0
+RECAP_DELAY = 3.0  # idle seconds after a run before the recap panel is written
 _MAX_FILES = 20_000
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache"}
 
@@ -456,6 +458,9 @@ class ReplUI:
         self._ctrl_c_at = 0.0
         self._confirm: tuple[str, asyncio.Future[bool]] | None = None
         self._side_task: asyncio.Task[Any] | None = None  # side_call()'s request
+        self._recap_task: asyncio.Task[None] | None = None
+        self.recap: list[tuple[str, str]] = []  # the panel above the editor
+        self.suggestion = ""  # the next message Tab puts in the empty editor
         self._ticker: asyncio.Task[None] | None = None
         self._last_reply = ""
         self._models_url: str | None = None
@@ -469,6 +474,7 @@ class ReplUI:
             history=history or self._history(),
             enable_history_search=True,
         )
+        self.buffer.on_text_changed += lambda _: self._cancel_recap()
         self.app: Application[None] = Application(
             layout=self._layout(),
             key_bindings=self._keys(),
@@ -619,6 +625,11 @@ class ReplUI:
             return "y to approve, n to decline"
         if self.running:
             return "Type to queue a message"
+        if self.suggestion:
+            return (
+                textwrap.shorten(self.suggestion, max(20, self._width() - 10), placeholder=" ...")
+                + " (tab)"
+            )
         return "Message, /command, @file or !shell"
 
     def _keys(self) -> KeyBindings:
@@ -647,6 +658,14 @@ class ReplUI:
                 return
             self.submit()
 
+        suggesting = Condition(
+            lambda: bool(self.suggestion) and not self.buffer.text and not self.running
+        )
+
+        @kb.add("tab", filter=~confirming & suggesting)
+        def _take_suggestion(event: KeyPressEvent) -> None:
+            self.buffer.insert_text(self.suggestion)
+
         @kb.add("escape", "enter", filter=~confirming)
         @kb.add("c-j", filter=~confirming)
         def _newline(event: KeyPressEvent) -> None:
@@ -658,6 +677,8 @@ class ReplUI:
                 self.buffer.cancel_completion()
             elif self.running:
                 self.interrupt()
+            else:
+                self.clear_recap()
 
         @kb.add("c-c")
         def _ctrl_c(event: KeyPressEvent) -> None:
@@ -772,6 +793,12 @@ class ReplUI:
             if self.agent.turn > 1:
                 out.append(("class:live.dim", f" \u00b7 turn {self.agent.turn}"))
             out.append(("class:live.dim", " \u00b7 esc to interrupt\n"))
+        for label, value in self.recap:
+            style = "class:live.notice" if label == "Question" else "class:live.dim"
+            lines = textwrap.wrap(value, max(20, width - 13), max_lines=2, placeholder=" ...")
+            for i, line in enumerate(lines):
+                out.append(("class:live.tool", f"  {label if i == 0 else '':<8}  "))
+                out.append((style, f"{line}\n"))
         for text in self.queue:
             first = text.strip().splitlines()[0] if text.strip() else ""
             out.append(("class:live.queued", f"  \u21b3 queued: {first[: width - 14]}\n"))
@@ -1008,6 +1035,7 @@ class ReplUI:
                 await self.handle(text)
         finally:
             self._ticker.cancel()
+            self._cancel_recap()
             if self.app.is_running:
                 self.app.exit()
             await asyncio.gather(app_task, return_exceptions=True)
@@ -1051,6 +1079,7 @@ class ReplUI:
     async def handle(self, text: str) -> None:
         """One submitted input: a /command, a !shell command, or a prompt."""
         self._live_items.clear()
+        self.clear_recap()
         stripped = text.strip()
         if stripped.startswith("!"):
             await self.shell(stripped)
@@ -1110,28 +1139,16 @@ class ReplUI:
             self.repl.save_turn(self.print)
             _herdr.report("idle")
             self.app.invalidate()
+        if exc is None and self._wants_recap():
+            self._recap_task = asyncio.create_task(self._auto_recap())
 
     async def side_call(self, messages: list[Message]) -> Message | None:
         """One reply from the session's model that does not enter the history, or None
         when Esc stopped it. The request has the agent's own tools and extra body, so
         the server can reuse the prompt it has cached for the conversation."""
-        from ..complete import complete
-
-        agent = self.agent
         self.running = True
         self._run_started = time.monotonic()
-        self._side_task = asyncio.ensure_future(
-            complete(
-                messages,
-                model=agent.model,
-                base_url=agent.base_url,
-                api_key=agent.api_key,
-                timeout=agent.llm_timeout,
-                llm_extra_body=agent.llm_extra_body,
-                cache_dir=None,
-                tools=list(agent.tools.values()),
-            )
-        )
+        self._side_task = asyncio.ensure_future(self._side_request(messages))
         try:
             return await self._side_task
         except asyncio.CancelledError:
@@ -1141,6 +1158,71 @@ class ReplUI:
         finally:
             self.running = False
             self._side_task = None
+
+    async def _side_request(self, messages: list[Message], retries: int = 2) -> Message:
+        from ..complete import complete
+
+        agent = self.agent
+        return await complete(
+            messages,
+            model=agent.model,
+            base_url=agent.base_url,
+            api_key=agent.api_key,
+            timeout=agent.llm_timeout,
+            llm_extra_body=agent.llm_extra_body,
+            cache_dir=None,
+            retries=retries,
+            tools=list(agent.tools.values()),
+        )
+
+    # -- the recap panel ----------------------------------------------------------------
+
+    def _wants_recap(self) -> bool:
+        """Whether the run that just ended gets a recap: it finished, used tools, and the
+        endpoint is local."""
+        from ..profiles import get_config
+
+        end = self.agent.last_run
+        if end is None or end.reason != "done" or self.queue:
+            return False
+        if not get_config("ui.core.auto_recap", self.repl.profile, True):
+            return False
+        if not is_local(self.agent.base_url):
+            return False
+        for m in reversed(self.agent.messages):
+            if m.role == "user":
+                break
+            if m.tool_calls:
+                return True
+        return False
+
+    async def _auto_recap(self) -> None:
+        """Once the user has been idle for a moment, have the model write the panel.
+        Typing cancels it (``_cancel_recap``)."""
+        await asyncio.sleep(RECAP_DELAY)
+        if self.buffer.text:
+            return
+        history = self.agent.messages
+        ask = Message(role="user", content=RECAP_PROMPT)
+        try:
+            reply = await self._side_request([*history, ask], retries=0)
+        except Exception as exc:  # noqa: BLE001 (nobody asked for it: no error on screen)
+            logging.getLogger("coreloop").debug("No recap: %s", exc)
+            return
+        rows = recap_rows(reply.content or "", history)
+        self.suggestion = dict(rows).get("Next", "")
+        self.recap = [r for r in rows if r[0] in ("Goal", "Done", "Question", "Edited")]
+        self.app.invalidate()
+
+    def _cancel_recap(self) -> None:
+        if self._recap_task is not None:
+            self._recap_task.cancel()
+            self._recap_task = None
+
+    def clear_recap(self) -> None:
+        self._cancel_recap()
+        self.recap, self.suggestion = [], ""
+        self.app.invalidate()
 
     async def _consume(self, messages: list[Message]) -> None:
         agent = self.agent
@@ -1394,8 +1476,7 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         rows = recap_rows(reply.content or "", history)
         if not rows:
             return "Recap failed: the model did not write one."
-        if files := edited_files(history):
-            rows.append(("Edited", ", ".join(files)))
+        ui.suggestion = dict(rows).get("Next", "")
         table = Table.grid(padding=(0, 2))
         table.add_column(style=KEY, no_wrap=True)
         table.add_column(overflow="fold")

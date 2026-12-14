@@ -6,6 +6,10 @@
 
 - **`/recap`** says where the conversation stands: goal, what is done, decisions, the open
   question, a suggested next message and the files edited. It does not change the history.
+- **A recap panel.** After a run that used tools, the same recap appears above the editor
+  once you have been idle for 3 seconds, and Tab puts the suggested message in the editor.
+  Typing cancels it, Esc hides it. Only with an endpoint on your machine or network;
+  `[config.ui.core] auto_recap = false` turns it off.
 - **Library:** `complete(tools=...)` describes tools to the model without running them, so a
   request built from `agent.messages` can reuse the server's prompt cache.
 
