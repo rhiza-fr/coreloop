@@ -120,6 +120,8 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | `abort()` | Cancel immediately; `on_after_agent` is not called |
 | `reset()` | Clear history and stop flag |
 | `stopped` | `True` after `stop()` or `abort()` |
+| `base_url`, `api_key` | Settable between runs, e.g. to switch endpoints |
+| `list_models()` | Async: the model ids the endpoint serves (`GET /models`) |
 | `messages` | Shallow copy of full chat history from the last `run()` |
 | `start(messages)` | Load history (adds system prompt) for driving the loop yourself |
 | `step(*, usage=None)` | One turn (LLM call + its tools); returns a `Turn` |
@@ -233,9 +235,11 @@ Registry helpers:
 
 ```python
 from coreloop import list_tools, get_tool, clear_registry
+from coreloop.tool_registry import unregister
 
 list_tools()  # list[ToolInfo] — all globally registered tools
 get_tool("read_env")  # ToolInfo | None
+unregister("my_read")  # remove one tool
 clear_registry()  # remove all tools (useful in tests)
 ```
 
@@ -443,6 +447,8 @@ modules to import before tools are built, so their `@tool` functions can be name
 ones for OpenRouter, Groq, DeepSeek and Together.
 
 `resolve_profile("openai")` returns that `AgentConfig` without building an agent.
+`coreloop.profiles.profile_names()` and `default_profile_name()` read the names from the
+config file.
 
 `AgentConfig` is a dataclass mirroring the `Agent` constructor (excluding hooks). Use
 `dataclasses.replace(cfg, model="other")` to derive variants, or `Agent.from_config(cfg)`

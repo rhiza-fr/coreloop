@@ -20,7 +20,8 @@ On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop.toml`. E
 file to set your default model, tools and provider credentials. The default profile
 talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-only file
 tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
-tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more.
+tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more. With
+`$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop.toml`.
 
 ```bash
 # Interactive REPL using the default profile (Ollama)
@@ -124,7 +125,7 @@ the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output 
 thinking again in full. Each run ends with a grey line of time,
 turns, tokens and tokens per second.
 
-On exit, and before `/new` clears it, the conversation is saved to
+On exit, and before `/new` or `/load` replaces it, the conversation is saved to
 `~/.coreloop/sessions/<date>-<time>.jsonl`, and `core` prints how to continue it
 (`core --resume 20261214-153012`). A resumed or `/load`-ed session is saved back to its
 own file. `[config.ui.core] autosave = false` turns this off; `/save` still works.
@@ -168,7 +169,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/root [path]` | show or change the file-tool root |
 | `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
 | `/save [path]` | save the conversation as JSONL (default `~/.coreloop/sessions/`) |
-| `/load [n or path]` | list saved conversations, or load one |
+| `/load [n or path]` | list saved conversations, or load one (the current one is autosaved first) |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
 | `/compact [focus]` | replace the history with a summary the model writes, to free context |
 | `/usage` | context use and the last run's tokens |

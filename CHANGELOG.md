@@ -31,8 +31,8 @@
   message, `!!cmd` only shows it. Input history persists in `~/.coreloop/history`.
 
 - **Sessions are saved automatically, and `core --resume` continues one.** The
-  conversation is saved to `~/.coreloop/sessions/` on exit and before `/new`, with a hint
-  naming the `core --resume` command that continues it. A resumed or `/load`-ed session
+  conversation is saved to `~/.coreloop/sessions/` on exit and before `/new` or `/load`, with
+  a hint naming the `core --resume` command that continues it. A resumed or `/load`-ed session
   is saved back to its own file. `[config.ui.core] autosave = false` turns it off.
 
 - **Skills.** Markdown files in `~/.coreloop/skills/` or a project's `.coreloop/skills/`
@@ -49,7 +49,7 @@
   profile `core` uses without `--profile`.
 
 - **`core update`** upgrades coreloop the way it was installed (uv tool, pipx or pip,
-  keeping the extras); `--check` only reports.
+  keeping the extras); `--check` only reports, `--yes` skips the question.
 
 - **Library:** `Agent.base_url` and `Agent.api_key` are settable, `Agent.list_models()`
   and `coreloop._api_client.list_models()` read `GET /models`,
