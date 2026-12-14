@@ -664,7 +664,8 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         sub, _, rest = arg.partition(" ")
         path = _config.config_file()
         if sub == "edit":
-            await edit_file(path, repl)
+            if error := await edit_file(path, repl):
+                return error
             return f"Edited {path}. /profile <name> applies a profile's changes."
         doc = _config.load(path)
         if sub == "use":
@@ -682,28 +683,45 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
 
 
 def editor_command() -> list[str]:
-    """$VISUAL or $EDITOR, else a platform default."""
+    """$VISUAL or $EDITOR, else notepad on a local Windows desktop, else a terminal editor.
+
+    Over SSH a GUI editor has no desktop to open on, so the first of edit
+    (Microsoft Edit), nano, nvim, vim on the PATH is used instead, else vi.
+    """
     import shlex
 
     if env := os.environ.get("VISUAL") or os.environ.get("EDITOR"):
         return shlex.split(env, posix=os.name != "nt")
-    if sys.platform == "win32":
+    over_ssh = "SSH_CONNECTION" in os.environ or "SSH_TTY" in os.environ
+    if sys.platform == "win32" and not over_ssh:
         return ["notepad"]
-    return ["nano"] if shutil.which("nano") else ["vi"]
+    names = ("edit", "nano", "nvim", "vim") if sys.platform == "win32" else ("nano",)
+    return [next((n for n in names if shutil.which(n)), "vi")]
 
 
-async def edit_file(path: Path, repl: _Repl | None = None) -> None:
-    """Open *path* in the user's editor and wait for it to close."""
+def run_editor(path: Path) -> str | None:
+    """Open *path* in the user's editor and wait; return an error message if it cannot start."""
+    argv = [*editor_command(), str(path)]
+    argv[0] = shutil.which(argv[0]) or argv[0]  # finds .cmd/.bat editors on Windows
+    try:
+        subprocess.call(argv)
+    except OSError as e:
+        return (
+            f"Could not start editor {argv[0]!r}: {e.strerror or e}. "
+            "Set $EDITOR (or $VISUAL) to a terminal editor, e.g. nano or vim."
+        )
+    return None
+
+
+async def edit_file(path: Path, repl: _Repl | None = None) -> str | None:
+    """Open *path* in the user's editor and wait for it to close; return an error message on failure."""
     from ..profiles import _load_config
 
-    argv = [*editor_command(), str(path)]
     ui = repl.ui if repl is not None else None
-    run = lambda: subprocess.call(argv)
-    if ui is not None:
-        await ui.suspend(run)
-    else:
-        run()
+    run = lambda: run_editor(path)
+    error = await ui.suspend(run) if ui is not None else run()
     _load_config.cache_clear()
+    return error
 
 
 async def repl(

@@ -246,6 +246,10 @@ core config edit                              # open in $VISUAL / $EDITOR
 overrides it. Before `~/.coreloop.toml` exists, the first edit creates it from the
 bundled config, so the default profile and settings are kept.
 
+`core config edit` and `/config edit` open `$VISUAL` or `$EDITOR`. Without either,
+they use notepad on a local Windows desktop; over SSH (or off Windows) they use the
+first of `edit`, `nano`, `nvim`, `vim` on the PATH (only `nano` off Windows), else `vi`.
+
 ## `core update`
 
 `core update` checks PyPI for a newer release and upgrades the way coreloop was

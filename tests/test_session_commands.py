@@ -185,6 +185,43 @@ async def test_config_edit_runs_the_editor_and_reloads(
 
 
 @pytest.mark.asyncio
+async def test_config_edit_reports_a_missing_editor(config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _agent, repl = _repl(tmp_path)
+
+    def missing(argv: list[str]) -> int:
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setenv("VISUAL", "noeditor")
+    monkeypatch.setattr(_run.subprocess, "call", missing)
+    out = await _cmd(repl, "/config edit")
+    assert "Could not start editor 'noeditor': The system cannot find the file specified" in out
+    assert "Set $EDITOR" in out
+    assert "Error in /config" not in out
+
+
+@pytest.mark.parametrize(
+    ("platform", "ssh", "found", "expected"),
+    [
+        ("win32", False, {"nano"}, "notepad"),
+        ("win32", True, {"nano", "vim"}, "nano"),
+        ("win32", True, set(), "vi"),
+        ("linux", False, {"nano"}, "nano"),
+        ("linux", True, set(), "vi"),
+    ],
+)
+def test_editor_default_prefers_a_terminal_editor_over_ssh(
+    monkeypatch: pytest.MonkeyPatch, platform: str, ssh: bool, found: set[str], expected: str
+):
+    for var in ("VISUAL", "EDITOR", "SSH_CONNECTION", "SSH_TTY"):
+        monkeypatch.delenv(var, raising=False)
+    if ssh:
+        monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 5000 10.0.0.2 22")
+    monkeypatch.setattr(_run.sys, "platform", platform)
+    monkeypatch.setattr(_run.shutil, "which", lambda name: name if name in found else None)
+    assert _run.editor_command() == [expected]
+
+
+@pytest.mark.asyncio
 async def test_think_shows_and_sets_effort_keeping_other_keys(tmp_path: Path):
     agent, repl = _repl(tmp_path)
     agent.llm_extra_body = {"top_k": 20}

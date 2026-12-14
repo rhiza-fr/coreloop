@@ -238,9 +238,9 @@ def models(
 
 @config_app.command()
 def edit() -> None:
-    """Open the config file in $VISUAL / $EDITOR (else notepad, nano or vi)."""
-    import subprocess
+    """Open the config file in $VISUAL / $EDITOR (else notepad, or a terminal editor over SSH)."""
+    from ._run import run_editor
 
-    from ._run import editor_command
-
-    raise typer.Exit(subprocess.call([*editor_command(), str(_config.config_file())]))
+    if error := run_editor(_config.config_file()):
+        typer.echo(error, err=True)
+        raise typer.Exit(1)
