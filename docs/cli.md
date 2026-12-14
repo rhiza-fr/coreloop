@@ -97,6 +97,7 @@ that profile only.
 | `--no-cache` | off | Disable response caching |
 | **Output** | | |
 | `--fullscreen/--inline` | inline | REPL in a full-screen pane, or in the terminal's scrollback (`[config.ui.core] fullscreen`) |
+| `--resume SESSION` | — | Continue a saved session: a number (1 = newest, as `/load` lists), name, or path |
 | `--json` | off | Output all non-partial messages as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
 | `-l, --log-level` | — | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
@@ -119,6 +120,11 @@ calls show as `● read(path=...)` with the first lines of their result; Ctrl+O 
 or collapses tool output. A model's thinking shows as a one-line note
 (`∴ thought for 12s`); Ctrl+T shows it in full. Each run ends with a grey line of time,
 turns, tokens and tokens per second.
+
+On exit, and before `/new` clears it, the conversation is saved to
+`~/.coreloop/sessions/<date>-<time>.jsonl`, and `core` prints how to continue it
+(`core --resume 20261214-153012`). A resumed or `/load`-ed session is saved back to its
+own file. `[config.ui.core] autosave = false` turns this off; `/save` still works.
 
 The agent runs while the editor stays live: a message sent while it works is queued
 and sent when it finishes, and Esc interrupts it (keeping what had streamed).
@@ -157,7 +163,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/think [effort]` | show or set `reasoning_effort` (`none`, `low`, `medium`, `high`) |
 | `/tools` | list the enabled tools and the others `--tools` can enable |
 | `/root [path]` | show or change the file-tool root |
-| `/new` (`/clear`) | start a new conversation |
+| `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
 | `/save [path]` | save the conversation as JSONL (default `~/.coreloop/sessions/`) |
 | `/load [n or path]` | list saved conversations, or load one |
 | `/retry` | send the last message again |

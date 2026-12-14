@@ -263,6 +263,17 @@ def _saved_sessions() -> list[Path]:
     )
 
 
+def session_file(arg: str) -> Path | None:
+    """A saved session by number (1 is the newest, as /load lists them), name, or path."""
+    saved = _saved_sessions()
+    if arg.isdigit() and 1 <= int(arg) <= len(saved):
+        return saved[int(arg) - 1]
+    for path in (_sessions_dir() / f"{arg}.jsonl", Path(arg).expanduser()):
+        if path.is_file():
+            return path
+    return None
+
+
 def _first_prompt(path: Path) -> str:
     try:
         for m in load_messages(path):
@@ -380,11 +391,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             lines += [f"  {i}: {p.stem}  {_first_prompt(p)}" for i, p in enumerate(saved[:15], 1)]
             lines.append("Load one with /load <number> or /load <path>.")
             return "\n".join(lines)
-        if arg.isdigit() and 1 <= int(arg) <= len(saved):
-            path = saved[int(arg) - 1]
-        else:
-            path = Path(arg).expanduser()
-        if not path.is_file():
+        if (path := session_file(arg)) is None:
             return f"Not a file: {arg}"
         messages = load_messages(path)
         agent.start(messages)
@@ -481,6 +488,9 @@ class _Repl:
         self.ui_commands: dict[str, Command] = {}
         self.ui: Any = None  # the terminal UI (_tui.ReplUI) when there is one
         self.preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
+        self.autosave = bool(get_config("ui.core.autosave", profile, True))
+        # The file save_session() writes: the resumed or /load-ed one, else a new one.
+        self.session_path: Path | None = None
         self._probed: tuple[str, str] | None = None
         from ._skills import skill_commands
 
@@ -497,6 +507,26 @@ class _Repl:
         if "/help" not in cmds and "/help" not in extra:
             cmds["/help"] = self._help
         return cmds
+
+    def save_session(self) -> Path | None:
+        """Autosave: write the conversation to ``session_path`` (a new file in
+        ``~/.coreloop/sessions/`` the first time). None when off or nothing to save."""
+        if not self.autosave or not any(m.role == "user" for m in self.agent.messages):
+            return None
+        if self.session_path is None:
+            self.session_path = _sessions_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+        save_messages(self.agent.messages, self.session_path)
+        return self.session_path
+
+    def resume_hint(self, path: Path) -> str:
+        """The line printed on exit: where the session went and how to continue it."""
+        from ..profiles import default_profile_name
+
+        cmd = "core"
+        if self.profile_name and self.profile_name != default_profile_name():
+            cmd += f" --profile {self.profile_name}"
+        name = path.stem if path.parent == _sessions_dir() else str(path)
+        return f"Session saved to {path}\nResume with: {cmd} --resume {name}"
 
     def _help(self, _agent: Agent, _arg: str) -> str:
         """List commands."""
@@ -534,6 +564,10 @@ class _Repl:
                 _command_output(f"Unknown command: {text}. Commands: {names}", out)
                 return "handled"
             return None
+        builtin = fn is self.builtins.get(key)
+        if builtin and key == "/new":  # keep the conversation being cleared
+            self.save_session()
+            self.session_path = None
         try:
             result = fn(self.agent, arg.strip())
             if inspect.isawaitable(result):
@@ -543,6 +577,8 @@ class _Repl:
             detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
             out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style="red"))
             return "handled"
+        if builtin and key == "/load" and arg.strip():  # continue the loaded file
+            self.session_path = session_file(arg.strip()) or self.session_path
         if isinstance(result, Prompt):
             return result
         if result:
@@ -668,6 +704,7 @@ async def repl(
     header: str | Text | None = None,
     profile_name: str | None = None,
     fullscreen: bool | None = None,
+    session: Path | None = None,
 ) -> None:
     """Run the interactive REPL until the user quits (/quit, /exit, /q, Ctrl-D).
 
@@ -682,21 +719,30 @@ async def repl(
     ``[config.ui.core] fullscreen``) keeps the conversation in a scrollable pane.
     *profile_name* enables /profile and /config. With piped stdin it is a plain
     line loop.
+
+    On exit the conversation is saved (unless ``[config.ui.core] autosave = false``)
+    to *session*, the file it was resumed from, or a new file in
+    ``~/.coreloop/sessions/``, and a ``core --resume`` hint is printed.
     """
     state = _Repl(
         agent, profile=profile, commands=commands, header=header, profile_name=profile_name
     )
-    if sys.stdin.isatty() and sys.stdout.isatty():
-        from ._tui import ReplUI, ui_commands
+    state.session_path = session
+    try:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from ._tui import ReplUI, ui_commands
 
-        if fullscreen is None:
-            fullscreen = bool(get_config("ui.core.fullscreen", profile, False))
-        ui = ReplUI(state, fullscreen=fullscreen)
-        state.ui = ui
-        state.ui_commands = ui_commands(ui)
-        await ui.run()
-        return
-    await _plain_repl(state)
+            if fullscreen is None:
+                fullscreen = bool(get_config("ui.core.fullscreen", profile, False))
+            ui = ReplUI(state, fullscreen=fullscreen)
+            state.ui = ui
+            state.ui_commands = ui_commands(ui)
+            await ui.run()
+        else:
+            await _plain_repl(state)
+    finally:
+        if (path := state.save_session()) is not None:
+            _console.print(state.resume_hint(path), style="bright_black", highlight=False)
 
 
 async def _plain_repl(state: _Repl) -> None:

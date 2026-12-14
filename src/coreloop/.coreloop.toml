@@ -136,3 +136,5 @@ max_turns            = 0
 tool_result_preview  = 300
 # The REPL in a full-screen pane (scroll with PgUp/PgDn) instead of the terminal's scrollback.
 fullscreen           = false
+# Save the REPL conversation to ~/.coreloop/sessions/ on exit and before /new.
+autosave             = true

@@ -223,6 +223,13 @@ def main(
         "(default: [config.ui.core] fullscreen, else inline)",
         rich_help_panel=_O,
     ),
+    resume: str | None = typer.Option(
+        None,
+        "--resume",
+        metavar="SESSION",
+        help="Continue a saved session: a number (1 = newest, as /load lists), name, or path",
+        rich_help_panel=_O,
+    ),
     json_out: bool = typer.Option(
         False, "--json", help="Output all non-partial messages as JSONL", rich_help_panel=_O
     ),
@@ -336,6 +343,19 @@ def main(
         )
         agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
 
+    session_path = None
+    if resume is not None and prompt is None:
+        from ..types import load_messages
+        from ._run import session_file
+
+        if (session_path := session_file(resume)) is None:
+            typer.echo(f"Error: no saved session {resume!r} (core, then /load, lists them)", err=True)
+            raise typer.Exit(1)
+        with cli_errors():
+            messages = load_messages(session_path)
+        agent.start(messages)
+        typer.echo(f"Resumed {len(messages)} messages from {session_path}")
+
     async def session() -> bool:
         async with AsyncExitStack() as stack:
             for lifespan in _mcp_lifespan(raw) + lifespans:
@@ -353,6 +373,7 @@ def main(
                 header=header,
                 profile_name=profile,
                 fullscreen=fullscreen,
+                session=session_path,
             )
             return True
 

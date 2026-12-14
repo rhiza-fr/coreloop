@@ -62,6 +62,9 @@ class _Agent:
         self.started.append(messages)
         self.messages = list(messages)
 
+    def reset(self) -> None:
+        self.messages = []
+
 
 @pytest.fixture
 def config() -> Path:
@@ -213,6 +216,34 @@ async def test_save_then_load_by_number_and_path(tmp_path: Path):
     await _cmd(repl, f"/save {path}")
     assert f"Loaded 2 messages from {path}" in await _cmd(repl, f"/load {path}")
     assert "Not a file: 9" in await _cmd(repl, "/load 9")
+
+
+@pytest.mark.asyncio
+async def test_autosave_new_load_and_resume_hint(config: Path, tmp_path: Path):
+    agent, repl = _repl(tmp_path)
+    first = repl.save_session()
+    assert first is not None and first.parent == _run._sessions_dir()
+    assert repl.save_session() == first  # the same file each time
+    hint = repl.resume_hint(first)
+    assert f"Session saved to {first}" in hint
+    assert f"Resume with: core --resume {first.stem}" in hint
+    assert _run.session_file(first.stem) == first
+
+    # /new saves the old conversation, then the next save goes to a new file.
+    agent.messages = [Message(role="user", content="more")]
+    await _cmd(repl, "/new")
+    assert [m.content for m in _run.load_messages(first)] == ["more"]
+    assert repl.session_path is None
+    assert repl.save_session() is None  # nothing to save after /new
+
+    # A /load-ed session is saved back to its own file.
+    await _cmd(repl, "/load 1")
+    assert repl.session_path == first
+    repl.profile_name = "fast"
+    assert "core --profile fast --resume" in repl.resume_hint(first)
+
+    repl.autosave = False
+    assert repl.save_session() is None
 
 
 def test_first_prompt_of_an_unreadable_session_is_empty(tmp_path: Path):
