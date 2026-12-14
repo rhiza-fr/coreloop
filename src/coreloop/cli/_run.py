@@ -799,15 +799,13 @@ async def _plain_repl(state: _Repl) -> None:
                         _console.print(
                             f"  [{msg.name}] {display}", style="bright_black", markup=False
                         )
+            # On an error the conversation is kept, as in the terminal UI.
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
-                agent.reset()
             except (httpx.TimeoutException, TimeoutError) as exc:
                 _console.print(timeout_message(exc, agent), style="red", markup=False)
-                agent.reset()
             except httpx.RequestError as exc:
                 _console.print(f"Error: request failed: {exc}", style="red")
-                agent.reset()
             else:
                 if note := end_note(agent):
                     _console.print(f"  {note}", style="yellow", markup=False)

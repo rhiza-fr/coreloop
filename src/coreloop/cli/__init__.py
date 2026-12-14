@@ -349,7 +349,9 @@ def main(
         from ._run import session_file
 
         if (session_path := session_file(resume)) is None:
-            typer.echo(f"Error: no saved session {resume!r} (core, then /load, lists them)", err=True)
+            typer.echo(
+                f"Error: no saved session {resume!r} (core, then /load, lists them)", err=True
+            )
             raise typer.Exit(1)
         with cli_errors():
             messages = load_messages(session_path)

@@ -6,7 +6,7 @@ Guidance for Claude Code in this repository. User docs: `README.md`, `docs/cli.m
 
 ```bash
 uv run pytest                      # tests (quick: skips the REPL scenarios)
-uv run pytest -m scenario          # REPL scenarios (~30 s); run after changing cli/
+uv run pytest -m scenario          # REPL scenarios (~1 min); run after changing cli/
 uv run ty check                    # types (mcp import errors without the [mcp] extra are expected)
 uv run core --profile qq           # REPL against the local llama.cpp model
 uv run core -p "prompt" --tools read,ls,grep --root . --trace run.jsonl --profile qq
@@ -14,7 +14,7 @@ uv run core -p "prompt" --tools read,ls,grep --root . --trace run.jsonl --profil
 
 ## REPL behaviour tests
 
-`tests/test_scenarios.py` states what the REPL does as scenarios: keystrokes in, what the user sees out, run in inline and full-screen mode through `tests/_tui_harness.py`. They are marked `scenario` and left out of a plain `uv run pytest`; CI runs them separately. Every row of the key and command tables in `docs/cli.md` must have a scenario (the coverage test runs in the quick suite). For a REPL bug or feature, write the failing scenario first.
+`tests/test_scenarios.py` states what the REPL does as scenarios: keystrokes in, what the user sees out, run through `repl()` in inline and full-screen mode, and for commands also with piped stdin (`tests/_tui_harness.py`). They are marked `scenario` and left out of a plain `uv run pytest`; CI runs them separately. Every row of the key and command tables in `docs/cli.md` must have a scenario (the coverage test runs in the quick suite). For a REPL bug or feature, write the failing scenario first.
 
 ## Live testing
 

@@ -17,7 +17,6 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from coreloop.cli import _run, _tui
-from coreloop.events import LLMEnd
 from coreloop.types import Message
 
 _Agent = FakeAgent
@@ -47,6 +46,7 @@ def _text(ui: _tui.ReplUI) -> str:
     return transcript_text(ui)
 
 
+@pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_prompt_streams_and_commits_markdown(tmp_path: Path):
     agent = _Agent(tmp_path, _reply)
@@ -61,25 +61,7 @@ async def test_prompt_streams_and_commits_markdown(tmp_path: Path):
     assert ui.context_used() == 100
 
 
-@pytest.mark.asyncio
-async def test_input_while_running_is_queued_and_esc_interrupts(tmp_path: Path):
-    async def slow(agent: _Agent, messages: list[Message]) -> AsyncIterator[Any]:
-        if len(agent.received) == 1:
-            await agent.aborted.wait()
-            yield _end(reason="aborted")
-            return
-        yield LLMEnd(run_id="r", message=Message(role="assistant", content="second reply"))
-        yield _end()
-
-    agent = _Agent(tmp_path, slow)
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        ui = _ui(agent)
-        await _drive(ui, inp, ["first\r", "second\r", 0.1, "\x1b", 0.8])
-    assert [m[-1].content for m in agent.received] == ["first", "second"]
-    text = _text(ui)
-    assert "interrupted" in text and "second reply" in text
-
-
+@pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_commands_and_shift_tab(tmp_path: Path):
     agent = _Agent(tmp_path, _reply)
@@ -153,6 +135,7 @@ def test_helpers():
     assert _tui.command_hint("/model", "Show or switch: /model <name>.") == "<name>"
 
 
+@pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_library_warnings_go_to_the_transcript(tmp_path: Path):
     import logging
@@ -173,6 +156,7 @@ async def test_library_warnings_go_to_the_transcript(tmp_path: Path):
     assert not logging.getLogger("coreloop").handlers
 
 
+@pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_only_y_approves_a_confirmation(tmp_path: Path):
     agent = _Agent(tmp_path, _reply)
@@ -226,6 +210,7 @@ async def test_compact_keeps_history_when_it_fails_or_is_interrupted(
     assert [m.content for m in agent.messages] == ["q", "a"]
 
 
+@pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_ctrl_c_interrupts_clears_then_quits_on_a_quick_second_press(tmp_path: Path):
     async def slow(agent: _Agent, messages: list[Message]) -> AsyncIterator[Any]:

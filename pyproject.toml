@@ -71,7 +71,7 @@ addopts = "-m 'not slow and not scenario' --strict-markers"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "slow: tests that require a running Ollama instance or provider connection",
-    "scenario: REPL scenarios driven through keystrokes (about 30 s); run with -m scenario",
+    "scenario: REPL scenarios driven through keystrokes (about 1 min); run with -m scenario",
 ]
 
 [tool.pyright]

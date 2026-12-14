@@ -1,7 +1,8 @@
 """What the REPL promises, as scenarios: keys typed, what the user then sees.
 
-Each scenario runs in inline and full-screen mode unless it says otherwise, through
-real keystrokes (``_tui_harness.play``). ``covers`` names the rows of the key and
+Each scenario runs through ``coreloop.cli.repl()`` (``_tui_harness.play``) in the
+terminal UI's inline and full-screen modes, with real keystrokes, unless it says
+otherwise; ``modes=ALL`` adds piped stdin (``plain``), one line per Enter. ``covers`` names the rows of the key and
 command tables (and the ``!cmd``/``@path`` bullets) in ``docs/cli.md`` that it checks;
 ``test_every_documented_key_and_command_has_a_scenario`` fails when a documented row
 has none, so a new key or command needs a scenario.
@@ -9,6 +10,7 @@ has none, so a new key or command needs a scenario.
 To add one: write what the user does and sees, run it, watch it fail, then fix the code.
 """
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable
@@ -16,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from _tui_harness import (
     ALT_ENTER,
@@ -28,6 +31,7 @@ from _tui_harness import (
     DOWN,
     ENTER,
     ESC,
+    MODES,
     SHIFT_TAB,
     TAB,
     UP,
@@ -53,6 +57,9 @@ DOCS = Path(__file__).parent.parent / "docs" / "cli.md"
 
 Setup = Callable[[pytest.MonkeyPatch, Path], Any]
 
+TERMINAL = ("inline", "fullscreen")
+ALL = MODES  # also piped stdin
+
 
 @dataclass
 class Scenario:
@@ -60,7 +67,7 @@ class Scenario:
     covers: tuple[str, ...]
     steps: list[Step]
     script: Script = reply
-    modes: tuple[str, ...] = ("inline", "fullscreen")
+    modes: tuple[str, ...] = TERMINAL
     setup: Setup | None = None  # runs first; its return value is Session.data
 
 
@@ -144,6 +151,78 @@ def summariser(mp: pytest.MonkeyPatch, root: Path) -> None:
     mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
 
 
+def failing(exc: BaseException) -> Script:
+    """A model whose first request raises *exc*; later ones reply normally."""
+
+    async def script(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+        if len(agent.received) == 1:
+            raise exc
+        async for ev in reply(agent, messages):
+            yield ev
+
+    return script
+
+
+def http_error(status: int) -> BaseException:
+    request = httpx.Request("POST", "http://localhost:8080/v1/chat/completions")
+    response = httpx.Response(status, text="slow down", request=request)
+    return httpx.HTTPStatusError(f"HTTP {status}", request=request, response=response)
+
+
+async def hits_max_turns(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[_call(1)]))
+    yield end(reason="max_turns")
+
+
+async def empty_reply(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content=""))
+    yield end()
+
+
+async def tool_runs_until_esc(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    call = _call(1, "bash")
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+    yield ToolStart(run_id="r", call=call)
+    await agent.aborted.wait()
+    yield end(reason="aborted")
+
+
+async def slow_then_reply(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """The first run takes 0.5 s; the others reply at once."""
+    if len(agent.received) == 1:
+        await asyncio.sleep(0.5)
+    async for ev in reply(agent, messages):
+        yield ev
+
+
+def slow_summariser(mp: pytest.MonkeyPatch, root: Path) -> None:
+    import importlib
+
+    async def complete(*_a: Any, **_k: Any) -> Message:
+        await asyncio.sleep(10)
+        return Message(role="assistant", content="never")
+
+    mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
+
+
+def in_root_with_sub(mp: pytest.MonkeyPatch, root: Path) -> None:
+    (root / "sub").mkdir()
+    mp.chdir(root)
+
+
+def project_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
+    skills = root / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    text = "---\nname: demo\ndescription: d\ntools: read\n---\nDo the demo.\n"
+    (skills / "demo.md").write_text(text, encoding="utf-8")
+
+
+def sessions(s: Any) -> list[Path]:
+    from coreloop.cli._run import _saved_sessions
+
+    return _saved_sessions()
+
+
 ROWS = "\n".join(f"row {i}" for i in range(30))
 
 
@@ -178,7 +257,7 @@ SCENARIOS = [
         "tab completes a command",
         ("Tab",),
         # Typed, then Tab once the menu is there; Enter on a complete /name runs it.
-        ["/hotk", TAB, Check("completed", lambda s: s.ui.buffer.text == "/hotkeys"), ENTER]
+        ["/hotk", TAB, Check("completed", lambda s: s.tui.buffer.text == "/hotkeys"), ENTER]
         + [See("Shift+Tab")],
     ),
     Scenario(
@@ -209,14 +288,14 @@ SCENARIOS = [
             Check("still running", lambda s: not s.quit),
             "draft",
             CTRL_C,
-            Check("editor cleared", lambda s: s.ui.buffer.text == "" and not s.quit),
+            Check("editor cleared", lambda s: s.tui.buffer.text == "" and not s.quit),
             CTRL_C,
             CTRL_C,
             Check("quit", lambda s: s.quit),
         ],
         script=wait_for_abort,
     ),
-    Scenario("ctrl+d quits", ("Ctrl+D",), [CTRL_D, Check("quit", lambda s: s.quit)]),
+    Scenario("ctrl+d quits", ("Ctrl+D",), [CTRL_D, Check("quit", lambda s: s.quit)], modes=ALL),
     Scenario(
         "shift+tab cycles the thinking effort",
         ("Shift+Tab",),
@@ -281,7 +360,12 @@ SCENARIOS = [
         setup=file_in_root,
     ),
     # commands
-    Scenario("/help lists commands", ("/help",), ["/help" + ENTER, See("/hotkeys"), See("/quit")]),
+    Scenario(
+        "/help lists commands",
+        ("/help",),
+        ["/help" + ENTER, See("/model"), See("/quit")],
+        modes=ALL,
+    ),
     Scenario(
         "/model lists the endpoint's models and switches",
         ("/model",),
@@ -293,11 +377,22 @@ SCENARIOS = [
             See("Model changed to other"),
             Check("switched", lambda s: s.agent.model == "other"),
         ],
+        modes=ALL,
     ),
     Scenario(
-        "/profile lists the profiles",
+        "/profile lists the profiles and switches to one",
         ("/profile",),
-        ["/profile" + ENTER, See("Profiles:"), See("default")],
+        [
+            "/profile" + ENTER,
+            See("Profiles:"),
+            See("default"),
+            "/profile default" + ENTER,
+            See("Profile changed to default"),
+            Check("model from the profile", lambda s: s.agent.model != "m1"),
+            "/profile nope" + ENTER,
+            See("Error in /profile"),
+        ],
+        modes=ALL,
     ),
     Scenario(
         "/think sets the effort",
@@ -307,34 +402,48 @@ SCENARIOS = [
             See("Thinking: high"),
             Check("high", lambda s: effort(s) == "high"),
         ],
+        modes=ALL,
     ),
     Scenario(
         "/tools lists enabled and available tools",
         ("/tools",),
         ["/tools" + ENTER, See("No tools enabled."), See("Available (enable with --tools)")],
+        modes=ALL,
     ),
     Scenario(
-        "/root shows the root and refuses a missing directory",
+        "/root shows the root, changes it, and refuses a missing directory",
         ("/root",),
-        ["/root" + ENTER, See("Root:"), "/root no-such-dir" + ENTER, See("Not a directory")],
+        [
+            "/root" + ENTER,
+            See("Root:"),
+            "/root sub" + ENTER,
+            See("Root changed to"),
+            Check("root is sub", lambda s: Path(s.agent.root).name == "sub"),
+            "/root no-such-dir" + ENTER,
+            See("Not a directory"),
+            Check("still sub", lambda s: Path(s.agent.root).name == "sub"),
+        ],
+        setup=in_root_with_sub,
+        modes=ALL,
     ),
     Scenario(
         "/new clears the conversation",
         ("/new",),
         [
             "hi" + ENTER,
-            See("Hello there"),
+            See("Hello"),
             "/new" + ENTER,
             See("Started new conversation."),
             Check("history empty", lambda s: s.agent.messages == []),
         ],
+        modes=ALL,
     ),
     Scenario(
         "/save then /load restores the conversation",
         ("/save", "/load"),
         [
             "hi" + ENTER,
-            See("Hello there"),
+            See("Hello"),
             "/save" + ENTER,
             See("Saved 2 messages"),
             "/new" + ENTER,
@@ -346,6 +455,7 @@ SCENARIOS = [
                 "restored", lambda s: [m.role for m in s.agent.messages] == ["user", "assistant"]
             ),
         ],
+        modes=ALL,
     ),
     Scenario(
         "/retry sends the last message again",
@@ -376,10 +486,14 @@ SCENARIOS = [
     Scenario(
         "/usage shows context use",
         ("/usage",),
-        ["hi" + ENTER, See("Hello there"), "/usage" + ENTER, See("Context: 100 tokens of 1,000")],
+        ["hi" + ENTER, See("Hello"), "/usage" + ENTER, See("Context: 100 tokens of 1,000")],
+        modes=ALL,
     ),
     Scenario(
-        "/system shows the prompt", ("/system",), ["/system" + ENTER, See("No system prompt.")]
+        "/system shows the prompt",
+        ("/system",),
+        ["/system" + ENTER, See("No system prompt.")],
+        modes=ALL,
     ),
     Scenario(
         "/copy copies the last reply",
@@ -395,15 +509,21 @@ SCENARIOS = [
         ],
         setup=clipboard,
     ),
-    Scenario("/config shows the config", ("/config",), ["/config" + ENTER, See("Config:")]),
+    Scenario(
+        "/config shows the config", ("/config",), ["/config" + ENTER, See("Config:")], modes=ALL
+    ),
     Scenario("/hotkeys lists the keys", ("/hotkeys",), ["/hotkeys" + ENTER, See("Ctrl+O")]),
     Scenario(
         "/self sends the self skill and the request to the model",
         ("/self",),
         ["/self what can you do" + ENTER, Sent('<skill name="self"'), Sent("what can you do")],
+        modes=ALL,
     ),
     Scenario(
-        "/quit ends the session", ("/quit",), ["/quit" + ENTER, Check("quit", lambda s: s.quit)]
+        "/quit ends the session",
+        ("/quit",),
+        ["/quit" + ENTER, Check("quit", lambda s: s.quit)],
+        modes=ALL,
     ),
     # promises from the prose of docs/cli.md
     Scenario(
@@ -464,6 +584,147 @@ SCENARIOS = [
         ],
         setup=lambda mp, root: (root.parent / "outside.txt").write_text("no", encoding="utf-8"),
     ),
+    Scenario(
+        "piped stdin: each line is a message and the reply is printed as text",
+        (),
+        ["hi there" + ENTER, See("Hello **there**"), Sent("hi there")],
+        modes=("plain",),
+    ),
+    Scenario(
+        "a message typed while the agent works is queued and sent after",
+        (),
+        [
+            "first" + ENTER,
+            "second" + ENTER,
+            Check("queued", lambda s: s.sent() == ["first"] and s.tui.queue == ["second"]),
+            Check("sent after", lambda s: s.sent() == ["first", "second"]),
+        ],
+        script=slow_then_reply,
+    ),
+    # model errors and run limits
+    Scenario(
+        "an HTTP error is shown and the conversation carries on",
+        (),
+        [
+            "first" + ENTER,
+            See("HTTP 429"),
+            "second" + ENTER,
+            See("Hello"),
+            Check(
+                "the first message is still in the history",
+                lambda s: "first" in [m.content for m in s.agent.received[-1]],
+            ),
+        ],
+        script=failing(http_error(429)),
+        modes=ALL,
+    ),
+    Scenario(
+        "a server that cannot be reached is reported",
+        (),
+        ["hi" + ENTER, See("request failed"), See("connection refused")],
+        script=failing(httpx.ConnectError("connection refused")),
+        modes=ALL,
+    ),
+    Scenario(
+        "a reply that takes too long is reported with the setting to raise",
+        (),
+        ["hi" + ENTER, See("did not finish its reply within"), See("--llm-timeout")],
+        script=failing(TimeoutError()),
+        modes=ALL,
+    ),
+    Scenario(
+        "a run stopped by max_turns says so",
+        (),
+        ["hi" + ENTER, See("(max_turns) before a final answer")],
+        script=hits_max_turns,
+        modes=ALL,
+    ),
+    Scenario(
+        "an empty reply says so",
+        (),
+        ["hi" + ENTER, See("The model returned an empty reply.")],
+        script=empty_reply,
+        modes=ALL,
+    ),
+    # interrupting
+    Scenario(
+        "esc stops a running tool",
+        (),
+        ["go" + ENTER, 0.2, ESC, See("interrupted"), Check("idle", lambda s: not s.tui.running)],
+        script=tool_runs_until_esc,
+    ),
+    Scenario(
+        "esc stops /compact and keeps the history",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            "/compact" + ENTER,
+            0.2,
+            ESC,
+            See("Compact interrupted"),
+            Check("history kept", lambda s: s.agent.messages[0].content == "hi"),
+        ],
+        setup=slow_summariser,
+    ),
+    # confirmations
+    Scenario(
+        "a project skill asks before adding tools; only y runs it",
+        (),
+        [
+            "/demo" + ENTER,
+            Check("asking", lambda s: s.tui._confirm is not None),
+            ENTER,
+            "x",
+            Check("still asking", lambda s: s.tui._confirm is not None),
+            "n",
+            See("/demo not run"),
+            Check("no tool added", lambda s: "read" not in s.agent.tools),
+            "/demo" + ENTER,
+            Check("asking again", lambda s: s.tui._confirm is not None),
+            "y",
+            Sent('<skill name="demo"'),
+            Check("tool added", lambda s: "read" in s.agent.tools),
+        ],
+        setup=project_skill,
+    ),
+    # sessions
+    Scenario(
+        "quitting saves the conversation and says how to resume it",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello"),
+            CTRL_D,
+            See("Session saved to"),
+            See("Resume with: core --profile p --resume "),
+            Check("one session file", lambda s: len(sessions(s)) == 1),
+        ],
+        modes=ALL,
+    ),
+    Scenario(
+        "quitting before saying anything saves nothing",
+        (),
+        ["/model" + ENTER, CTRL_D, Check("quit", lambda s: s.quit), Hidden("Session saved")],
+        modes=ALL,
+    ),
+    Scenario(
+        "a /load-ed session is saved back to its own file",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello"),
+            "/new" + ENTER,
+            "/load 1" + ENTER,
+            See("Loaded 2 messages"),
+            "more" + ENTER,
+            0.2,
+            CTRL_D,
+            See("Session saved to"),
+            Check("still one file", lambda s: len(sessions(s)) == 1),
+        ],
+        modes=ALL,
+    ),
 ]
 
 
@@ -485,7 +746,7 @@ async def test_scenario(
 ):
     data = scenario.setup(monkeypatch, tmp_path) if scenario.setup else None
     agent = FakeAgent(tmp_path, scenario.script)
-    await play(agent, scenario.steps, fullscreen=mode == "fullscreen", capsys=capsys, data=data)
+    await play(agent, scenario.steps, mode=mode, capsys=capsys, monkeypatch=monkeypatch, data=data)
 
 
 # -- docs coverage ---------------------------------------------------------------------

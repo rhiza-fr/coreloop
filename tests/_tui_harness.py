@@ -1,25 +1,31 @@
-"""Drive the terminal UI the way a user does: keystrokes in, what is on screen out.
+"""Drive the REPL the way a user does: keystrokes in, what is on screen out.
 
-``play()`` runs a ``ReplUI`` against a scripted fake agent, sends each step as the
-bytes a terminal would, and checks expectations (``See``, ``Hidden``, ``Sent``,
-``Check``) against what the user would see at that moment: the terminal output in
-inline mode, the transcript pane in full screen.
+``play()`` runs ``coreloop.cli.repl()`` against a scripted fake agent in one of three
+modes: ``inline`` and ``fullscreen`` (the terminal UI, fed the bytes a terminal
+sends) or ``plain`` (piped stdin, fed lines). It checks expectations (``See``,
+``Hidden``, ``Sent``, ``Check``) against what the user would see at that moment:
+everything printed so far, plus the transcript pane in full screen.
 """
 
 import asyncio
+import queue
+import re
+import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+import typer
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from coreloop.cli import _run, _tui
-from coreloop.events import LLMDelta, LLMEnd, RunEnd
+from coreloop.events import LLMDelta, LLMEnd, RunEnd, ToolEnd
 from coreloop.types import Message, Usage
 
 # The bytes a terminal sends for each key.
@@ -57,6 +63,7 @@ class FakeAgent:
         self.tools: dict[str, Any] = {}
         self.llm_extra_body: dict[str, Any] | None = None
         self.llm_timeout: float | None = None
+        self.http_request_timeout: float | None = None
         self.served_context_window: int | None = 1000
         self.turn = 1
         self.last_run: RunEnd | None = None
@@ -79,6 +86,14 @@ class FakeAgent:
             if isinstance(ev, RunEnd):
                 self.last_run = ev
             yield ev
+
+    async def run(self, messages: list[Message]) -> AsyncIterator[Message]:
+        """The messages of a run, as Agent.run yields them (the plain REPL uses it)."""
+        async for ev in self.events(messages):
+            if isinstance(ev, (LLMDelta, LLMEnd)):
+                yield ev.message
+            elif isinstance(ev, ToolEnd):
+                yield ev.result
 
     def start(self, messages: list[Message]) -> None:
         self._messages = list(messages)
@@ -130,24 +145,36 @@ def transcript_text(ui: _tui.ReplUI, width: int = 100) -> str:
 
 # -- expectations -----------------------------------------------------------------
 
+MODES = ("inline", "fullscreen", "plain")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
 
 @dataclass
 class Session:
-    """A running scenario: what a Check gets."""
+    """A running scenario: what a Check gets. ``ui`` is None in plain mode."""
 
-    ui: _tui.ReplUI
+    mode: str
     agent: FakeAgent
     capsys: pytest.CaptureFixture[str]
-    task: "asyncio.Task[None] | None" = None
+    ui: _tui.ReplUI | None = None
+    task: "asyncio.Future[Any] | None" = None
     data: Any = None  # whatever the scenario's setup returned
     _printed: str = ""
 
     def screen(self) -> str:
-        """What the user sees: inline, everything printed so far; full screen, the pane."""
-        if self.ui.fullscreen:
-            return transcript_text(self.ui)
-        self._printed += self.capsys.readouterr().out
+        """What the user sees: everything printed so far (stdout and stderr), and in
+        full screen the transcript pane too."""
+        out = self.capsys.readouterr()
+        self._printed += _ANSI.sub("", out.out + out.err)
+        if self.mode == "fullscreen" and self.ui is not None:
+            return transcript_text(self.ui) + "\n" + self._printed
         return self._printed
+
+    @property
+    def tui(self) -> _tui.ReplUI:
+        """The terminal UI; a scenario that checks it cannot run in plain mode."""
+        assert self.ui is not None, "no terminal UI in plain mode"
+        return self.ui
 
     @property
     def quit(self) -> bool:
@@ -221,36 +248,116 @@ async def _expect(s: Session, e: Expectation) -> None:
             await asyncio.sleep(0.05)
 
 
+# -- running ------------------------------------------------------------------------
+
+
+class _TerminalSys:
+    """``sys`` for ``_run``, with stdin and stdout that are terminals, so ``repl()``
+    picks the terminal UI."""
+
+    stdin = stdout = SimpleNamespace(isatty=lambda: True)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sys, name)
+
+
+def _repl(agent: FakeAgent, mode: str) -> Any:
+    return _run.repl(
+        cast("Any", agent),
+        profile=None,
+        commands={},
+        header=None,
+        profile_name="p",
+        fullscreen=mode == "fullscreen",
+    )
+
+
 async def play(
     agent: FakeAgent,
     steps: list[Step],
     *,
-    fullscreen: bool,
+    mode: str,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     data: Any = None,
 ) -> Session:
-    """Run the UI through *steps*: text is typed (then 0.05 s pass), a float sleeps,
-    an expectation is checked. Ends with Ctrl+D unless a step quit already."""
+    """Run ``repl()`` through *steps*: text is typed (then 0.05 s pass), a float
+    sleeps, an expectation is checked. Ends with Ctrl+D unless a step quit already."""
     capsys.readouterr()
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        ui = make_ui(agent, fullscreen=fullscreen)
-        s = Session(ui, agent, capsys, data=data)
-        s.task = asyncio.create_task(ui.run())
-        await asyncio.sleep(0.2)
-        try:
-            for step in steps:
-                if isinstance(step, (int, float)):
-                    await asyncio.sleep(step)
-                elif isinstance(step, str):
-                    inp.send_text(step)
-                    await asyncio.sleep(0.05)
-                else:
-                    await _expect(s, step)
-        except BaseException:
-            s.task.cancel()  # a failed step: stop the UI, report the step
-            await asyncio.gather(s.task, return_exceptions=True)
-            raise
-        if not s.task.done():
-            inp.send_text(CTRL_D)
-        await asyncio.wait_for(s.task, 5)
+    s = Session(mode, agent, capsys, data=data)
+    if mode == "plain":
+        await _play_plain(s, steps, monkeypatch)
+    else:
+        await _play_terminal(s, steps, monkeypatch)
     return s
+
+
+async def _run_steps(s: Session, steps: list[Step], send: Callable[[str], None]) -> None:
+    for step in steps:
+        if isinstance(step, (int, float)):
+            await asyncio.sleep(step)
+        elif isinstance(step, str):
+            send(step)
+            await asyncio.sleep(0.05)
+        else:
+            await _expect(s, step)
+
+
+async def _play_terminal(s: Session, steps: list[Step], mp: pytest.MonkeyPatch) -> None:
+    made: list[_tui.ReplUI] = []
+
+    class Recorded(_tui.ReplUI):
+        def __init__(self, repl: Any, *, fullscreen: bool = False, history: Any = None):
+            super().__init__(repl, fullscreen=fullscreen, history=history or InMemoryHistory())
+            made.append(self)
+
+    mp.setattr(_tui, "ReplUI", Recorded)
+    mp.setattr(_run, "sys", _TerminalSys())
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        task = s.task = asyncio.ensure_future(_repl(s.agent, s.mode))
+        await asyncio.sleep(0.2)
+        s.ui = made[0]
+        try:
+            await _run_steps(s, steps, inp.send_text)
+        except BaseException:
+            task.cancel()  # a failed step: stop the UI, report the step
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        if not task.done():
+            inp.send_text(CTRL_D)
+        await asyncio.wait_for(task, 5)
+
+
+async def _play_plain(s: Session, steps: list[Step], mp: pytest.MonkeyPatch) -> None:
+    """Piped stdin: each Enter ends a line, Ctrl+D ends the input. The REPL runs in a
+    thread, since it blocks in ``typer.prompt``."""
+    lines: queue.Queue[str | None] = queue.Queue()
+    typed = ""
+
+    def prompt(_label: str, *_a: Any, **_k: Any) -> str:
+        line = lines.get(timeout=10)
+        if line is None:
+            raise EOFError
+        return line
+
+    def send(text: str) -> None:
+        nonlocal typed
+        for ch in text:
+            if ch == ENTER:
+                lines.put(typed)
+                typed = ""
+            elif ch == CTRL_D:
+                lines.put(None)
+            elif ch < " ":
+                raise ValueError(f"piped stdin has no key {ch!r}: leave this scenario out of plain")
+            else:
+                typed += ch
+
+    mp.setattr(typer, "prompt", prompt)
+    coro = _repl(s.agent, s.mode)
+    task = s.task = asyncio.ensure_future(asyncio.to_thread(asyncio.run, coro))
+    try:
+        await _run_steps(s, steps, send)
+    finally:
+        lines.put(None)
+        await asyncio.wait_for(task, 5)
