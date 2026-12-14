@@ -67,11 +67,15 @@ target-version = "py312"
 line-length = 100
 
 [tool.pytest.ini_options]
-addopts = "-m 'not slow' --strict-markers"
+addopts = "-m 'not slow and not scenario' --strict-markers"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "slow: tests that require a running Ollama instance or provider connection",
+    "scenario: REPL scenarios driven through keystrokes (about 30 s); run with -m scenario",
 ]
+
+[tool.pyright]
+extraPaths = ["tests"]  # tests import their helpers (_tui_harness) as pytest does
 
 [tool.cq.thresholds]
 "radon-hal" = { warning = 0.45, error = 0.25 }

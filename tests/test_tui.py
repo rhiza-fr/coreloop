@@ -1,12 +1,14 @@
-"""The terminal UI, driven through a pipe: prompts, streaming, tools, queueing, keys."""
+"""The terminal UI, driven through a pipe: queueing, confirmations, completion, footer.
+
+What the keys and commands do from the user's side is in test_scenarios.py."""
 
 import asyncio
-import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from _tui_harness import FakeAgent, end, make_ui, reply, transcript_text
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
@@ -15,68 +17,12 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from coreloop.cli import _run, _tui
-from coreloop.events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
-from coreloop.types import FunctionCall, Message, ToolCall, Usage
+from coreloop.events import LLMEnd
+from coreloop.types import Message
 
-
-class _Agent:
-    """Just enough of Agent for the UI: events() replays a script."""
-
-    def __init__(self, root: Path, script: Callable[["_Agent", list[Message]], AsyncIterator[Any]]):
-        self.model = "m1"
-        self.base_url = "http://localhost:8080/v1"
-        self.api_key = None
-        self.root = str(root)
-        self.tools: dict[str, Any] = {}
-        self.llm_extra_body: dict[str, Any] | None = None
-        self.llm_timeout: float | None = None
-        self.served_context_window: int | None = 1000
-        self.turn = 1
-        self.last_run: RunEnd | None = None
-        self.system = None
-        self.received: list[list[Message]] = []
-        self.aborted = asyncio.Event()
-        self._messages: list[Message] = []
-        self._script = script
-
-    @property
-    def messages(self) -> list[Message]:
-        return list(self._messages)
-
-    async def events(self, messages: list[Message]) -> AsyncIterator[Any]:
-        self.received.append(messages)
-        self._messages = list(messages)
-        async for ev in self._script(self, messages):
-            if isinstance(ev, LLMEnd):
-                self._messages.append(ev.message)
-            if isinstance(ev, RunEnd):
-                self.last_run = ev
-            yield ev
-
-    def abort(self) -> None:
-        self.aborted.set()
-
-    def reset(self) -> None:
-        self._messages = []
-
-    async def list_models(self) -> list[str]:
-        return ["m1", "m2", "other"]
-
-    async def discover_context_window(self) -> int | None:
-        return self.served_context_window
-
-
-def _end(usage: Usage | None = None, reason: str = "done") -> RunEnd:
-    return RunEnd(run_id="r", reason=reason, usage=usage or Usage(), turn=1)
-
-
-async def _reply(agent: _Agent, messages: list[Message]) -> AsyncIterator[Any]:
-    yield LLMDelta(run_id="r", message=Message(role="assistant", content="Hel", partial=True))
-    usage = Usage(prompt_tokens=90, completion_tokens=10, total_tokens=100)
-    yield LLMEnd(
-        run_id="r", message=Message(role="assistant", content="Hello **there**", usage=usage)
-    )
-    yield _end(usage)
+_Agent = FakeAgent
+_end = end
+_reply = reply
 
 
 async def _drive(ui: _tui.ReplUI, inp: Any, steps: list[str | float]) -> None:
@@ -94,16 +40,11 @@ async def _drive(ui: _tui.ReplUI, inp: Any, steps: list[str | float]) -> None:
 
 
 def _ui(agent: _Agent, **kw: Any) -> _tui.ReplUI:
-    repl = _run._Repl(cast("Any", agent), profile=None, commands={}, header=None, profile_name="p")
-    ui = _tui.ReplUI(repl, fullscreen=True, history=InMemoryHistory())
-    repl.ui = ui
-    repl.ui_commands = _tui.ui_commands(ui)
-    return ui
+    return make_ui(agent, **kw)
 
 
 def _text(ui: _tui.ReplUI) -> str:
-    lines = ui.transcript.lines(100)
-    return "\n".join("".join(t for _, t, *_ in line) for line in lines)
+    return transcript_text(ui)
 
 
 @pytest.mark.asyncio
@@ -118,34 +59,6 @@ async def test_prompt_streams_and_commits_markdown(tmp_path: Path):
     assert agent.received[0][-1].content == "hi there"
     assert ui.total.total_tokens == 100
     assert ui.context_used() == 100
-
-
-@pytest.mark.asyncio
-async def test_tool_calls_render_collapsed_and_expand(tmp_path: Path):
-    call = ToolCall(
-        id="c1", function=FunctionCall(name="read", arguments=json.dumps({"path": "a.txt"}))
-    )
-
-    async def script(agent: _Agent, messages: list[Message]) -> AsyncIterator[Any]:
-        yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
-        yield ToolStart(run_id="r", call=call)
-        content = "\n".join(f"line {i}" for i in range(10))
-        yield ToolEnd(
-            run_id="r", call=call, result=Message(role="tool", name="read", content=content)
-        )
-        yield LLMEnd(run_id="r", message=Message(role="assistant", content="done"))
-        yield _end()
-
-    agent = _Agent(tmp_path, script)
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        ui = _ui(agent)
-        await _drive(ui, inp, ["go\r", 0.2])
-        text = _text(ui)
-        assert "read(path=a.txt)" in text
-        assert "line 2" in text and "line 3" not in text
-        assert "7 more lines (ctrl+o to expand)" in text
-        ui.expanded = True
-        assert "line 9" in _text(ui)
 
 
 @pytest.mark.asyncio
@@ -180,36 +93,6 @@ async def test_commands_and_shift_tab(tmp_path: Path):
     assert "Shift+Tab" in text
     assert "Unknown command: /nope" in text
     assert agent.received == []
-
-
-@pytest.mark.asyncio
-async def test_shell_output_goes_to_next_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(_tui, "run_shell", lambda cmd, root: (0, f"ran {cmd}\n"))
-    agent = _Agent(tmp_path, _reply)
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        ui = _ui(agent)
-        await _drive(ui, inp, ["!!secret\r", "!echo hi\r", "now\r", 0.2])
-    sent = agent.received[0][-1].content or ""
-    assert "ran echo hi" in sent and "ran secret" not in sent
-    assert sent.endswith("now")
-    assert "ran secret" in _text(ui)
-
-
-@pytest.mark.asyncio
-async def test_inline_ctrl_o_reprints_cut_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-):
-    out = "\n".join(f"row {i}" for i in range(30))
-    monkeypatch.setattr(_tui, "run_shell", lambda cmd, root: (0, out))
-    agent = _Agent(tmp_path, _reply)
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        ui = _ui(agent)
-        ui.fullscreen = False
-        await _drive(ui, inp, ["!!x\r", 0.2, "\x0f", 0.2, "\x0f", 0.2])
-    printed = capsys.readouterr().out
-    assert printed.count("row 19") == 2  # cut, then expanded
-    assert printed.count("row 29") == 1  # only in the expanded reprint
-    assert printed.count("10 more lines") == 1  # collapsing again prints nothing
 
 
 def test_completions(tmp_path: Path):
@@ -268,16 +151,6 @@ def test_helpers():
     assert _tui.args_summary('{"path": "x", "n": 3}') == "path=x, n=3"
     assert _tui.args_summary("not json") == "not json"
     assert _tui.command_hint("/model", "Show or switch: /model <name>.") == "<name>"
-
-
-@pytest.mark.asyncio
-async def test_paste_is_one_message_and_backslash_enter_is_a_newline(tmp_path: Path):
-    agent = _Agent(tmp_path, _reply)
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        ui = _ui(agent)
-        steps: list[str | float] = ["\x1b[200~one\r\ntwo\x1b[201~\r", 0.2, "a\\\rb\r", 0.2]
-        await _drive(ui, inp, steps)
-    assert [m[-1].content for m in agent.received] == ["one\ntwo", "a\nb"]
 
 
 @pytest.mark.asyncio
