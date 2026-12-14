@@ -434,6 +434,8 @@ class ReplUI:
         self.fullscreen = fullscreen
         self.expanded = False
         self.show_thinking = False
+        # Inline: the last zero-arg item printed and its rendering, for _reprint_last().
+        self._last_live: tuple[Callable[[], RenderableType], list[str]] | None = None
         self.running = False
         self.models: list[str] = []
         self.total = Usage()
@@ -688,11 +690,15 @@ class ReplUI:
             self.expanded = not self.expanded
             state = "expanded" if self.expanded else "collapsed"
             self.notice(f"Tool output {state}{later}", 1.5)
+            if self.expanded:
+                self._reprint_last()
 
         @kb.add("c-t")
         def _thinking(event: KeyPressEvent) -> None:
             self.show_thinking = not self.show_thinking
             self.notice(f"Thinking {'shown' if self.show_thinking else 'hidden'}{later}", 1.5)
+            if self.show_thinking:
+                self._reprint_last()
 
         @kb.add("c-l")
         def _redraw(event: KeyPressEvent) -> None:
@@ -860,10 +866,21 @@ class ReplUI:
             self.app.invalidate()
             return
         renderable = make()
+        if callable(item):
+            self._last_live = (make, render_ansi(renderable, self._width()))
         if not self.app.is_running:
             Console(highlight=False).print(renderable)
             return
         run_in_terminal(lambda: Console(highlight=False).print(renderable))
+
+    def _reprint_last(self) -> None:
+        """Inline, printed output stays as it was: print the last re-renderable item
+        again when Ctrl+O/Ctrl+T change how it renders (a cut tool or ``!`` output)."""
+        if self.fullscreen or self._last_live is None:
+            return
+        make, before = self._last_live
+        if render_ansi(make(), self._width()) != before:
+            self.print(make)
 
     def write_raw(self, data: str) -> None:
         """Send escape sequences straight to the terminal (OSC 52 clipboard)."""

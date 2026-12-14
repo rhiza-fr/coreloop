@@ -195,6 +195,23 @@ async def test_shell_output_goes_to_next_prompt(tmp_path: Path, monkeypatch: pyt
     assert "ran secret" in _text(ui)
 
 
+@pytest.mark.asyncio
+async def test_inline_ctrl_o_reprints_cut_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    out = "\n".join(f"row {i}" for i in range(30))
+    monkeypatch.setattr(_tui, "run_shell", lambda cmd, root: (0, out))
+    agent = _Agent(tmp_path, _reply)
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        ui = _ui(agent)
+        ui.fullscreen = False
+        await _drive(ui, inp, ["!!x\r", 0.2, "\x0f", 0.2, "\x0f", 0.2])
+    printed = capsys.readouterr().out
+    assert printed.count("row 19") == 2  # cut, then expanded
+    assert printed.count("row 29") == 1  # only in the expanded reprint
+    assert printed.count("10 more lines") == 1  # collapsing again prints nothing
+
+
 def test_completions(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("x", encoding="utf-8")
