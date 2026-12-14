@@ -4,6 +4,9 @@
 
 ### Added
 
+- **An `all` extra.** `uv tool install "coreloop[all]"` installs the CLI, the web tools
+  and MCP support in one go; the README and `docs/cli.md` now lead with it.
+
 - **A new terminal UI for the `core` REPL.** The editor and a footer status bar stay at
   the bottom of the terminal while the conversation prints above them: profile, model,
   endpoint, thinking effort, context use and session tokens in the footer; replies

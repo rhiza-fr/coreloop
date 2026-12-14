@@ -8,7 +8,8 @@ is about 300 tokens. For the Python API underneath it, see [library.md](library.
 ## Install
 
 ```bash
-pip install "coreloop[cli]"     # or: uv tool install "coreloop[cli]"
+uv tool install "coreloop[all]"  # or: pip install "coreloop[all]"; cli, web and mcp together
+pip install "coreloop[cli]"     # the CLI alone
 pip install "coreloop[web]"     # adds web_search and web_fetch
 pip install "coreloop[mcp]"     # adds MCP servers as tools
 ```

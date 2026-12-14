@@ -23,7 +23,7 @@ in two forms:
 ## The `core` CLI
 
 ```bash
-pip install "coreloop[cli]"     # or: uv tool install "coreloop[cli]"
+uv tool install "coreloop[all]"   # or: pip install "coreloop[all]" (CLI, web tools, MCP)
 
 core                                            # REPL with the default profile (Ollama, qwen3.5:9b, read-only file tools)
 core -p "Summarise this repo" --tools read,ls,grep --root .
@@ -95,6 +95,7 @@ The other file tools are scoped to `root`.
 Requires Python 3.12+.
 
 ```bash
+pip install "coreloop[all]"   # everything below
 pip install "coreloop[cli]"   # adds the core CLI (typer, rich, prompt-toolkit)
 pip install "coreloop[web]"   # adds web_search and web_fetch
 pip install "coreloop[mcp]"   # adds MCP servers as tools

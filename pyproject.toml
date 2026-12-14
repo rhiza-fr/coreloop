@@ -45,6 +45,7 @@ web = ["html-to-markdown>=3.23"]
 mcp = [
     "mcp>=2.3.0",
 ]
+all = ["coreloop[cli,web,mcp]"]
 
 [project.scripts]
 core = "coreloop.cli:app"
