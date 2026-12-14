@@ -33,6 +33,7 @@ class LoggingHook(AgentHooks):
         self._log.info("on_before_turn")
 
     async def on_after_turn(self, agent: Agent) -> None:
+        """Log the end of a turn."""
         self._log.info("on_after_turn")
 
     async def on_before_llm(self, agent: Agent) -> Message | None:
