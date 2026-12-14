@@ -101,6 +101,16 @@ def turn_limit(max_turns: int) -> MaxTurnsHook | None:
     return MaxTurnsHook(max_turns) if max_turns > 0 else None
 
 
+def answered(messages: list[Message]) -> list[Message]:
+    """*messages* without trailing user messages the model never answered (after an
+    error or an interrupt), so the next user message does not follow another one:
+    strict chat templates reject two in a row."""
+    end = len(messages)
+    while end and messages[end - 1].role == "user":
+        end -= 1
+    return messages[:end]
+
+
 def end_note(agent: Agent) -> str | None:
     """Why the last run ended without a final answer, or None if it ended with one.
 
@@ -780,7 +790,7 @@ async def _plain_repl(state: _Repl) -> None:
                 continue
 
             _herdr.report("working")
-            messages = list(agent.messages) + [Message(role="user", content=user_input)]
+            messages = answered(agent.messages) + [Message(role="user", content=user_input)]
             typer.echo()
 
             try:

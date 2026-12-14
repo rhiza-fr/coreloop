@@ -1076,8 +1076,10 @@ class ReplUI:
         if self.pending_context:
             content = "\n\n".join([*self.pending_context, content])
             self.pending_context.clear()
+        from ._run import answered
+
         base = self.agent.messages if history is None else history
-        messages = [*base, Message(role="user", content=content)]
+        messages = [*answered(base), Message(role="user", content=content)]
         await self.run_agent(messages)
 
     async def run_agent(self, messages: list[Message]) -> None:

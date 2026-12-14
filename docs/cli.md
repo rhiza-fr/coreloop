@@ -168,7 +168,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
 | `/save [path]` | save the conversation as JSONL (default `~/.coreloop/sessions/`) |
 | `/load [n or path]` | list saved conversations, or load one |
-| `/retry` | send the last message again |
+| `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
 | `/compact [focus]` | replace the history with a summary the model writes, to free context |
 | `/usage` | context use and the last run's tokens |
 | `/system` | show the system prompt |

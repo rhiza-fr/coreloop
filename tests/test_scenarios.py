@@ -611,12 +611,25 @@ SCENARIOS = [
             "second" + ENTER,
             See("Hello"),
             Check(
-                "the first message is still in the history",
-                lambda s: "first" in [m.content for m in s.agent.received[-1]],
+                "the unanswered message is replaced, so roles still alternate",
+                lambda s: [m.content for m in s.agent.received[-1] if m.role == "user"]
+                == ["second"],
             ),
         ],
         script=failing(http_error(429)),
         modes=ALL,
+    ),
+    Scenario(
+        "/retry after an error resends the message that failed",
+        (),
+        [
+            "first" + ENTER,
+            See("HTTP 429"),
+            "/retry" + ENTER,
+            See("Hello"),
+            Check("resent", lambda s: s.sent() == ["first", "first"]),
+        ],
+        script=failing(http_error(429)),
     ),
     Scenario(
         "a server that cannot be reached is reported",
