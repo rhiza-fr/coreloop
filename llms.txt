@@ -26,13 +26,43 @@ core -p "..." --trace run.jsonl                          # run events as JSONL
 core --plugin mypkg.plugin --tools read,my_tool          # load @tool functions and /commands
 core --inline                                            # REPL in the scrollback, even if [config.ui.core] fullscreen = true
 core --resume 1                                          # continue the newest saved session
-core -p "..." --session-id bug1                          # one turn of a named session (created if new); stdout is only the answer
-core -p - --resume bug1 < prompt.txt                     # next turn, prompt from stdin
-core config set work model qwen3:14b                     # edit ~/.coreloop.toml, comments kept; also show/add/use/models/edit
 core update                                              # upgrade via uv tool / pipx / pip
 ```
 
 REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
+
+## Calling `core` from an LLM or script
+
+Each `core -p` call is one turn and never prompts. Name a session to keep the conversation between calls:
+
+```bash
+core -p "Find the bug in parser.py" --session-id bug1 --profile work --tools read,grep --root .
+core -p "Now write a test for it" --session-id bug1 --profile work --tools read,grep,write --root .
+git diff | core -p - --session-id bug1 --profile work    # prompt from stdin: long or multi-line text
+```
+
+- `--session-id NAME` continues the session, or starts it if new, so every call can be the same. `--resume NAME` fails if it does not exist. Use one or the other. A name has letters, digits, spaces and `. _ -`, and is not only digits.
+- Only the conversation is saved (`~/.coreloop/sessions/NAME.jsonl`): pass `--profile`, `--tools` and `--root` on every call. Without `--session-id` or `--resume`, `-p` saves nothing.
+- stdout is only the final answer; session notes, warnings and errors go to stderr. `--json` prints this turn's messages, tool calls and results included, as JSONL instead.
+- Exit code 1: an error, or no final answer. The turn is still saved, so after `--max-turns N` runs out, send `-p "continue"` to the same session.
+- Tools run without approval. Limit them with `--tools` (`--tools ""` for none); `--root` does not confine `bash` or `python`.
+- Do not run two turns of one session at once: the last to finish overwrites the other.
+
+Inspect and configure profiles (`~/.coreloop.toml`, or the file in `$CORELOOP_CONFIG`; comments are kept):
+
+```bash
+core config                                   # config file, default profile, every profile's model and endpoint
+core config show work --merged                # effective settings, secrets hidden; without --merged only the profile's own keys
+core config models work                       # models its endpoint serves
+core config add work --base-url https://api.example.com/v1 --api-key-env WORK_API_KEY --model some-model
+core config set work tools read,ls,grep       # value: TOML (120, true, ["read","ls"]) or a plain string
+core config set work config.tool.read.max_lines 200      # dotted key for a [config] setting
+core config unset work llm_timeout            # back to the inherited value
+core config use work                          # default when --profile is not given
+core config remove work --yes                 # without --yes it asks
+```
+
+`--api-key-env` stores a `{{WORK_API_KEY}}` reference, not the key. Pass `--model` to `config add`: in a terminal it otherwise asks for the missing values. `core config edit` opens an editor, so use `set` from a script. For a single call, override the profile with `--model`, `--base-url` or `--think` instead of editing it.
 
 ## Library quick start
 
