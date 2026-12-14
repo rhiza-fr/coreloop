@@ -217,11 +217,11 @@ def main(
         False, "--no-cache", help="Disable LLM response caching", rich_help_panel=_A
     ),
     # -- output ----------------------------------------------------------------
-    fullscreen: bool | None = typer.Option(
-        None,
-        "--fullscreen/--inline",
-        help="REPL in a full-screen pane, or inline in the terminal's scrollback "
-        "(default: [config.ui.core] fullscreen, else inline)",
+    inline: bool = typer.Option(
+        False,
+        "--inline",
+        metavar="",  # Typer shows <bool> for a flag, as if it took a value
+        help="REPL in the terminal's scrollback, even if \\[config.ui.core] fullscreen is true",
         rich_help_panel=_O,
     ),
     resume: str | None = typer.Option(
@@ -376,7 +376,7 @@ def main(
                 commands=commands,
                 header=header,
                 profile_name=profile,
-                fullscreen=fullscreen,
+                fullscreen=False if inline else None,
                 session=session_path,
             )
             return True

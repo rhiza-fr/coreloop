@@ -98,7 +98,7 @@ that profile only.
 | `--cache-dir` | profile value | LLM response cache directory |
 | `--no-cache` | off | Disable response caching |
 | **Output** | | |
-| `--fullscreen/--inline` | inline | REPL in a full-screen pane, or in the terminal's scrollback (`[config.ui.core] fullscreen`) |
+| `--inline` | off | REPL in the terminal's scrollback, even if `[config.ui.core] fullscreen = true` |
 | `--resume SESSION` | — | Continue a saved session: a number (1 = newest, as `/load` lists), name, or path |
 | `--json` | off | Output all non-partial messages as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
@@ -113,9 +113,9 @@ effort, context use (`ctx 12% of 64k`, from the window the server reports), the
 session's prompt and completion tokens, and the file-tool root. Narrow terminals drop
 the least useful parts first. The conversation prints above the editor into the
 terminal's own scrollback, so it can be scrolled and copied as usual; with
-`--fullscreen` (or `[config.ui.core] fullscreen = true`) it stays in a pane instead,
-scrolled with PgUp/PgDn and the mouse wheel. With piped stdin, `core` reads one
-message per line and prints plain text.
+`[config.ui.core] fullscreen = true` it stays in a pane instead, scrolled with PgUp/PgDn
+and the mouse wheel (`--inline` overrides the setting for one run). With piped stdin,
+`core` reads one message per line and prints plain text.
 
 Replies stream in as they are written and are rendered as Markdown when complete. Tool
 calls show as `● read(path=...)` with the first lines of their result; Ctrl+O expands

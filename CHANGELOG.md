@@ -15,8 +15,9 @@
   stream in and render as Markdown; tool calls show as one line with a collapsed
   preview of the result (Ctrl+O expands it); thinking shows as a one-line note
   (Ctrl+T shows it). The agent runs while the editor stays live: messages sent while it
-  works are queued, and Esc interrupts it. `--fullscreen` (or `[config.ui.core]
-  fullscreen`) keeps the conversation in a scrollable pane instead.
+  works are queued, and Esc interrupts it. `[config.ui.core]
+  fullscreen = true` keeps the conversation in a scrollable pane instead, and `--inline`
+  overrides it for one run.
 
 - **A slash-command menu.** Typing `/` lists the commands with argument hints and
   descriptions, showing the current value for those that change one. Arguments complete:

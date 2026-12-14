@@ -24,7 +24,7 @@ core --tools read,ls,grep,python --root .                # code mode
 core -p "..." --json                                     # every message as JSONL
 core -p "..." --trace run.jsonl                          # run events as JSONL
 core --plugin mypkg.plugin --tools read,my_tool          # load @tool functions and /commands
-core --fullscreen                                        # REPL in a full-screen pane (default: inline)
+core --inline                                            # REPL in the scrollback, even if [config.ui.core] fullscreen = true
 core --resume 1                                          # continue the newest autosaved session
 core config set work model qwen3:14b                     # edit ~/.coreloop.toml, comments kept; also show/add/use/models/edit
 core update                                              # upgrade via uv tool / pipx / pip

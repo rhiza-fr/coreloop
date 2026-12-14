@@ -4,7 +4,7 @@ One prompt-toolkit ``Application`` stays up for the whole session: an input edit
 between two rules, a slash-command and ``@file`` completion menu, a live area (the
 reply as it streams, running tools, queued messages) and a footer status bar. Inline
 mode (the default) prints the conversation into the terminal's own scrollback, above
-the editor; full-screen mode (``--fullscreen``) keeps it in a scrollable pane.
+the editor; full-screen mode (``[config.ui.core] fullscreen``) keeps it in a scrollable pane.
 
 The agent runs in its own task, so the editor stays live: Enter while it works
 queues the message, Esc interrupts, Ctrl+C clears or interrupts, Ctrl+D quits.

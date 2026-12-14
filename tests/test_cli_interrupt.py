@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -39,6 +40,34 @@ def test_cli_errors_reports_config_errors_without_traceback(capsys: pytest.Captu
 
 def test_no_shell_completion_options():
     result = CliRunner().invoke(app, ["--install-completion"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+
+
+@pytest.mark.parametrize(("args", "expected"), [([], None), (["--inline"], False)])
+def test_inline_overrides_the_fullscreen_setting(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], expected: bool | None
+):
+    seen: dict[str, Any] = {}
+
+    async def fake_repl(agent: Any, **kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    monkeypatch.setattr("coreloop.cli.repl", fake_repl)
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "--tools", "", *args])
+    assert result.exit_code == 0, result.output
+    assert seen["fullscreen"] is expected
+
+
+def test_help_shows_inline_without_a_value():
+    result = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "200"})
+    line = next(line for line in result.output.splitlines() if "--inline" in line)
+    assert "bool" not in line
+    assert "[config.ui.core] fullscreen" in line
+
+
+def test_no_fullscreen_option():
+    result = CliRunner().invoke(app, ["--fullscreen"])
     assert result.exit_code == 2
     assert "No such option" in result.output
 
