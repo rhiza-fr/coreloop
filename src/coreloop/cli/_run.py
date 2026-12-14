@@ -405,6 +405,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             return f"Not a file: {arg}"
         messages = load_messages(path)
         agent.start(messages)
+        agent.system = agent.system  # replaces the saved system prompt with the current one
         return f"Loaded {len(messages)} messages from {path}"
 
     return {
@@ -575,11 +576,16 @@ class _Repl:
                 return "handled"
             return None
         builtin = fn is self.builtins.get(key)
+        arg = arg.strip()
+        loaded = session_file(arg) if builtin and key == "/load" and arg else None
         if builtin and key == "/new":  # keep the conversation being cleared
             self.save_session()
             self.session_path = None
+        elif loaded is not None:  # keep the conversation being replaced
+            self.save_session()
+            arg = str(loaded)  # the save can renumber the list
         try:
-            result = fn(self.agent, arg.strip())
+            result = fn(self.agent, arg)
             if inspect.isawaitable(result):
                 result = await result
         except Exception as exc:  # noqa: BLE001 (a broken command must not end the session)
@@ -587,17 +593,15 @@ class _Repl:
             detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
             out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style="red"))
             return "handled"
-        if builtin and key == "/load" and arg.strip():  # continue the loaded file
-            self.session_path = session_file(arg.strip()) or self.session_path
+        if loaded is not None:  # continue the loaded file
+            self.session_path = loaded
         if isinstance(result, Prompt):
             return result
         if result:
             _command_output(result, out)
         # Commands that change the session show where it now stands.
         failed = bool(result) and result.startswith(_WARN_PREFIXES)
-        changed = key == "/new" or (
-            arg.strip() and key in ("/model", "/root", "/profile") and not failed
-        )
+        changed = key == "/new" or (arg and key in ("/model", "/root", "/profile") and not failed)
         if status_line and changed:
             out(Text.assemble(_default_header(self.agent), style="cyan"))
         return "handled"
@@ -691,7 +695,10 @@ def editor_command() -> list[str]:
     import shlex
 
     if env := os.environ.get("VISUAL") or os.environ.get("EDITOR"):
-        return shlex.split(env, posix=os.name != "nt")
+        if os.name != "nt":
+            return shlex.split(env)
+        # posix=False keeps backslashes, but also the quotes around a path with spaces.
+        return [a.strip('"') for a in shlex.split(env, posix=False)]
     over_ssh = "SSH_CONNECTION" in os.environ or "SSH_TTY" in os.environ
     if sys.platform == "win32" and not over_ssh:
         return ["notepad"]

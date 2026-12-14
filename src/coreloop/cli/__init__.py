@@ -70,6 +70,7 @@ app = typer.Typer(
     invoke_without_command=True,
     rich_markup_mode="rich",
     no_args_is_help=False,
+    add_completion=False,
 )
 
 _R = "Run"
@@ -356,6 +357,7 @@ def main(
         with cli_errors():
             messages = load_messages(session_path)
         agent.start(messages)
+        agent.system = agent.system  # replaces the saved system prompt with the current one
         typer.echo(f"Resumed {len(messages)} messages from {session_path}")
 
     async def session() -> bool:
