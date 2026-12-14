@@ -21,6 +21,15 @@ def _isolate_tool_registry():
     clear_registry()
 
 
+@pytest.fixture
+def short_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make bash stop reading a killed or finished command's children after 0.1 s
+    instead of 1 s, for tests where they hold the output pipe open."""
+    from coreloop.tools import bash
+
+    monkeypatch.setattr(bash, "_DRAIN_GRACE", 0.1)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Point the config and ``CORELOOP_HOME`` at a per-test copy of the bundled config.

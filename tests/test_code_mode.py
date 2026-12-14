@@ -156,7 +156,7 @@ async def test_timeout_kills_the_script():
         model="t",
         tools=["python"],
         hooks=Script(_run_script("while True:\n    pass")),
-        tool_timeout=1.0,
+        tool_timeout=0.3,
     )
     msg = await asyncio.wait_for(_result(agent), timeout=10)
     assert msg.is_error and "timed out" in (msg.content or "")
