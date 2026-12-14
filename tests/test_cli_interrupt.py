@@ -59,6 +59,33 @@ def test_inline_overrides_the_fullscreen_setting(
     assert seen["fullscreen"] is expected
 
 
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [(["--json"], "--json needs -p"), (["-p", "hi", "--resume", "1"], "--resume opens the REPL")],
+)
+def test_options_for_the_other_mode_are_refused(args: list[str], message: str):
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache", *args])
+    assert result.exit_code == 1
+    assert message in result.output
+
+
+def test_resume_hint_is_not_wrapped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    home = tmp_path / ("long-directory-name-" * 5)
+    monkeypatch.setenv("CORELOOP_HOME", str(home))
+    inputs = iter(["hello", "/quit"])
+    monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
+
+    async def run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
+        self.start(messages)
+        yield Message(role="assistant", content="done")
+
+    monkeypatch.setattr(Agent, "run", run)
+    result = CliRunner().invoke(app, ["--model", "m", "--no-cache"])
+    assert result.exit_code == 0, result.output
+    (saved,) = (home / "sessions").glob("*.jsonl")
+    assert f"Session saved to {saved}" in result.output.splitlines()
+
+
 def test_help_shows_inline_without_a_value():
     result = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "200"})
     line = next(line for line in result.output.splitlines() if "--inline" in line)

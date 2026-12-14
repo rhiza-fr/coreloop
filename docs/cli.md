@@ -99,8 +99,8 @@ that profile only.
 | `--no-cache` | off | Disable response caching |
 | **Output** | | |
 | `--inline` | off | REPL in the terminal's scrollback, even if `[config.ui.core] fullscreen = true` |
-| `--resume SESSION` | — | Continue a saved session: a number (1 = newest, as `/load` lists), name, or path |
-| `--json` | off | Output all non-partial messages as JSONL |
+| `--resume SESSION` | — | Continue a saved session in the REPL (not with `-p`): a number (1 = newest, as `/load` lists), name, or path |
+| `--json` | off | With `-p`: print every message as JSONL |
 | `--trace PATH` | — | Append run events (turns, tool calls, end reason, usage) as JSONL |
 | `-l, --log-level` | — | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `-V, --version` | — | Show version and exit |
@@ -283,10 +283,13 @@ and all their tools are added without `--tools`.
 ## Output, traces and logs
 
 - `-p` prints only the final answer, so `core` composes in shell pipelines.
-- `--json` prints every complete message as one JSON line (assistant turns, tool calls,
-  tool results), for other programs to read.
+- `-p ... --json` prints every complete message as one JSON line (prompt, assistant turns,
+  tool calls, tool results), for other programs to read.
 - `--trace run.jsonl` appends run events (turns, tool calls, end reason, token usage) as
-  JSONL; the format is described in [library.md](library.md#events-and-tracing).
+  JSONL; the format is described in [library.md](library.md#events-and-tracing). It works with `-p` and in the
+  REPL, and is a log for inspection, not a conversation: `--resume` cannot read it.
+- A saved session holds only the messages, in the format `--json` prints, so `--resume` can
+  continue it. The REPL saves one on exit; `-p` does not.
 - `-l DEBUG` shows HTTP requests, retries and tool execution.
 
 ## Turn limits and small models

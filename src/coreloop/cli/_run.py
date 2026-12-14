@@ -777,7 +777,9 @@ async def repl(
             await _plain_repl(state)
     finally:
         if (path := state.save_session()) is not None:
-            _console.print(state.resume_hint(path), style="bright_black", highlight=False)
+            _console.print(
+                state.resume_hint(path), style="bright_black", highlight=False, soft_wrap=True
+            )
 
 
 async def _plain_repl(state: _Repl) -> None:

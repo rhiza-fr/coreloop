@@ -232,7 +232,7 @@ def main(
         rich_help_panel=_O,
     ),
     json_out: bool = typer.Option(
-        False, "--json", help="Output all non-partial messages as JSONL", rich_help_panel=_O
+        False, "--json", help="With -p: print every message as JSONL", rich_help_panel=_O
     ),
     trace: str | None = typer.Option(
         None,
@@ -272,6 +272,13 @@ def main(
     """
     if ctx.invoked_subcommand is not None:
         return
+
+    if json_out and prompt is None:
+        typer.echo("Error: --json needs -p PROMPT", err=True)
+        raise typer.Exit(1)
+    if resume is not None and prompt is not None:
+        typer.echo("Error: --resume opens the REPL, so it cannot be used with -p", err=True)
+        raise typer.Exit(1)
 
     if log_level is not None:
         _valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -345,7 +352,7 @@ def main(
         agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
 
     session_path = None
-    if resume is not None and prompt is None:
+    if resume is not None:
         from ..types import load_messages
         from ._run import session_file
 

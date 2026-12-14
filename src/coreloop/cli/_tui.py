@@ -474,7 +474,7 @@ class ReplUI:
             full_screen=fullscreen,
             mouse_support=fullscreen,
             min_redraw_interval=0.03,
-            erase_when_done=False,
+            erase_when_done=True,
         )
         # A lone Esc interrupts quickly; Esc then Enter (a newline) still works when typed fast.
         self.app.ttimeoutlen = 0.05

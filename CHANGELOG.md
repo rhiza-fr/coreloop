@@ -63,6 +63,7 @@
 - The `cli` extra adds `tomlkit`, for editing the config file without losing comments.
   Without it `core` still runs; only `core config` asks for it.
 - With `$CORELOOP_CONFIG` set, `core` no longer copies that file to `~/.coreloop.toml`.
+- `core --json` without `-p` is an error; it was ignored.
 - `/root` accepts `~` paths.
 - `make_bash_tool` accepts fractional timeouts (`float` instead of `int`).
 
