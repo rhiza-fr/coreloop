@@ -39,8 +39,9 @@ while the agent works are queued. `/self add a /time command` has the model exte
 coreloop itself with a plugin, a skill or a profile, each change approved by you.
 
 On first run `core` writes `~/.coreloop.toml`; edit it to pick your model, provider and
-default tools (`read`, `ls` and `grep` to start; `--tools ""` runs with none). Everything else, including options, profiles, plugins and MCP servers, is
-in **[docs/cli.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md)**.
+default tools (`read`, `ls` and `grep` to start; `--tools ""` runs with none).
+Everything else, including options, profiles, plugins and MCP servers, is in
+**[docs/cli.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md)**.
 
 ## The library
 
@@ -85,8 +86,9 @@ for another provider, or `Agent.from_profile("openai")`. Stream messages with
 
 ## Safety
 
-`bash` and `python` run with your user privileges and are not sandboxes; see
-[docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#built-in-tools). The other file tools are scoped to `root`.
+`bash` and `python` run with your user privileges and are not sandboxes — see the
+warning in [docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#built-in-tools).
+The other file tools are scoped to `root`.
 
 ## Install extras
 
