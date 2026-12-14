@@ -1,13 +1,14 @@
 """/profile, /config, /think, /save and /load, and print_http_error."""
 
 import dataclasses
+import os
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
 
-from coreloop import profiles
+from coreloop import Agent, profiles
 from coreloop.cli import _run
 from coreloop.toolset import build_tools, default_system
 from coreloop.types import Message
@@ -283,6 +284,45 @@ async def test_autosave_new_load_and_resume_hint(config: Path, tmp_path: Path):
 
     repl.autosave = False
     assert repl.save_session() is None
+
+
+@pytest.mark.asyncio
+async def test_load_saves_the_conversation_it_replaces(config: Path, tmp_path: Path):
+    agent, repl = _repl(tmp_path)
+    other = tmp_path / "other.jsonl"
+    _run.save_messages([Message(role="user", content="other")], other)
+    assert "Not a file" in await _cmd(repl, "/load missing")
+    assert _run._saved_sessions() == []  # nothing replaced, nothing saved
+    await _cmd(repl, f"/load {other}")
+    assert [m.content for m in agent.messages] == ["other"]
+    assert repl.session_path == other
+    (saved,) = _run._saved_sessions()
+    assert [m.content for m in _run.load_messages(saved)] == ["keep me"]
+
+
+@pytest.mark.asyncio
+async def test_load_by_number_means_the_listed_file(config: Path, tmp_path: Path):
+    agent, repl = _repl(tmp_path)
+    listed = _run._sessions_dir() / "listed.jsonl"
+    _run.save_messages([Message(role="user", content="listed")], listed)
+    await _cmd(repl, "/load 1")  # saving the current conversation makes a newer file
+    assert [m.content for m in agent.messages] == ["listed"]
+    assert repl.session_path == listed
+
+
+def test_load_uses_the_current_system_prompt(tmp_path: Path):
+    path = tmp_path / "s.jsonl"
+    old = [Message(role="system", content="old"), Message(role="user", content="hi")]
+    _run.save_messages(old, path)
+    agent = Agent(model="m", system="new")
+    cast("Any", _run.builtin_commands()["/load"])(agent, str(path))
+    assert [m.content for m in agent.messages] == ["new", "hi"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows quoting")
+def test_editor_path_in_quotes(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("VISUAL", r'"C:\Program Files\Ed\ed.exe" --wait')
+    assert _run.editor_command() == [r"C:\Program Files\Ed\ed.exe", "--wait"]
 
 
 def test_first_prompt_of_an_unreadable_session_is_empty(tmp_path: Path):
