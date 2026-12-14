@@ -8,10 +8,10 @@ in two forms:
 
 ## Why coreloop
 
-- **A tiny prompt.** The library sends no hidden system prompt: the model sees your
-  messages and the tools you give it, nothing else. `core`'s default coding prompt is
-  about 300 tokens, and about 1,200 with six file and shell tool schemas, so a 9B local
-  model keeps its context for your task.
+- **A small, editable system prompt.** What the model sees is your messages and the
+  tools you give it. `core`'s default coding prompt is about 300 tokens, and about
+  1,200 with six file and shell tool schemas, so a 9B local model keeps its context for
+  your task.
 - **Still capable.** File tools scoped to a root, `bash`, code mode (`python`), web
   search and fetch, MCP servers, profiles for any provider, JSON output, JSONL traces of
   every turn and tool call, standard `logging`.
