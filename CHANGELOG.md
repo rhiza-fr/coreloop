@@ -86,6 +86,17 @@
   that. Both REPLs now replace the unanswered message when a new one is sent; `/retry`
   still resends it.
 
+- **Interrupting a running tool no longer breaks the conversation.** `abort()` (Esc in the
+  REPL) during a tool call left the call without a result in the history, and strict APIs
+  reject every later request with that history. Each cut-off call now gets an error result
+  saying it was interrupted; calls that had finished keep theirs.
+
+- **An interrupted `save_messages()` keeps the previous file.** It writes a temporary file
+  and then replaces the old one, instead of truncating it first.
+
+- **An invalid base URL no longer raises from `discover_context_window()`**, which is
+  documented never to raise.
+
 - **`/config edit` and `core config edit` work over SSH.** They fell back to notepad,
   which cannot open there. Over SSH the default is now the first of `edit`, `nano`,
   `nvim`, `vim` on the PATH, else `vi`. The editor is resolved on the PATH, so `.cmd`

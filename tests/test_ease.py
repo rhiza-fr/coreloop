@@ -147,3 +147,17 @@ def test_make_cache_expands_user(monkeypatch, tmp_path):
         assert (tmp_path / "llm-cache").is_dir()
     finally:
         cache.close()
+
+
+def test_failed_save_keeps_the_previous_file(tmp_path):
+    path = tmp_path / "chat.jsonl"
+    save_messages([Message(role="user", content="kept")], path)
+
+    def messages():
+        yield Message(role="user", content="new")
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError):
+        save_messages(messages(), path)
+    assert [m.content for m in load_messages(path)] == ["kept"]
+    assert list(tmp_path.iterdir()) == [path]

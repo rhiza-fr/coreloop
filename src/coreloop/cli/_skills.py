@@ -161,12 +161,15 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
     from ._run import Prompt
 
     commands: dict[str, Command] = {}
-    for skill in discover_skills(skill_dirs(repl.agent.root)).values():
+    root = repl.agent.root  # /root can change it later; the skill's origin stays
+    for skill in discover_skills(skill_dirs(root)).values():
         if "/" + skill.name in RESERVED:
             continue
 
-        async def run(agent: Any, arg: str, skill: Skill = skill) -> Prompt | str:
-            if not await enable_tools(repl, skill.tools, skill=skill):
+        ask = is_project_skill(skill, root)
+
+        async def run(agent: Any, arg: str, skill: Skill = skill, ask: bool = ask) -> Prompt | str:
+            if not await enable_tools(repl, skill, ask=ask):
                 return f"/{skill.name} not run: its tools were not allowed."
             request = arg or "No request given: introduce what you can do here in a few lines."
             return Prompt(
@@ -178,15 +181,15 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
     return commands
 
 
-async def enable_tools(repl: "_Repl", names: list[str], *, skill: Skill | None = None) -> bool:
+async def enable_tools(repl: "_Repl", skill: Skill, *, ask: bool) -> bool:
     """Add the tools a skill needs to the agent (the ``coreloop_*`` self tools, or
-    any tool name ``build_tools`` knows). A project's skill (from a repository, so
-    perhaps not written by the user) asks first; False if that was declined."""
+    any tool name ``build_tools`` knows). With *ask*, for a project's skill (from a
+    repository, so perhaps not written by the user), asks first; False if declined."""
     agent = repl.agent
-    missing = [n for n in names if n not in agent.tools]
+    missing = [n for n in skill.tools if n not in agent.tools]
     if not missing:
         return True
-    if skill is not None and is_project_skill(skill, agent.root):
+    if ask:
         question = f"/{skill.name} ({skill.path}) adds tools: {', '.join(missing)}. Allow?"
         if repl.ui is None or not await repl.ui.confirm(question):
             return False
@@ -255,9 +258,10 @@ def make_self_tools(repl: "_Repl") -> list[ToolInfo]:
         if action == "set":
             if not key:
                 return "Name the key."
-            if _config.is_secret(key, value):
+            parsed = _config.parse_value(value)
+            if _config.is_secret(key, value) or _config.redact(parsed, key) != parsed:
                 return "Refused: write secrets as {{ENV_VAR}} references, not literal values."
-            _config.set_value(doc, profile, key, _config.parse_value(value))
+            _config.set_value(doc, profile, key, parsed)
             what = f"set {key} = {value} in profile {profile}"
         elif action == "unset":
             if not _config.unset_value(doc, profile, key):
@@ -267,7 +271,7 @@ def make_self_tools(repl: "_Repl") -> list[ToolInfo]:
             values = _config.parse_value(value or "{}")
             if not isinstance(values, dict):
                 return 'value must be a TOML inline table: {model = "x"}'
-            if any(_config.is_secret(k, v) for k, v in values.items()):
+            if _config.redact(values) != values:
                 return "Refused: write secrets as {{ENV_VAR}} references, not literal values."
             _config.add_profile(doc, profile, values)
             what = f"add profile {profile}"

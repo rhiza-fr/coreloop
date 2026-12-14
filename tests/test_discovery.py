@@ -84,3 +84,8 @@ async def test_agent_records_served_window(monkeypatch: pytest.MonkeyPatch):
     assert agent.served_context_window == 65536
     assert agent.fork().served_context_window == 65536
     assert agent.fork(model="other").served_context_window is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_url_gives_none():
+    assert await discover_context_window("http://srv:port/v1") is None

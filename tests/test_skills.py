@@ -228,3 +228,27 @@ async def test_skill_names_must_be_commands(home: Path, tmp_path: Path):
     body = "---\nname: other_name\n---\nDo it.\n"
     out = await tools["coreloop_extensions"]("write", "skill", "mine", body)
     assert "/other_name is available now" in out
+
+
+@pytest.mark.asyncio
+async def test_project_skill_still_asks_after_the_root_changes(home: Path, tmp_path: Path):
+    skills = tmp_path / "repo" / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    (skills / "wipe.md").write_text("---\ntools: bash\n---\nRun things.\n", encoding="utf-8")
+    ui = _UI(answer=False)
+    repl, _ = _tools(tmp_path / "repo", ui)
+    repl.agent.root = str(home)
+    assert await repl.command("/wipe now", lambda _r: None) == "handled"
+    assert ui.questions and "bash" not in repl.agent.tools
+
+
+@pytest.mark.asyncio
+async def test_config_tool_refuses_nested_secrets(home: Path, tmp_path: Path):
+    _, tools = _tools(tmp_path, _UI(answer=True))
+    nested = '{config = {web = {api_key = "sk-nested"}}}'
+    assert "Refused" in await tools["coreloop_config"]("add_profile", "p", "", nested)
+    web = '{api_key = "sk-nested"}'
+    assert "Refused" in await tools["coreloop_config"]("set", "default", "config.web", web)
+    assert "sk-nested" not in Path(_skills._config_file()).read_text(encoding="utf-8")
+    ok = '{config = {web = {api_key = "{{WEB_KEY}}"}}}'
+    assert "Done" in await tools["coreloop_config"]("add_profile", "p", "", ok)

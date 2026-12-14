@@ -286,3 +286,38 @@ async def test_abort_without_a_suspension_point_does_not_leak():
     await asyncio.sleep(0.01)  # would raise CancelledError if the cancel leaked
     task = asyncio.current_task()
     assert task is not None and task.cancelling() == 0
+
+
+@pytest.mark.asyncio
+async def test_abort_during_tools_answers_every_call():
+    """A history with unanswered tool calls is rejected by the next request."""
+    started = asyncio.Event()
+
+    async def quick() -> str:
+        """Finish at once."""
+        return "done"
+
+    async def slow() -> str:
+        """Never finish."""
+        started.set()
+        await asyncio.sleep(60)
+        return "never"
+
+    agent = Agent(
+        model="t",
+        cache_dir=None,
+        tools=[tool(quick), tool(slow)],
+        hooks=Script(_calls("quick", "slow")),
+    )
+
+    async def abort_when_started() -> None:
+        await started.wait()
+        await asyncio.sleep(0.05)
+        agent.abort()
+
+    await asyncio.gather(_drain(agent), abort_when_started())
+    assert agent.last_run is not None and agent.last_run.reason == "aborted"
+    results = [m for m in agent.messages if m.role == "tool"]
+    assert [m.tool_call_id for m in results] == ["c0", "c1"]
+    assert results[0].content == "done" and not results[0].is_error
+    assert "interrupted" in (results[1].content or "") and results[1].is_error

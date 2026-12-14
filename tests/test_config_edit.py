@@ -139,6 +139,7 @@ async def test_list_models():
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(down)) as client:
         assert await list_models("http://srv/v1", client=client) == []
+    assert await list_models("http://srv:port/v1") == []  # not a valid URL
 
 
 def test_agent_endpoint_is_settable():
