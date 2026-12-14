@@ -25,6 +25,7 @@ class LoggingHook(AgentHooks):
         self._log.debug("on_before_agent: model=%s", agent.model)
 
     async def on_after_agent(self, agent: Agent) -> None:
+        """Log the number of messages in the agent's history after the run ends."""
         self._log.debug("on_after_agent: %d messages in history", len(agent.messages))
 
     async def on_before_turn(self, agent: Agent) -> None:
