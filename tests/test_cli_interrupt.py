@@ -37,6 +37,12 @@ def test_cli_errors_reports_config_errors_without_traceback(capsys: pytest.Captu
     assert "Error: Unknown profile 'x'\n" in capsys.readouterr().err
 
 
+def test_no_shell_completion_options():
+    result = CliRunner().invoke(app, ["--install-completion"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+
+
 def test_unknown_tool_exits_1(monkeypatch: pytest.MonkeyPatch):
     result = CliRunner().invoke(app, ["--model", "m", "--no-cache", "--tools", "read,nope"])
     assert result.exit_code == 1

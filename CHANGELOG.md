@@ -65,6 +65,13 @@
 - `/root` accepts `~` paths.
 - `make_bash_tool` accepts fractional timeouts (`float` instead of `int`).
 
+### Removed
+
+- **`core --install-completion` and `--show-completion`.** The PowerShell script they
+  installed could leave `_CORE_COMPLETE` set in the shell, so that `core` printed its
+  options instead of running. `core --help` lists the options. If you installed it,
+  delete the `core` completion block from your shell's profile.
+
 ### Fixed
 
 - **No more two user messages in a row.** After an HTTP error, a timeout or an
