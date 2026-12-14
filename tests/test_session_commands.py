@@ -185,7 +185,9 @@ async def test_config_edit_runs_the_editor_and_reloads(
 
 
 @pytest.mark.asyncio
-async def test_config_edit_reports_a_missing_editor(config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+async def test_config_edit_reports_a_missing_editor(
+    config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     _agent, repl = _repl(tmp_path)
 
     def missing(argv: list[str]) -> int:
