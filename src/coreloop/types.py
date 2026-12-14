@@ -2,6 +2,8 @@
 
 import base64
 import mimetypes
+import os
+import tempfile
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,13 +139,24 @@ def save_messages(messages: Iterable[Message], path: str | Path) -> None:
     """Write *messages* to *path* as JSONL (one message per line), replacing the file.
 
     Everything round-trips through ``load_messages`` except tool ``data`` that is
-    not JSON-serialisable, which is saved as its ``repr``.
+    not JSON-serialisable, which is saved as its ``repr``. The file is replaced only
+    once everything is written, so an interrupted save keeps the previous one.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("w", encoding="utf-8") as f:
-        for m in messages:
-            f.write(m.model_dump_json(exclude_none=True, fallback=repr) + "\n")
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=p.parent, delete=False, suffix=".tmp"
+    ) as f:
+        tmp = Path(f.name)
+        try:
+            for m in messages:
+                f.write(m.model_dump_json(exclude_none=True, fallback=repr) + "\n")
+            f.close()
+            os.replace(tmp, p)
+        except BaseException:
+            f.close()
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def load_messages(path: str | Path) -> list[Message]:
