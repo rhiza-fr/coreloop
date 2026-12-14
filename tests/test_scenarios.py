@@ -612,8 +612,9 @@ SCENARIOS = [
             See("Hello"),
             Check(
                 "the unanswered message is replaced, so roles still alternate",
-                lambda s: [m.content for m in s.agent.received[-1] if m.role == "user"]
-                == ["second"],
+                lambda s: (
+                    [m.content for m in s.agent.received[-1] if m.role == "user"] == ["second"]
+                ),
             ),
         ],
         script=failing(http_error(429)),
