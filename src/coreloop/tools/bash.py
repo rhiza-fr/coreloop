@@ -54,8 +54,8 @@ def make_bash_tool(
     *,
     max_chars: int = 10_000,
     max_raw_bytes: int = 100 * 1024,
-    default_timeout: int = 180,
-    max_timeout: int = 300,
+    default_timeout: float = 180,
+    max_timeout: float = 300,
     dangerous_patterns: list[str] | None = None,
 ) -> ToolInfo:
     """Build a ``bash`` tool scoped to *root*.
@@ -78,7 +78,7 @@ def make_bash_tool(
 
     async def bash(
         command: str,
-        timeout: int | None = default_timeout,
+        timeout: float | None = default_timeout,
         workdir: str | None = None,
     ) -> str:
         """Run a shell command with bash and return its combined stdout and stderr.
@@ -111,7 +111,7 @@ def make_bash_tool(
                 return _fail(f"Error: {exc}")
 
         # --- clamp timeout ---
-        _timeout = min(int(timeout or default_timeout), max_timeout)
+        _timeout = min(float(timeout or default_timeout), max_timeout)
 
         # --- resolve bash executable ---
         executable = _resolve_bash()
@@ -182,7 +182,7 @@ def make_bash_tool(
 
         if timed_out:  # keep what it printed: often enough to see where it stuck
             msg = (
-                f"Error: command timed out after {_timeout}s. "
+                f"Error: command timed out after {_timeout:g}s. "
                 "Try increasing timeout or simplifying the command."
             )
             output = output.rstrip("\n")
@@ -197,7 +197,7 @@ def make_bash_tool(
 
     info = _make_tool_info(bash, parallel_safe=False)
     info.parameters["properties"]["timeout"]["description"] = (
-        f"Seconds before the command is killed (at most {max_timeout})."
+        f"Seconds before the command is killed (at most {max_timeout:g})."
     )
     return info
 

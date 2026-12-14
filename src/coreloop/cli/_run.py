@@ -3,7 +3,10 @@
 import inspect
 import os
 import re
+import shutil
+import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,7 +15,6 @@ from typing import Any
 import httpx
 import typer
 from prompt_toolkit import PromptSession
-from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.lexers import SimpleLexer
 from rich.console import Console
@@ -23,12 +25,20 @@ from ..hooks import MaxTurnsHook
 from ..profiles import get_config
 from ..tool_registry import list_tools
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
-from ..types import Message
+from ..types import Message, load_messages, save_messages
 from . import _herdr
+
+
+class Prompt(str):
+    """Returned by a slash command, a message to send to the model (as if typed)
+    instead of text to print. Skills are commands that return one."""
+
+    __slots__ = ()
+
 
 Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
 """A REPL slash command: called with the agent and the text after the command name;
-returns text to print, or None."""
+returns text to print, a ``Prompt`` to send to the model, or None."""
 
 _console = Console()
 _COMMAND_STYLE = "magenta"
@@ -89,6 +99,16 @@ def nudge_for(agent: Agent) -> str | None:
 def turn_limit(max_turns: int) -> MaxTurnsHook | None:
     """The hook for ``--max-turns``; 0 or less means no limit."""
     return MaxTurnsHook(max_turns) if max_turns > 0 else None
+
+
+def answered(messages: list[Message]) -> list[Message]:
+    """*messages* without trailing user messages the model never answered (after an
+    error or an interrupt), so the next user message does not follow another one:
+    strict chat templates reject two in a row."""
+    end = len(messages)
+    while end and messages[end - 1].role == "user":
+        end -= 1
+    return messages[:end]
 
 
 def end_note(agent: Agent) -> str | None:
@@ -229,14 +249,54 @@ def _style_line(line: str) -> Text:
     return out
 
 
-def _command_output(text: str) -> None:
+def _command_output(text: str, out: Callable[[Any], None] | None = None) -> None:
     """Print a slash command's output, styled apart from the conversation."""
-    for line in text.splitlines():
-        _console.print(_style_line(line), highlight=False)
+    lines = Text("\n").join(_style_line(line) for line in text.splitlines())
+    if out is not None:
+        out(lines)
+    else:
+        _console.print(lines, highlight=False)
+
+
+def _sessions_dir() -> Path:
+    from ._tui import home_dir
+
+    return home_dir() / "sessions"
+
+
+def _saved_sessions() -> list[Path]:
+    d = _sessions_dir()
+    return (
+        sorted(d.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if d.is_dir()
+        else []
+    )
+
+
+def session_file(arg: str) -> Path | None:
+    """A saved session by number (1 is the newest, as /load lists them), name, or path."""
+    saved = _saved_sessions()
+    if arg.isdigit() and 1 <= int(arg) <= len(saved):
+        return saved[int(arg) - 1]
+    for path in (_sessions_dir() / f"{arg}.jsonl", Path(arg).expanduser()):
+        if path.is_file():
+            return path
+    return None
+
+
+def _first_prompt(path: Path) -> str:
+    try:
+        for m in load_messages(path):
+            if m.role == "user" and m.content:
+                return m.content.strip().splitlines()[0][:70]
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command]:
-    """The REPL's built-in commands: /new, /model, /tools, /root.
+    """The REPL's built-in commands: /new, /model, /tools, /root, /think, /usage,
+    /system, /save, /load.
 
     *profile* (from ``load_profile()``) configures the tools /root rebuilds.
     """
@@ -246,12 +306,18 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         agent.reset()
         return "Started new conversation."
 
-    def model(agent: Agent, arg: str) -> str:
-        """Show the model, or switch to another: /model <name>."""
-        if not arg:
-            return f"Model: {agent.model}  (/model <name> to change)"
-        agent.model = arg
-        return f"Model changed to {arg}"
+    async def model(agent: Agent, arg: str) -> str:
+        """Show the model and the endpoint's models, or switch: /model <name>."""
+        if arg:
+            agent.model = arg
+            return f"Model changed to {arg}"
+        lines = [f"Model: {agent.model}  (/model <name> to change)"]
+        lister = getattr(agent, "list_models", None)
+        if lister is not None and (models := await lister()):
+            lines.append(f"Endpoint: {agent.base_url}")
+            lines.append("Available:")
+            lines += [f"  {m}{'  (current)' if m == agent.model else ''}" for m in models]
+        return "\n".join(lines)
 
     def tools(agent: Agent, _arg: str) -> str:
         """List enabled tools and those --tools can enable."""
@@ -271,8 +337,9 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         """Show the file-tool root, or change it: /root <path>."""
         if not arg:
             return f"Root: {Path(agent.root or os.getcwd()).resolve()}  (/root <path> to change)"
-        if not Path(arg).is_dir():
+        if not Path(arg).expanduser().is_dir():
             return f"Not a directory: {arg}"
+        arg = str(Path(arg).expanduser())
         # The default system prompt names the root; regenerate it, but keep a custom one.
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
         scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash"}]
@@ -282,7 +349,75 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             agent.system = default_system(list(agent.tools.values()), arg)
         return f"Root changed to {Path(arg).resolve()}"
 
-    return {"/new": new, "/model": model, "/tools": tools, "/root": root}
+    def think(agent: Agent, arg: str) -> str:
+        """Show or set the reasoning effort: /think <none|low|medium|high>."""
+        extra = dict(agent.llm_extra_body or {})
+        if not arg:
+            effort = extra.get("reasoning_effort", "server default")
+            return f"Thinking: {effort}  (/think <none|low|medium|high> to change)"
+        extra["reasoning_effort"] = arg
+        agent.llm_extra_body = extra
+        return f"Thinking: {arg}"
+
+    def usage(agent: Agent, _arg: str) -> str:
+        """Show context use and the token usage of the last run."""
+        used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
+        window = getattr(agent, "served_context_window", None)
+        ctx = f"{used:,} tokens"
+        if window:
+            ctx += f" of {window:,} ({100 * used / window:.0f}%)"
+        lines = [f"Context: {ctx}", f"Messages: {len(agent.messages)}"]
+        if (end := agent.last_run) is not None:
+            u = end.usage
+            lines.append(
+                f"Last run: {u.prompt_tokens:,} prompt + {u.completion_tokens:,} completion"
+                f" tokens in {end.turn} turn{'s' * (end.turn != 1)}"
+            )
+        return "\n".join(lines)
+
+    def system(agent: Agent, _arg: str) -> str:
+        """Show the system prompt."""
+        return agent.system or "No system prompt."
+
+    def save(agent: Agent, arg: str) -> str:
+        """Save the conversation as JSONL: /save [path]."""
+        if not agent.messages:
+            return "Nothing to save yet."
+        path = (
+            Path(arg).expanduser()
+            if arg
+            else _sessions_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+        )
+        save_messages(agent.messages, path)
+        return f"Saved {len(agent.messages)} messages to {path}"
+
+    def load(agent: Agent, arg: str) -> str:
+        """Load a saved conversation: /load <path|number>; no argument lists recent ones."""
+        saved = _saved_sessions()
+        if not arg:
+            if not saved:
+                return f"No saved sessions in {_sessions_dir()}  (/save to save one)"
+            lines = ["Saved sessions:"]
+            lines += [f"  {i}: {p.stem}  {_first_prompt(p)}" for i, p in enumerate(saved[:15], 1)]
+            lines.append("Load one with /load <number> or /load <path>.")
+            return "\n".join(lines)
+        if (path := session_file(arg)) is None:
+            return f"Not a file: {arg}"
+        messages = load_messages(path)
+        agent.start(messages)
+        return f"Loaded {len(messages)} messages from {path}"
+
+    return {
+        "/new": new,
+        "/model": model,
+        "/tools": tools,
+        "/root": root,
+        "/think": think,
+        "/usage": usage,
+        "/system": system,
+        "/save": save,
+        "/load": load,
+    }
 
 
 def _describe(cmds: Mapping[str, Command]) -> list[tuple[str, str]]:
@@ -306,7 +441,7 @@ def _default_header(agent: Agent, profile: str | None = None) -> Text:
     return header
 
 
-def _fmt_tokens(n: int) -> str:
+def fmt_tokens(n: int) -> str:
     """Compact token count (k = 1024) for the context display: 200 -> '0.2k', 65536 -> '64k'."""
     k = n / 1024
     if k >= 10:
@@ -324,8 +459,8 @@ def _context_label(agent: Agent) -> str:
     used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
     window = getattr(agent, "served_context_window", None)
     if window:
-        return f"[{_fmt_tokens(used)}/{_fmt_tokens(window)}] "
-    return f"[{_fmt_tokens(used)}] " if used else ""
+        return f"[{fmt_tokens(used)}/{fmt_tokens(window)}] "
+    return f"[{fmt_tokens(used)}] " if used else ""
 
 
 def _prompt_session(**kwargs: Any) -> PromptSession[str]:
@@ -340,12 +475,264 @@ def _prompt_session(**kwargs: Any) -> PromptSession[str]:
     return PromptSession(key_bindings=keys, lexer=SimpleLexer("ansigreen"), **kwargs)
 
 
+class _Repl:
+    """What both REPL front ends share: the agent, the merged command table and
+    command dispatch. The terminal UI (``_tui.ReplUI``) and the plain line loop
+    (piped stdin) differ only in how they read input and show output."""
+
+    def __init__(
+        self,
+        agent: Agent,
+        *,
+        profile: dict[str, Any] | None,
+        commands: Mapping[str, Command | None] | None,
+        header: str | Text | None,
+        profile_name: str | None = None,
+    ) -> None:
+        self.agent = agent
+        self.profile = profile
+        self.profile_name = profile_name
+        self.extra = commands
+        self.header = header
+        self.builtins: dict[str, Command] = builtin_commands(profile)
+        self.ui_commands: dict[str, Command] = {}
+        self.ui: Any = None  # the terminal UI (_tui.ReplUI) when there is one
+        self.preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
+        self.autosave = bool(get_config("ui.core.autosave", profile, True))
+        # The file save_session() writes: the resumed or /load-ed one, else a new one.
+        self.session_path: Path | None = None
+        self._probed: tuple[str, str] | None = None
+        from ._skills import skill_commands
+
+        self.builtins.update(skill_commands(self))
+        if profile_name is not None:
+            self.builtins.update(_session_commands(self))
+
+    def commands(self) -> dict[str, Command]:
+        """The command table now: built-ins, then UI commands, then *commands* (a live
+        mapping, so plugins loaded during the session add theirs)."""
+        extra = {"/" + name.lstrip("/"): fn for name, fn in (self.extra or {}).items()}
+        merged: dict[str, Command | None] = {**self.builtins, **self.ui_commands, **extra}
+        cmds = {name.lower(): fn for name, fn in merged.items() if fn is not None}
+        if "/help" not in cmds and "/help" not in extra:
+            cmds["/help"] = self._help
+        return cmds
+
+    def save_session(self) -> Path | None:
+        """Autosave: write the conversation to ``session_path`` (a new file in
+        ``~/.coreloop/sessions/`` the first time). None when off or nothing to save."""
+        if not self.autosave or not any(m.role == "user" for m in self.agent.messages):
+            return None
+        if self.session_path is None:
+            self.session_path = _sessions_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+        save_messages(self.agent.messages, self.session_path)
+        return self.session_path
+
+    def resume_hint(self, path: Path) -> str:
+        """The line printed on exit: where the session went and how to continue it."""
+        from ..profiles import default_profile_name
+
+        cmd = "core"
+        if self.profile_name and self.profile_name != default_profile_name():
+            cmd += f" --profile {self.profile_name}"
+        name = path.stem if path.parent == _sessions_dir() else str(path)
+        return f"Session saved to {path}\nResume with: {cmd} --resume {name}"
+
+    def _help(self, _agent: Agent, _arg: str) -> str:
+        """List commands."""
+        rows = [("/quit", "End the session (also /exit, /q)."), *_describe(self.commands())]
+        width = max(len(name) for name, _ in rows)
+        return "\n".join(f"{name:<{width}}  {text}".rstrip() for name, text in rows)
+
+    async def discover(self) -> None:
+        """Ask the server for the context window once per model and endpoint."""
+        discover = getattr(self.agent, "discover_context_window", None)
+        key = (self.agent.model, str(getattr(self.agent, "base_url", "")))
+        if discover is not None and key != self._probed:
+            self._probed = key
+            await discover()
+
+    async def command(
+        self, text: str, out: Callable[[Any], None], *, status_line: bool = False
+    ) -> str | None:
+        """Run *text* if it is a command: returns "quit", "handled", a ``Prompt`` the
+        command wants sent to the model, or None when *text* is itself a prompt.
+        *out* prints a renderable."""
+        text = text.strip()
+        if not text:
+            return "handled"
+        name, _, arg = text.partition(" ")
+        key = name.lower()
+        if key in ("/quit", "/exit", "/q"):
+            return "quit"
+        cmds = self.commands()
+        if key not in cmds:
+            key = _ALIASES.get(key, key)
+        if (fn := cmds.get(key)) is None:
+            if _COMMAND_LIKE.fullmatch(text) and not Path(text).exists():
+                names = "  ".join(["/quit", *cmds])
+                _command_output(f"Unknown command: {text}. Commands: {names}", out)
+                return "handled"
+            return None
+        builtin = fn is self.builtins.get(key)
+        if builtin and key == "/new":  # keep the conversation being cleared
+            self.save_session()
+            self.session_path = None
+        try:
+            result = fn(self.agent, arg.strip())
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as exc:  # noqa: BLE001 (a broken command must not end the session)
+            # KeyError's str() adds quotes around the message.
+            detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+            out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style="red"))
+            return "handled"
+        if builtin and key == "/load" and arg.strip():  # continue the loaded file
+            self.session_path = session_file(arg.strip()) or self.session_path
+        if isinstance(result, Prompt):
+            return result
+        if result:
+            _command_output(result, out)
+        # Commands that change the session show where it now stands.
+        failed = bool(result) and result.startswith(_WARN_PREFIXES)
+        changed = key == "/new" or (
+            arg.strip() and key in ("/model", "/root", "/profile") and not failed
+        )
+        if status_line and changed:
+            out(Text.assemble(_default_header(self.agent), style="cyan"))
+        return "handled"
+
+
+def _tool_names(tools: str | list[str] | None) -> list[str]:
+    """A profile's ``tools`` value (comma string or list) as names."""
+    if isinstance(tools, str):
+        tools = tools.split(",")
+    return [n.strip() for n in tools or [] if n.strip()]
+
+
+def _session_commands(repl: _Repl) -> dict[str, Command]:
+    """Commands that switch or edit profiles: /profile, /config."""
+    from ..profiles import load_profile, profile_names, resolve_profile
+    from ..toolset import load_plugins
+    from . import _config
+
+    def profile(agent: Agent, arg: str) -> str:
+        """Show the profiles, or switch to one: /profile <name>."""
+        if not arg:
+            lines = [f"Profile: {repl.profile_name}  (/profile <name> to switch)", "Profiles:"]
+            for name in profile_names():
+                model = str(load_profile(name).get("model", ""))
+                mark = "  (current)" if name == repl.profile_name else ""
+                lines.append(f"  {name}: {model}{mark}")
+            return "\n".join(lines)
+        cfg = resolve_profile(arg)
+        raw = load_profile(arg)
+        load_plugins(raw.get("plugins") or [])
+        # Build the new profile's tools before changing anything, so a bad name fails cleanly.
+        new_tools = build_tools(cfg.tools or [], agent.root, raw)
+        was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+        # Replace the tools a profile gives (built-ins and the old profile's list); keep
+        # the ones the session added (MCP servers, /self tools, plugins loaded since).
+        old = BUILTIN_TOOL_NAMES | set(_tool_names((repl.profile or {}).get("tools")))
+        for name in [n for n in agent.tools if n in old]:
+            del agent.tools[name]
+        agent.tools.update({t.name: t for t in new_tools})
+        if cfg.system is not None:
+            agent.system = cfg.system
+        elif was_default:
+            agent.system = default_system(list(agent.tools.values()), agent.root)
+        # A thinking effort chosen in the session stays unless the profile sets one.
+        effort = (agent.llm_extra_body or {}).get("reasoning_effort")
+        extra = dict(cfg.llm_extra_body or {})
+        if effort is not None:
+            extra.setdefault("reasoning_effort", effort)
+        agent.llm_extra_body = extra or None
+        agent.model = cfg.model
+        agent.base_url = cfg.base_url
+        agent.api_key = cfg.api_key
+        agent.llm_timeout = cfg.llm_timeout
+        agent.http_request_timeout = cfg.http_request_timeout
+        agent.tool_timeout = cfg.tool_timeout
+        repl.profile_name = arg
+        repl.profile = raw
+        repl.preview_chars = int(get_config("ui.core.tool_result_preview", raw, 300))
+        tools = ", ".join(agent.tools) or "none"
+        return f"Profile changed to {arg}: {cfg.model} at {cfg.base_url}, tools: {tools}"
+
+    async def config(agent: Agent, arg: str) -> str:
+        """Show the config file and profiles: /config [edit | use <profile> | show <profile>]."""
+        sub, _, rest = arg.partition(" ")
+        path = _config.config_file()
+        if sub == "edit":
+            if error := await edit_file(path, repl):
+                return error
+            return f"Edited {path}. /profile <name> applies a profile's changes."
+        doc = _config.load(path)
+        if sub == "use":
+            _config.use_profile(doc, rest.strip())
+            _config.save(doc, path)
+            return f"Default profile: {rest.strip()} (used when core starts without --profile)"
+        if sub == "show":
+            return _config.format_profile(doc, rest.strip() or repl.profile_name or "default")
+        lines = [f"Config: {path}", f"Default profile: {_config.default_profile(doc)}", "Profiles:"]
+        lines += [f"  {name}" for name in _config.profile_names(doc)]
+        lines.append("Change with /config edit, or core config set <profile> <key> <value>.")
+        return "\n".join(lines)
+
+    return {"/profile": profile, "/config": config}
+
+
+def editor_command() -> list[str]:
+    """$VISUAL or $EDITOR, else notepad on a local Windows desktop, else a terminal editor.
+
+    Over SSH a GUI editor has no desktop to open on, so the first of edit
+    (Microsoft Edit), nano, nvim, vim on the PATH is used instead, else vi.
+    """
+    import shlex
+
+    if env := os.environ.get("VISUAL") or os.environ.get("EDITOR"):
+        return shlex.split(env, posix=os.name != "nt")
+    over_ssh = "SSH_CONNECTION" in os.environ or "SSH_TTY" in os.environ
+    if sys.platform == "win32" and not over_ssh:
+        return ["notepad"]
+    names = ("edit", "nano", "nvim", "vim") if sys.platform == "win32" else ("nano",)
+    return [next((n for n in names if shutil.which(n)), "vi")]
+
+
+def run_editor(path: Path) -> str | None:
+    """Open *path* in the user's editor and wait; return an error message if it cannot start."""
+    argv = [*editor_command(), str(path)]
+    argv[0] = shutil.which(argv[0]) or argv[0]  # finds .cmd/.bat editors on Windows
+    try:
+        subprocess.call(argv)
+    except OSError as e:
+        return (
+            f"Could not start editor {argv[0]!r}: {e.strerror or e}. "
+            "Set $EDITOR (or $VISUAL) to a terminal editor, e.g. nano or vim."
+        )
+    return None
+
+
+async def edit_file(path: Path, repl: _Repl | None = None) -> str | None:
+    """Open *path* in the user's editor and wait for it to close; return an error message on failure."""
+    from ..profiles import _load_config
+
+    ui = repl.ui if repl is not None else None
+    run = lambda: run_editor(path)
+    error = await ui.suspend(run) if ui is not None else run()
+    _load_config.cache_clear()
+    return error
+
+
 async def repl(
     agent: Agent,
     *,
     profile: dict[str, Any] | None = None,
     commands: Mapping[str, Command | None] | None = None,
     header: str | Text | None = None,
+    profile_name: str | None = None,
+    fullscreen: bool | None = None,
+    session: Path | None = None,
 ) -> None:
     """Run the interactive REPL until the user quits (/quit, /exit, /q, Ctrl-D).
 
@@ -354,86 +741,74 @@ async def repl(
     that raises prints the error and the REPL carries on. /help lists the commands
     with the first line of each docstring. *profile* (from ``load_profile()``)
     supplies ``[config.ui.core] tool_result_preview`` and tool settings.
+
+    In a terminal this is the full UI (``_tui.ReplUI``): a footer status bar, a
+    completion menu, streaming replies and Esc to interrupt; *fullscreen* (default
+    ``[config.ui.core] fullscreen``) keeps the conversation in a scrollable pane.
+    *profile_name* enables /profile and /config. With piped stdin it is a plain
+    line loop.
+
+    On exit the conversation is saved (unless ``[config.ui.core] autosave = false``)
+    to *session*, the file it was resumed from, or a new file in
+    ``~/.coreloop/sessions/``, and a ``core --resume`` hint is printed.
     """
-    extra = {"/" + name.lstrip("/"): fn for name, fn in (commands or {}).items()}
-    merged: dict[str, Command | None] = {**builtin_commands(profile), **extra}
-    cmds = {name.lower(): fn for name, fn in merged.items() if fn is not None}
-    if "/help" not in cmds and "/help" not in extra:
+    state = _Repl(
+        agent, profile=profile, commands=commands, header=header, profile_name=profile_name
+    )
+    state.session_path = session
+    try:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from ._tui import ReplUI, ui_commands
 
-        def help_(_agent: Agent, _arg: str) -> str:
-            """List commands."""
-            rows = [("/quit", "End the session (also /exit, /q)."), *_describe(cmds)]
-            width = max(len(name) for name, _ in rows)
-            return "\n".join(f"{name:<{width}}  {text}".rstrip() for name, text in rows)
+            if fullscreen is None:
+                fullscreen = bool(get_config("ui.core.fullscreen", profile, False))
+            ui = ReplUI(state, fullscreen=fullscreen)
+            state.ui = ui
+            state.ui_commands = ui_commands(ui)
+            await ui.run()
+        else:
+            await _plain_repl(state)
+    finally:
+        if (path := state.save_session()) is not None:
+            _console.print(state.resume_hint(path), style="bright_black", highlight=False)
 
-        cmds["/help"] = help_
-    _console.print(header or _default_header(agent), style="cyan", highlight=False)
-    _console.print(f"Commands: {'  '.join(['/quit', *cmds])}\n", style="bright_black")
 
-    preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
+async def _plain_repl(state: _Repl) -> None:
+    """The REPL for piped stdin (and tests): one line per message, plain output."""
+    agent = state.agent
+    _console.print(state.header or _default_header(agent), style="cyan", highlight=False)
+    names = "  ".join(["/quit", *state.commands()])
+    _console.print(f"Commands: {names}\n", style="bright_black", soft_wrap=True)
+
+    def out(renderable: Any) -> None:
+        _console.print(renderable, highlight=False)
+
     _herdr.report("idle")
-    probed_model: str | None = None
-    # Piped stdin (and tests) keep the plain line reader.
-    session = _prompt_session() if sys.stdin.isatty() and sys.stdout.isatty() else None
-
     try:
         while True:
-            # Ask the server for the window once per model (/model can switch it).
-            discover = getattr(agent, "discover_context_window", None)
-            if discover is not None and agent.model != probed_model:
-                probed_model = agent.model
-                await discover()
+            await state.discover()
             try:
-                if session is not None:
-                    user_input = await session.prompt_async(
-                        FormattedText(
-                            [("", _context_label(agent)), ("ansigreen bold", "You"), ("", ": ")]
-                        )
-                    )
-                else:
-                    # reset=False leaves green on, so the typed text is green too.
-                    label = _context_label(agent) + typer.style(
-                        "You", fg="green", bold=True, reset=False
-                    )
-                    user_input = typer.prompt(label)
+                # reset=False leaves green on, so the typed text is green too.
+                label = _context_label(agent) + typer.style(
+                    "You", fg="green", bold=True, reset=False
+                )
+                user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break
             finally:
                 typer.echo(typer.style(""), nl=False)
 
-            text = user_input.strip()
-            name, _, arg = text.partition(" ")
-            key = name.lower()
-            if key in ("/quit", "/exit", "/q"):
+            result = await state.command(user_input, out, status_line=True)
+            if result == "quit":
                 break
-            if key not in cmds:
-                key = _ALIASES.get(key, key)
-            if (fn := cmds.get(key)) is not None:
-                try:
-                    out = fn(agent, arg.strip())
-                    if inspect.isawaitable(out):
-                        out = await out
-                except Exception as exc:  # noqa: BLE001 (a broken command must not end the session)
-                    _console.print(
-                        f"Error in {name}: {type(exc).__name__}: {exc}", style="red", markup=False
-                    )
-                    continue
-                if out:
-                    _command_output(out)
-                # Commands that change the session show where it now stands.
-                failed = bool(out) and out.startswith(_WARN_PREFIXES)
-                if key == "/new" or (arg.strip() and key in ("/model", "/root") and not failed):
-                    _console.print(_default_header(agent), style="cyan")
-                continue
-            if not text:
-                continue
-            if _COMMAND_LIKE.fullmatch(text) and not Path(text).exists():
-                _command_output(f"Unknown command: {text}. Commands: {'  '.join(['/quit', *cmds])}")
+            if isinstance(result, Prompt):
+                user_input = str(result)
+            elif result is not None:
                 continue
 
             _herdr.report("working")
-            messages = list(agent.messages) + [Message(role="user", content=user_input)]
+            messages = answered(agent.messages) + [Message(role="user", content=user_input)]
             typer.echo()
 
             try:
@@ -448,19 +823,17 @@ async def repl(
                         elif msg.content and not msg.partial:
                             _console.print(f"  {msg.content}", markup=False)
                     elif msg.role == "tool":
-                        display = (msg.content or "")[:preview_chars]
+                        display = (msg.content or "")[: state.preview_chars]
                         _console.print(
                             f"  [{msg.name}] {display}", style="bright_black", markup=False
                         )
+            # On an error the conversation is kept, as in the terminal UI.
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
-                agent.reset()
             except (httpx.TimeoutException, TimeoutError) as exc:
                 _console.print(timeout_message(exc, agent), style="red", markup=False)
-                agent.reset()
             except httpx.RequestError as exc:
                 _console.print(f"Error: request failed: {exc}", style="red")
-                agent.reset()
             else:
                 if note := end_note(agent):
                     _console.print(f"  {note}", style="yellow", markup=False)

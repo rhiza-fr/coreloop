@@ -1,5 +1,6 @@
 """REPL slash commands without an argument show the current value instead of chatting."""
 
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -222,9 +223,9 @@ async def test_help_lists_commands_with_docstrings(
     await _run.repl(cast("Any", _Agent(str(tmp_path))), commands=commands)
     out = capsys.readouterr().out
     assert "/help" in out.split("Commands:")[1].splitlines()[0]
-    assert "/quit   End the session (also /exit, /q)." in out
-    assert "/model  Show the model, or switch to another: /model <name>." in out
-    assert "/usage  Show token usage.\n" in out
+    assert re.search(r"^/quit +End the session \(also /exit, /q\)\.$", out, re.MULTILINE)
+    assert re.search(r"^/model +Show the model and the endpoint's models", out, re.MULTILINE)
+    assert re.search(r"^/usage +Show token usage\.$", out, re.MULTILINE)
     assert "/bare\n" in out
     assert "More detail" not in out
     assert "Start a new conversation." not in out
@@ -237,7 +238,8 @@ def test_header_colours_keys_and_skips_highlighting(tmp_path: Path):
     agent.model = "qwen4-35B"
     header = _run._default_header(cast("Any", agent), "p")
     assert header.plain == "profile=p  model=qwen4-35B"
-    console = Console(force_terminal=True, color_system="truecolor", width=200)
+    # no_color=False: Rich otherwise honours a NO_COLOR set in the environment.
+    console = Console(force_terminal=True, color_system="truecolor", width=200, no_color=False)
     with console.capture() as cap:
         console.print(header, style="cyan", highlight=False)
     out = cap.get()
@@ -280,7 +282,10 @@ async def test_unknown_command_lists_commands_instead_of_chatting(
 async def test_lone_word_naming_an_existing_path_goes_to_the_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    monkeypatch.setattr(_run.Path, "exists", lambda self: str(self) in ("/tmp", "\\tmp"))
+    exists = _run.Path.exists  # other paths (the config file) keep their real answer
+    monkeypatch.setattr(
+        _run.Path, "exists", lambda self: str(self) in ("/tmp", "\\tmp") or exists(self)
+    )
     inputs = iter(["/tmp", "/quit"])
     monkeypatch.setattr(_run.typer, "prompt", lambda _label: next(inputs))
     agent = _Agent(str(tmp_path))

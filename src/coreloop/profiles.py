@@ -97,6 +97,22 @@ def _interpolate_strings(data: dict[str, Any]) -> dict[str, Any]:
     return {k: _interpolate(v) for k, v in data.items()}
 
 
+def default_profile_name(config_path: Path | str | None = None) -> str:
+    """The profile ``core`` uses without ``--profile``: the config file's top-level
+    ``default_profile`` key (``core config use NAME`` sets it), else ``"default"``."""
+    try:
+        raw = _load_config(Path(config_path) if config_path else None)
+    except FileNotFoundError:
+        return "default"
+    return str(raw.get("default_profile") or "default")
+
+
+def profile_names(config_path: Path | str | None = None) -> list[str]:
+    """Names of the profiles in the config file, ``default`` first."""
+    names = _load_config(Path(config_path) if config_path else None).get("profiles", {})
+    return sorted(names, key=lambda n: (n != "default", n))
+
+
 def load_profile(name: str, config_path: Path | str | None = None) -> dict[str, Any]:
     """Return the merged profile dict (default base + named overlay + config tree).
 

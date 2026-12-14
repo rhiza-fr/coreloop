@@ -102,27 +102,27 @@ async def test_stderr_is_captured(sandbox):
 
 @requires_bash
 @pytest.mark.asyncio
-async def test_timeout_returns_error_not_hang(sandbox):
+async def test_timeout_returns_error_not_hang(sandbox, short_drain):
     """A command that exceeds the timeout returns an error, not a hang."""
     bash = make_bash_tool(sandbox)
-    result = await bash.fn(command="sleep 5", timeout=1)
-    assert result.startswith("Error: command timed out after 1s")
+    result = await bash.fn(command="sleep 5", timeout=0.3)
+    assert result.startswith("Error: command timed out after 0.3s")
 
 
 @requires_bash
 @pytest.mark.asyncio
-async def test_timeout_kills_the_commands_children(sandbox):
+async def test_timeout_kills_the_commands_children(sandbox, short_drain):
     """The timeout ends the call even when the shell's children hold the output pipe."""
     bash = make_bash_tool(sandbox)
     t0 = time.monotonic()
-    result = await bash.fn(command="sleep 30; echo late", timeout=1)
-    assert result.startswith("Error: command timed out after 1s")
+    result = await bash.fn(command="sleep 30; echo late", timeout=0.5)
+    assert result.startswith("Error: command timed out after 0.5s")
     assert time.monotonic() - t0 < 10
 
 
 @requires_bash
 @pytest.mark.asyncio
-async def test_background_child_does_not_hold_the_call(sandbox):
+async def test_background_child_does_not_hold_the_call(sandbox, short_drain):
     """A command that leaves a child running returns when the shell exits."""
     bash = make_bash_tool(sandbox)
     t0 = time.monotonic()

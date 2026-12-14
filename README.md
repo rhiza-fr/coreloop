@@ -8,17 +8,17 @@ in two forms:
 
 ## Why coreloop
 
-- **A tiny prompt.** The library sends no hidden system prompt: the model sees your
-  messages and the tools you give it, nothing else. `core`'s default coding prompt is
-  about 300 tokens, and about 1,200 with six file and shell tool schemas, so a 9B local
-  model keeps its context for your task.
+- **A small, editable system prompt.** What the model sees is your messages and the
+  tools you give it. `core`'s default coding prompt is about 300 tokens, and about
+  1,200 with six file and shell tool schemas, so a 9B local model keeps its context for
+  your task.
 - **Still capable.** File tools scoped to a root, `bash`, code mode (`python`), web
   search and fetch, MCP servers, profiles for any provider, JSON output, JSONL traces of
   every turn and tool call, standard `logging`.
 - **A flexible library.** Hooks at every stage of the loop, typed events, stop or abort
   cleanly, drive the loop turn by turn, agents as tools, structured output.
 - **Few moving parts.** One async loop over `httpx`; four runtime dependencies for the
-  library, two more for the CLI.
+  library, four more for the CLI.
 
 ## The `core` CLI
 
@@ -28,11 +28,20 @@ pip install "coreloop[cli]"     # or: uv tool install "coreloop[cli]"
 core                                            # REPL with the default profile (Ollama, qwen3.5:9b, read-only file tools)
 core -p "Summarise this repo" --tools read,ls,grep --root .
 core --profile openai                           # a provider profile from ~/.coreloop.toml
+core config add local                           # add a profile; Tab-completes the endpoint's models
+core update                                     # upgrade, the way it was installed
 ```
 
+The REPL keeps an editor and a status bar (model, endpoint, context use, tokens) at the
+bottom of the terminal while replies stream in above it: `/` opens a command menu,
+`@file` attaches a file, `!cmd` runs a shell command, Esc interrupts, and messages typed
+while the agent works are queued. `/self add a /time command` has the model extend
+coreloop itself with a plugin, a skill or a profile, each change approved by you.
+
 On first run `core` writes `~/.coreloop.toml`; edit it to pick your model, provider and
-default tools (`read`, `ls` and `grep` to start; `--tools ""` runs with none). Everything else, including options, profiles, plugins and MCP servers, is
-in **[docs/cli.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md)**.
+default tools (`read`, `ls` and `grep` to start; `--tools ""` runs with none).
+Everything else, including options, profiles, plugins and MCP servers, is in
+**[docs/cli.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md)**.
 
 ## The library
 
@@ -77,8 +86,9 @@ for another provider, or `Agent.from_profile("openai")`. Stream messages with
 
 ## Safety
 
-`bash` and `python` run with your user privileges and are not sandboxes; see
-[docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#built-in-tools). The other file tools are scoped to `root`.
+`bash` and `python` run with your user privileges and are not sandboxes — see the
+warning in [docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#built-in-tools).
+The other file tools are scoped to `root`.
 
 ## Install extras
 

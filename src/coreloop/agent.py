@@ -15,7 +15,13 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from .config import AgentConfig
 
-from ._api_client import OPENAI_BACKEND, Backend, discover_context_window, stream_chat
+from ._api_client import (
+    OPENAI_BACKEND,
+    Backend,
+    discover_context_window,
+    list_models,
+    stream_chat,
+)
 from ._cache import make_cache
 from ._tool_execution import exec_tool
 from .events import (
@@ -264,6 +270,29 @@ class Agent:
         content = head.content or ""
         nonce = content[: content.index("\n") + 1] if content.startswith("[run:") else ""
         self._messages[0] = head.model_copy(update={"content": nonce + value})
+
+    @property
+    def base_url(self) -> str:
+        """The API base URL (settable between runs, e.g. to switch endpoints)."""
+        return self._base_url
+
+    @base_url.setter
+    def base_url(self, value: str) -> None:
+        self._base_url = value.rstrip("/")
+
+    @property
+    def api_key(self) -> str | None:
+        """The API key sent as a bearer token (settable between runs)."""
+        return self._api_key
+
+    @api_key.setter
+    def api_key(self, value: str | None) -> None:
+        self._api_key = value
+
+    async def list_models(self) -> list[str]:
+        """The model ids the endpoint serves (``GET <base_url>/models``); ``[]`` if it
+        does not say. Never raises."""
+        return await list_models(self._base_url, api_key=self._api_key)
 
     def reset(self) -> None:
         """Clear message history and reset the stop flag."""

@@ -367,6 +367,38 @@ async def discover_context_window(
     return n_ctx
 
 
+async def list_models(
+    base_url: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 5.0,
+    client: httpx.AsyncClient | None = None,
+) -> list[str]:
+    """The model ids the endpoint serves (``GET <base_url>/models``), sorted.
+
+    Returns ``[]`` when the server does not answer within *timeout* or does not
+    list models; it never raises.
+    """
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    owned = client is None
+    client = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout))
+    try:
+        async with asyncio.timeout(timeout):
+            resp = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
+        if resp.status_code != 200:
+            return []
+        data = resp.json().get("data")
+    except (httpx.HTTPError, TimeoutError, ValueError, AttributeError) as exc:
+        logger.debug("Model list of %s failed: %s", base_url, exc)
+        return []
+    finally:
+        if owned:
+            await client.aclose()
+    if not isinstance(data, list):
+        return []
+    return sorted({m["id"] for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)})
+
+
 async def stream_chat(
     *,
     base_url: str,

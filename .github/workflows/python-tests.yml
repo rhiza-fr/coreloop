@@ -32,6 +32,9 @@ jobs:
       - name: Run tests
         run: uv run pytest
 
+      - name: Run REPL scenario tests
+        run: uv run pytest -m scenario
+
   upgrade-test:
     name: Dependency Upgrade Test
     runs-on: ubuntu-latest
