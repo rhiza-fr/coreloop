@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from ._api_client import OPENAI_BACKEND, Backend, stream_chat
 from ._cache import make_cache
 from .agent import _DEFAULT_CACHE_DIR
+from .tool_registry import ToolInfo
 from .types import Message, Usage
 
 __all__ = ["complete"]
@@ -28,6 +29,7 @@ async def complete[T: BaseModel](
     cache_dir: Path | str | None = ...,
     backend: Backend = ...,
     retries: int = ...,
+    tools: list[ToolInfo] | None = ...,
 ) -> T: ...
 
 
@@ -46,6 +48,7 @@ async def complete[T: BaseModel](
     cache_dir: Path | str | None = ...,
     backend: Backend = ...,
     retries: int = ...,
+    tools: list[ToolInfo] | None = ...,
 ) -> Message: ...
 
 
@@ -63,6 +66,7 @@ async def complete[T: BaseModel](
     cache_dir: Path | str | None = _DEFAULT_CACHE_DIR,
     backend: Backend = OPENAI_BACKEND,
     retries: int = 2,
+    tools: list[ToolInfo] | None = None,
 ) -> Message | T:
     """One LLM call, no tools, no loop. With *schema*, returns a validated instance.
 
@@ -76,6 +80,11 @@ async def complete[T: BaseModel](
 
     *retries* re-sends a request that fails before streaming (429/5xx,
     connection errors); see ``stream_chat``.
+
+    *tools* are only described to the model, never run. Pass ``list(agent.tools.values())``
+    with ``agent.messages`` to repeat the agent's own request: most chat templates put the
+    tools at the start of the prompt, so a server that caches prompts (llama.cpp) then
+    processes only the messages added since. The model may reply with a tool call.
 
     Note: a provider may silently ignore request fields it does not know
     (Ollama's ``/v1`` endpoint drops unknown keys with HTTP 200), so anything
@@ -94,7 +103,7 @@ async def complete[T: BaseModel](
         api_key=api_key,
         model=model,
         messages=messages,
-        tools=None,
+        tools=tools,
         schema=schema,
         timeout=timeout,
         llm_extra_body=llm_extra_body,

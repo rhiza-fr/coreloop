@@ -389,6 +389,10 @@ It is deliberately not an `Agent` parameter: constrained decoding and tool-calli
 coexist in one turn, so the loop stays unconstrained and `complete()` is the terminal
 extraction step.
 
+`complete(agent.messages, tools=list(agent.tools.values()), ...)` describes the agent's tools
+to the model without running them. The request then starts like the agent's own, so a server
+with a prompt cache (llama.cpp) processes only what you added.
+
 ## Images
 
 `Message.attachments` takes images, sent as OpenAI-style content parts after the text:

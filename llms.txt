@@ -29,7 +29,7 @@ core --resume 1                                          # continue the newest s
 core update                                              # upgrade via uv tool / pipx / pip
 ```
 
-REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
+REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/recap` (goal, done, open question, next step), `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
 
 ## Calling `core` from an LLM or script
 
@@ -166,7 +166,7 @@ result = await complete("Kettle broke again.", model="qwen3.5:9b", schema=Triage
 record = await complete(agent.messages, model="qwen3.5:9b", schema=Triage)   # loop, then extract
 ```
 
-`complete()` is one call, no tools, no loop; it caches in `~/.cache/coreloop-llm-cache` by default (`cache_dir=None` disables).
+`complete()` is one call, no loop (`tools=` only describes tools, to reuse a server's prompt cache of `agent.messages`); it caches in `~/.cache/coreloop-llm-cache` by default (`cache_dir=None` disables).
 
 ## MCP
 

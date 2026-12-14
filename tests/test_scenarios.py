@@ -151,6 +151,16 @@ def summariser(mp: pytest.MonkeyPatch, root: Path) -> None:
     mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
 
 
+def recapper(mp: pytest.MonkeyPatch, root: Path) -> None:
+    import importlib
+
+    async def complete(*_a: Any, **_k: Any) -> Message:
+        text = "Goal: greet people\nDone: said hello\nDecided: none\nQuestion: Shall we?\nNext: go"
+        return Message(role="assistant", content=text)
+
+    mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
+
+
 def failing(exc: BaseException) -> Script:
     """A model whose first request raises *exc*; later ones reply normally."""
 
@@ -480,6 +490,28 @@ SCENARIOS = [
             ),
         ],
         setup=summariser,
+    ),
+    Scenario(
+        "/recap says where the conversation stands and leaves it unchanged",
+        ("/recap",),
+        [
+            "/recap" + ENTER,
+            See("Nothing to recap."),
+            "hi" + ENTER,
+            See("Hello there"),
+            "/recap" + ENTER,
+            See("greet people"),
+            See("said hello"),
+            Hidden("Shall we?"),  # not in the last reply
+            Check("history unchanged", lambda s: len(s.agent.messages) == 2),
+        ],
+        setup=recapper,
+    ),
+    Scenario(
+        "esc stops /recap",
+        (),
+        ["hi" + ENTER, See("Hello there"), "/recap" + ENTER, 0.2, ESC, See("Recap interrupted")],
+        setup=slow_summariser,
     ),
     Scenario(
         "/usage shows context use",

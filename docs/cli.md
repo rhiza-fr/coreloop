@@ -175,6 +175,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
 | `/compact [focus]` | replace the history with a summary the model writes, to free context |
+| `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, a next step, files edited; the history is unchanged |
 | `/usage` | context use and the last run's tokens |
 | `/system` | show the system prompt |
 | `/copy` | copy the last reply to the clipboard (OSC 52, and `clip`/`pbcopy`/`wl-copy`) |

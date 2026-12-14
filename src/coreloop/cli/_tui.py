@@ -60,12 +60,14 @@ from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
+from rich.table import Table
 from rich.text import Text
 
 from .. import __version__
 from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
 from ..types import Message, ToolCall, Usage
 from . import _herdr
+from ._recap import RECAP_PROMPT, edited_files, recap_rows
 from ._run import Prompt, fmt_tokens
 
 if TYPE_CHECKING:
@@ -453,7 +455,7 @@ class ReplUI:
         self._notice_until = 0.0
         self._ctrl_c_at = 0.0
         self._confirm: tuple[str, asyncio.Future[bool]] | None = None
-        self._side_task: asyncio.Task[Any] | None = None  # /compact's model call
+        self._side_task: asyncio.Task[Any] | None = None  # side_call()'s request
         self._ticker: asyncio.Task[None] | None = None
         self._last_reply = ""
         self._models_url: str | None = None
@@ -949,7 +951,7 @@ class ReplUI:
         self._inputs.put_nowait(None)
 
     def interrupt(self) -> None:
-        """Stop the running agent now (abandoning running tools), or /compact."""
+        """Stop the running agent now (abandoning running tools), or a side_call()."""
         if self._side_task is not None:
             self._side_task.cancel()
             self.notice("Interrupted", 2.0)
@@ -1108,6 +1110,37 @@ class ReplUI:
             self.repl.save_turn(self.print)
             _herdr.report("idle")
             self.app.invalidate()
+
+    async def side_call(self, messages: list[Message]) -> Message | None:
+        """One reply from the session's model that does not enter the history, or None
+        when Esc stopped it. The request has the agent's own tools and extra body, so
+        the server can reuse the prompt it has cached for the conversation."""
+        from ..complete import complete
+
+        agent = self.agent
+        self.running = True
+        self._run_started = time.monotonic()
+        self._side_task = asyncio.ensure_future(
+            complete(
+                messages,
+                model=agent.model,
+                base_url=agent.base_url,
+                api_key=agent.api_key,
+                timeout=agent.llm_timeout,
+                llm_extra_body=agent.llm_extra_body,
+                cache_dir=None,
+                tools=list(agent.tools.values()),
+            )
+        )
+        try:
+            return await self._side_task
+        except asyncio.CancelledError:
+            if (task := asyncio.current_task()) is not None and task.cancelling():
+                raise  # the session itself is ending
+            return None
+        finally:
+            self.running = False
+            self._side_task = None
 
     async def _consume(self, messages: list[Message]) -> None:
         agent = self.agent
@@ -1295,7 +1328,7 @@ def copy_os(text: str) -> bool:
 
 
 def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
-    """Commands that need the terminal UI: /hotkeys, /copy, /retry, /compact."""
+    """Commands that need the terminal UI: /hotkeys, /copy, /retry, /compact, /recap."""
 
     def hotkeys(_agent: Any, _arg: str) -> str:
         """List the keyboard shortcuts."""
@@ -1322,40 +1355,20 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
 
     async def compact(agent: Any, arg: str) -> str:
         """Summarise the conversation to free context: /compact [focus]."""
-        from ..complete import complete
-
         history = [m for m in agent.messages if m.role != "system"]
         if not history:
             return "Nothing to compact."
         before = ui.context_used()
         ask = (
             "Summarise this conversation so it can continue from the summary alone: the "
-            "goal, decisions, files and facts found, work done, and what is left. Be concise."
+            "goal, decisions, files and facts found, work done, and what is left. Be concise. "
+            "Do not call tools."
         )
         if arg:
             ask += f" Focus on: {arg}"
-        ui.running = True
-        ui._run_started = time.monotonic()
-        ui._side_task = asyncio.ensure_future(
-            complete(
-                [*agent.messages, Message(role="user", content=ask)],
-                model=agent.model,
-                base_url=agent.base_url,
-                api_key=agent.api_key,
-                timeout=agent.llm_timeout,
-                llm_extra_body=agent.llm_extra_body,
-                cache_dir=None,
-            )
-        )
-        try:
-            reply = await ui._side_task
-        except asyncio.CancelledError:
-            if (task := asyncio.current_task()) is not None and task.cancelling():
-                raise  # the session itself is ending
+        reply = await ui.side_call([*agent.messages, Message(role="user", content=ask)])
+        if reply is None:
             return "Compact interrupted; the history is unchanged."
-        finally:
-            ui.running = False
-            ui._side_task = None
         summary = (reply.content or "").strip()
         if not summary:
             return "Compact failed: the model returned no summary; the history is unchanged."
@@ -1368,4 +1381,33 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         ui.print(Markdown(summary))
         return f"Compacted {fmt_tokens(before)} tokens of history into a summary."
 
-    return {"/hotkeys": hotkeys, "/copy": copy, "/retry": retry, "/compact": compact}
+    async def recap(agent: Any, _arg: str) -> str | None:
+        """Say where the conversation stands: goal, done, open question, next step."""
+        from ._run import answered
+
+        history = answered(agent.messages)
+        if not any(m.role == "assistant" for m in history):
+            return "Nothing to recap."
+        reply = await ui.side_call([*history, Message(role="user", content=RECAP_PROMPT)])
+        if reply is None:
+            return "Recap interrupted."
+        rows = recap_rows(reply.content or "", history)
+        if not rows:
+            return "Recap failed: the model did not write one."
+        if files := edited_files(history):
+            rows.append(("Edited", ", ".join(files)))
+        table = Table.grid(padding=(0, 2))
+        table.add_column(style=KEY, no_wrap=True)
+        table.add_column(overflow="fold")
+        for label, value in rows:
+            table.add_row(label, Text(value))
+        ui.print(table)
+        return None
+
+    return {
+        "/hotkeys": hotkeys,
+        "/copy": copy,
+        "/retry": retry,
+        "/compact": compact,
+        "/recap": recap,
+    }

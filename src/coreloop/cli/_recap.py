@@ -1,0 +1,77 @@
+"""``/recap``: where the conversation stands, for a user who has lost track.
+
+The model supplies judgement (goal, what is done, what to do next); what the history
+already proves (the files edited, whether a question is still open) is read from it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from ..types import Message
+
+RECAP_PROMPT = """\
+Pause the work and write a recap for the user, who has been away and no longer remembers \
+the details. Do not call tools. Reply with exactly these lines and nothing else:
+Goal: what the user is trying to achieve, in one line
+Done: what has been done or found so far, in one or two lines
+Decided: decisions the user made or agreed to, or none
+Question: the question in your very last reply that the user still has to answer, copied \
+word for word, or none
+Next: a message the user could usefully send now, written as the user would type it, or \
+none if that depends on something only the user knows
+Name files, commands and options in full: the user cannot see the conversation."""
+
+_LINE = re.compile(r"[*\s]*(Goal|Done|Decided|Question|Next)[*\s]*:[*\s]*(.*)")
+_PLACEHOLDER = re.compile(r"\(|.*[\[<]\s*(describe|your)\b", re.IGNORECASE)
+_NONE = re.compile(r"none\b\s*([^\w\s].*)?", re.IGNORECASE)
+
+
+def _plain(text: str) -> str:
+    """*text* without Markdown and quote marks, case and line breaks, to compare quotes."""
+    return " ".join(re.sub(r'[*_`"]', "", text).casefold().split())
+
+
+def recap_rows(text: str, history: list[Message]) -> list[tuple[str, str]]:
+    """The (label, value) lines of the model's recap *text*, without the "none" ones.
+
+    Models also return questions that were answered long ago, so a question that is not in
+    the last message of *history* is dropped, and with it the suggested answer to it.
+    """
+    rows: dict[str, str] = {}
+    label = None
+    for line in text.splitlines():
+        if m := _LINE.match(line):
+            label = m.group(1)
+            rows[label] = m.group(2).strip()
+        elif label and line.strip():
+            rows[label] = f"{rows[label]} {line.strip()}".strip()
+    rows = {k: v for k, v in rows.items() if v and not _NONE.fullmatch(v)}
+    if question := rows.get("Question"):
+        last = history[-1] if history else None
+        reply = (last.content or "") if last is not None and last.role == "assistant" else ""
+        if _plain(question) not in _plain(reply):
+            del rows["Question"]
+            rows.pop("Next", None)
+    if _PLACEHOLDER.match(rows.get("Next", "")):  # "[describe the task]": nothing to send
+        del rows["Next"]
+    return list(rows.items())
+
+
+def edited_files(history: list[Message]) -> list[str]:
+    """Paths the edit and write tools changed, in order of first change. Changes made
+    through bash or python are not known."""
+    succeeded = {m.tool_call_id for m in history if m.role == "tool" and not m.is_error}
+    paths: dict[str, None] = {}
+    for m in history:
+        for call in m.tool_calls or []:
+            if call.function.name not in ("edit", "write") or call.id not in succeeded:
+                continue
+            try:
+                path = json.loads(call.function.arguments).get("path")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(path, str):
+                paths[path] = None
+    return list(paths)

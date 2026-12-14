@@ -142,6 +142,7 @@ RESERVED = frozenset(
         "/copy",
         "/retry",
         "/compact",
+        "/recap",
     ]
 )
 

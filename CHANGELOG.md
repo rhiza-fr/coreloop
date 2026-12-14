@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`/recap`** says where the conversation stands: goal, what is done, decisions, the open
+  question, a suggested next message and the files edited. It does not change the history.
+- **Library:** `complete(tools=...)` describes tools to the model without running them, so a
+  request built from `agent.messages` can reuse the server's prompt cache.
+
+### Changed
+
+- **`/compact`** sends the session's tools too, so llama.cpp reuses its cached prompt instead
+  of processing the whole conversation again.
+
 ## [0.5.0] — 2026-12-14
 
 ### Added
