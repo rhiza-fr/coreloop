@@ -21,6 +21,8 @@ from coreloop import Agent, AgentHooks, MaxTurnsHook, Message
 
 
 class TurnPrinter(AgentHooks):
+    """Print lifecycle progress: each turn start and when the agent finishes."""
+
     async def on_before_turn(self, agent: Agent) -> None:
         print(f"  [turn {agent.turn}] LLM call starting...")
 

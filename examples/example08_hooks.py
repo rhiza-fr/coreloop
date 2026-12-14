@@ -21,15 +21,19 @@ class LoggingHook(AgentHooks):
         self._log = logging.getLogger("coreloop.hooks")
 
     async def on_before_agent(self, agent: Agent) -> None:
+        """Log the agent's model before the agent run starts."""
         self._log.debug("on_before_agent: model=%s", agent.model)
 
     async def on_after_agent(self, agent: Agent) -> None:
+        """Log the number of messages in the agent's history after the run ends."""
         self._log.debug("on_after_agent: %d messages in history", len(agent.messages))
 
     async def on_before_turn(self, agent: Agent) -> None:
+        """Log the start of a turn."""
         self._log.info("on_before_turn")
 
     async def on_after_turn(self, agent: Agent) -> None:
+        """Log the end of a turn."""
         self._log.info("on_after_turn")
 
     async def on_before_llm(self, agent: Agent) -> Message | None:
