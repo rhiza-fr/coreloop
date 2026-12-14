@@ -29,6 +29,7 @@ class LoggingHook(AgentHooks):
         self._log.debug("on_after_agent: %d messages in history", len(agent.messages))
 
     async def on_before_turn(self, agent: Agent) -> None:
+        """Log the start of a turn."""
         self._log.info("on_before_turn")
 
     async def on_after_turn(self, agent: Agent) -> None:
