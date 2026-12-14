@@ -21,6 +21,7 @@ class LoggingHook(AgentHooks):
         self._log = logging.getLogger("coreloop.hooks")
 
     async def on_before_agent(self, agent: Agent) -> None:
+        """Log the agent's model before the agent run starts."""
         self._log.debug("on_before_agent: model=%s", agent.model)
 
     async def on_after_agent(self, agent: Agent) -> None:
