@@ -359,7 +359,7 @@ async def discover_context_window(
             if n_ctx is None and model:
                 resp = await client.post(f"{root}/api/show", json={"model": model}, headers=headers)
                 n_ctx = _positive_int(resp, "serving_context_length")
-    except (httpx.HTTPError, TimeoutError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as exc:
         logger.debug("Context window probe of %s failed: %s", root, exc)
     finally:
         if owned:
@@ -388,7 +388,13 @@ async def list_models(
         if resp.status_code != 200:
             return []
         data = resp.json().get("data")
-    except (httpx.HTTPError, TimeoutError, ValueError, AttributeError) as exc:
+    except (
+        httpx.HTTPError,
+        httpx.InvalidURL,
+        TimeoutError,
+        ValueError,
+        AttributeError,
+    ) as exc:
         logger.debug("Model list of %s failed: %s", base_url, exc)
         return []
     finally:

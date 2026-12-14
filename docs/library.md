@@ -117,7 +117,7 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | `run_usage` | Live token usage of the current run |
 | `tools` | Mutable `dict[str, ToolInfo]` of the tools offered to the LLM |
 | `add_tools(*tools)` | Add tools by name or `ToolInfo` |
-| `abort()` | Cancel immediately; `on_after_agent` is not called |
+| `abort()` | Cancel immediately; `on_after_agent` is not called. Tool calls cut off get an error result, so the history can be continued |
 | `reset()` | Clear history and stop flag |
 | `stopped` | `True` after `stop()` or `abort()` |
 | `base_url`, `api_key` | Settable between runs, e.g. to switch endpoints |

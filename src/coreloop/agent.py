@@ -61,6 +61,18 @@ def _as_messages(prompt: "str | list[Message]") -> list[Message]:
     return [Message(role="user", content=prompt)] if isinstance(prompt, str) else list(prompt)
 
 
+def _tool_message(tc: ToolCall, result: ToolResult, duration: float | None = None) -> Message:
+    return Message(
+        role="tool",
+        content=result.content,
+        tool_call_id=tc.id,
+        name=tc.function.name,
+        duration=duration,
+        is_error=result.is_error,
+        data=result.data,
+    )
+
+
 def _resolve_tools(
     tools: "Sequence[str | ToolInfo]", root: str | Path | None
 ) -> dict[str, ToolInfo]:
@@ -802,18 +814,17 @@ class Agent:
             # serial lock or a subprocess.
             for t in tasks:
                 t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            # Answer every call: APIs reject a history with unanswered tool calls.
+            for tc, outcome in zip(calls, outcomes, strict=True):
+                if isinstance(outcome, BaseException):
+                    cut = ToolResult(content="Error: interrupted before it finished", is_error=True)
+                    self._messages.append(_tool_message(tc, cut))
+                else:
+                    self._messages.append(_tool_message(*outcome))
             raise
         for tc, result, tool_duration in results:
-            tool_msg = Message(
-                role="tool",
-                content=result.content,
-                tool_call_id=tc.id,
-                name=tc.function.name,
-                duration=tool_duration,
-                is_error=result.is_error,
-                data=result.data,
-            )
+            tool_msg = _tool_message(tc, result, tool_duration)
             self._messages.append(tool_msg)
             yield self._emit(
                 ToolEnd(run_id=self._run_id, turn=self._turn_index, call=tc, result=tool_msg)
