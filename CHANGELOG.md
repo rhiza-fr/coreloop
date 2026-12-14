@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-14
+
 ### Added
 
 - **An `all` extra.** `uv tool install "coreloop[all]"` installs the CLI, the web tools
@@ -27,6 +29,11 @@
   `/model` without a name lists the endpoint's models. `@path` attaches a file under the
   root; `!cmd` runs a shell command and gives its output to the model with the next
   message, `!!cmd` only shows it. Input history persists in `~/.coreloop/history`.
+
+- **Sessions are saved automatically, and `core --resume` continues one.** The
+  conversation is saved to `~/.coreloop/sessions/` on exit and before `/new`, with a hint
+  naming the `core --resume` command that continues it. A resumed or `/load`-ed session
+  is saved back to its own file. `[config.ui.core] autosave = false` turns it off.
 
 - **Skills.** Markdown files in `~/.coreloop/skills/` or a project's `.coreloop/skills/`
   become slash commands that send their instructions to the model, optionally adding
@@ -56,6 +63,21 @@
   Without it `core` still runs; only `core config` asks for it.
 - With `$CORELOOP_CONFIG` set, `core` no longer copies that file to `~/.coreloop.toml`.
 - `/root` accepts `~` paths.
+- `make_bash_tool` accepts fractional timeouts (`float` instead of `int`).
+
+### Fixed
+
+- **No more two user messages in a row.** After an HTTP error, a timeout or an
+  interrupt, the history ended with a user message the model never answered, and the
+  next message was appended after it; strict chat templates (Mistral, Gemma) reject
+  that. Both REPLs now replace the unanswered message when a new one is sent; `/retry`
+  still resends it.
+
+- **`/config edit` and `core config edit` work over SSH.** They fell back to notepad,
+  which cannot open there. Over SSH the default is now the first of `edit`, `nano`,
+  `nvim`, `vim` on the PATH, else `vi`. The editor is resolved on the PATH, so `.cmd`
+  editors such as `code` start on Windows, and an editor that fails to start prints a
+  hint to set `EDITOR` instead of a raw `FileNotFoundError`.
 
 ## [0.4.1] — 2026-12-11
 
