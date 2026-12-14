@@ -238,7 +238,8 @@ def test_header_colours_keys_and_skips_highlighting(tmp_path: Path):
     agent.model = "qwen4-35B"
     header = _run._default_header(cast("Any", agent), "p")
     assert header.plain == "profile=p  model=qwen4-35B"
-    console = Console(force_terminal=True, color_system="truecolor", width=200)
+    # no_color=False: Rich otherwise honours a NO_COLOR set in the environment.
+    console = Console(force_terminal=True, color_system="truecolor", width=200, no_color=False)
     with console.capture() as cap:
         console.print(header, style="cyan", highlight=False)
     out = cap.get()
