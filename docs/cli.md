@@ -118,7 +118,9 @@ message per line and prints plain text.
 Replies stream in as they are written and are rendered as Markdown when complete. Tool
 calls show as `● read(path=...)` with the first lines of their result; Ctrl+O expands
 or collapses tool output. A model's thinking shows as a one-line note
-(`∴ thought for 12s`); Ctrl+T shows it in full. Each run ends with a grey line of time,
+(`∴ thought for 12s`); Ctrl+T shows it in full. Inline, output already printed stays in
+the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output and
+thinking again in full. Each run ends with a grey line of time,
 turns, tokens and tokens per second.
 
 On exit, and before `/new` clears it, the conversation is saved to
