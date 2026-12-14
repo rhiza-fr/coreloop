@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from click import unstyle
 from typer.testing import CliRunner
 
 from coreloop.agent import Agent
@@ -138,7 +139,8 @@ def test_resume_hint_is_not_wrapped(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 def test_help_shows_inline_without_a_value():
     result = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "200"})
-    line = next(line for line in result.output.splitlines() if "--inline" in line)
+    # Typer forces colour under GITHUB_ACTIONS, which splits "--inline" with escape codes.
+    line = next(line for line in unstyle(result.output).splitlines() if "--inline" in line)
     assert "bool" not in line
     assert "[config.ui.core] fullscreen" in line
 
