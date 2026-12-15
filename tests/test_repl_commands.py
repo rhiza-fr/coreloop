@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pytest
 
-from coreloop.cli import _run
+from coreloop.cli import _run, _theme
 from coreloop.toolset import build_tools
 from coreloop.types import Message
 
@@ -241,9 +241,9 @@ def test_header_colours_keys_and_skips_highlighting(tmp_path: Path):
     # no_color=False: Rich otherwise honours a NO_COLOR set in the environment.
     console = Console(force_terminal=True, color_system="truecolor", width=200, no_color=False)
     with console.capture() as cap:
-        console.print(header, style="cyan", highlight=False)
+        console.print(header, style=_theme.ACCENT, highlight=False)
     out = cap.get()
-    assert "\x1b[38;2;176;128;80mmodel=\x1b[0m\x1b[36mqwen4-35B" in out  # orange key, plain value
+    assert "\x1b[38;2;209;154;102mmodel=\x1b[0m\x1b[38;2;97;175;239mqwen4-35B" in out  # key, value
     assert "\x1b[35m" not in out  # no repr highlighting (magenta values)
 
 
@@ -298,15 +298,15 @@ def test_command_output_styles_names_labels_values_and_warnings():
         t = _run._style_line(line)
         return [(t.plain[s.start : s.end], str(s.style)) for s in t.spans]
 
-    assert spans("/help   List commands.") == [("/help", "bright_magenta")]
-    assert spans("  read: Use this to read.") == [("read", "bright_magenta")]
+    name = f"bold {_theme.ACCENT}"
+    assert spans("/help   List commands.") == [("/help", name)]
+    assert spans("  read: Use this to read.") == [("read", name)]
     assert spans("Model: m  (/model <name> to change)") == [
-        ("Model:", "#b08050"),
-        (" m", "cyan"),
-        ("  (/model <name> to change)", "bright_black"),
+        ("Model:", _theme.KEY),
+        ("  (/model <name> to change)", _theme.DIM),
     ]
-    assert str(_run._style_line("Not a directory: D:/nope").style) == "yellow"
-    assert spans("Started new conversation.") == [("Started new conversation.", "magenta")]
+    assert str(_run._style_line("Not a directory: D:/nope").style) == _theme.WARN
+    assert spans("Started new conversation.") == [("Started new conversation.", _theme.KEY)]
 
 
 @pytest.mark.asyncio

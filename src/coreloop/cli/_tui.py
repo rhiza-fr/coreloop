@@ -70,46 +70,13 @@ from ..types import Message, ToolCall, Usage
 from . import _herdr
 from ._recap import RECAP_PROMPT, is_local, recap_rows
 from ._run import Prompt, fmt_tokens
+from ._theme import ACCENT, DIM, ERROR, FAINT, KEY, MARKDOWN, OK, THINK, WARN
+from ._theme import STYLE as _STYLE
 
 if TYPE_CHECKING:
     from ._run import _Repl
 
-ACCENT = "#5fafd7"
-KEY = "#b08050"  # greyed orange, as in the status line of the plain REPL
-DIM = "#7e888e"
-WARN = "#cd9a22"
-ERROR = "#e06c75"
-OK = "#68b78d"
-THINK = "#a798d7"
-
-STYLE = Style.from_dict(
-    {
-        "rule": "#3a4048",
-        "rule.running": ACCENT,
-        "rule.confirm": WARN,
-        "prompt": f"{ACCENT} bold",
-        "placeholder": "#5c6370 italic",
-        "footer": DIM,
-        "footer.key": KEY,
-        "footer.model": ACCENT,
-        "footer.think": THINK,
-        "footer.warn": WARN,
-        "footer.sep": "#4b5263",
-        "live.spinner": f"{ACCENT} bold",
-        "live.dim": DIM,
-        "live.tool": KEY,
-        "live.queued": "#9aa5ab italic",
-        "live.confirm": f"{WARN} bold",
-        "live.notice": WARN,
-        "completion-menu": "bg:#1e2228 #c0c6cc",
-        "completion-menu.completion": "bg:#1e2228 #c0c6cc",
-        "completion-menu.completion.current": "bg:#3a4250 #ffffff bold",
-        "completion-menu.meta.completion": "bg:#1e2228 #7e888e",
-        "completion-menu.meta.completion.current": "bg:#3a4250 #c0c6cc",
-        "scrollbar.background": "bg:#2c313a",
-        "scrollbar.button": "bg:#5c6370",
-    }
-)
+STYLE = Style.from_dict(_STYLE)
 
 SPINNER = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
 EFFORTS = ("none", "low", "medium", "high")
@@ -157,6 +124,7 @@ def render_ansi(renderable: RenderableType, width: int) -> list[str]:
         legacy_windows=False,
         highlight=False,
         emoji=False,
+        theme=MARKDOWN,
     )
     console.print(renderable)
     return buf.getvalue().rstrip("\n").split("\n")
@@ -219,7 +187,7 @@ def tool_item(
         # Collapsed, a row never wraps: long lines end in an ellipsis.
         row = Text(no_wrap=not expanded, overflow="ellipsis")
         row.append("  \u23bf " if i == 0 else "    ", style=DIM)
-        row.append(line.expandtabs(4), style=ERROR if error else DIM)
+        row.append(line.expandtabs(4), style="" if error else DIM)
         rows.append(row)
     if cut:
         hint = "" if expanded else " (ctrl+o to expand)"
@@ -636,7 +604,7 @@ class ReplUI:
                     BeforeInput([("class:prompt", "\u276f ")]),
                     Placeholder(self._placeholder),
                 ],
-                lexer=SimpleLexer("ansigreen"),
+                lexer=SimpleLexer("class:editor"),
             ),
             height=Dimension(min=1, max=12),
             wrap_lines=True,
@@ -947,9 +915,9 @@ class ReplUI:
         if callable(item):
             self._live_items.append((make, render_ansi(renderable, self._width())))
         if not self.app.is_running:
-            Console(highlight=False).print(renderable)
+            Console(highlight=False, theme=MARKDOWN).print(renderable)
             return
-        run_in_terminal(lambda: Console(highlight=False).print(renderable))
+        run_in_terminal(lambda: Console(highlight=False, theme=MARKDOWN).print(renderable))
 
     def _reprint_changed(self) -> None:
         """Inline, printed output stays as it was: print the latest input's
@@ -1339,7 +1307,7 @@ class ReplUI:
         if end.reason == "aborted":
             if partial := (self._stream.content or "").strip():
                 self.print(Text(partial, style=DIM))  # what had streamed before Esc
-            self.print(Text("  \u23f9 interrupted", style=WARN))
+            self.print(Text("  \u23f9 interrupted", style=DIM))
             return
         if note := end_note(self.agent):
             self.print(Text(f"  {note}", style=WARN))
@@ -1353,7 +1321,7 @@ class ReplUI:
                 parts.append(f"{end.usage.completion_tokens / seconds:.0f} tok/s")
         if (added := self.context_used() - self._ctx_before) > 0:
             parts.append(f"+{fmt_tokens(added)} ctx")
-        self.print(Text("  " + " \u00b7 ".join(parts), style="#4b5263"))
+        self.print(Text("  " + " \u00b7 ".join(parts), style=FAINT))
 
     def report_error(self, exc: BaseException) -> None:
         from ._run import timeout_message
@@ -1401,12 +1369,12 @@ class ReplUI:
 
         def body() -> RenderableType:
             shown = lines if self.expanded else lines[:20]
-            text = Text("\n".join(shown), style=DIM if code == 0 else ERROR)
+            text = Text("\n".join(shown), style=DIM if code == 0 else "")
             if len(lines) > len(shown):
                 more = len(lines) - len(shown)
                 text.append(f"\n\u2026 {more} more lines (ctrl+o to expand)", style=DIM)
             if code:
-                text.append(f"\n(exit {code})", style=ERROR)
+                text.append(f"\n(exit {code})", style=f"bold {ERROR}")
             return text
 
         if lines or code:

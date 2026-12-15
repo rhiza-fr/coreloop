@@ -28,6 +28,7 @@ from ..tool_registry import list_tools
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
 from ..types import Message, load_messages, save_messages
 from . import _herdr
+from ._theme import ACCENT, DIM, ERROR, KEY, MARKDOWN, WARN
 
 
 class Prompt(str):
@@ -41,8 +42,8 @@ Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
 """A REPL slash command: called with the agent and the text after the command name;
 returns text to print, a ``Prompt`` to send to the model, or None."""
 
-_console = Console()
-_COMMAND_STYLE = "magenta"
+_console = Console(theme=MARKDOWN)
+_COMMAND_STYLE = KEY
 _HTTP_ERROR_BODY_PREVIEW = 500
 
 _HTTP_HINTS: dict[int, str] = {
@@ -227,11 +228,11 @@ _ALIASES = {"/clear": "/new"}
 _COMMAND_LIKE = re.compile(r"/[A-Za-z][\w-]*")
 
 
-_KEY_STYLE = "#b08050"  # greyed orange, as in the status line
-_NAME_STYLE = "bright_magenta"
-_VALUE_STYLE = "cyan"
-_HINT_STYLE = "bright_black"
-_WARN_STYLE = "yellow"
+_KEY_STYLE = KEY
+_NAME_STYLE = f"bold {ACCENT}"
+_VALUE_STYLE = ""
+_HINT_STYLE = DIM
+_WARN_STYLE = WARN
 _WARN_PREFIXES = ("Not a directory:", "Unknown command:", "No saved session:")
 # "/help  List..." or "  read: ..."
 _NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
@@ -514,7 +515,7 @@ def _prompt_session(**kwargs: Any) -> PromptSession[str]:
     def _newline(event: Any) -> None:
         event.current_buffer.insert_text("\n")
 
-    return PromptSession(key_bindings=keys, lexer=SimpleLexer("ansigreen"), **kwargs)
+    return PromptSession(key_bindings=keys, lexer=SimpleLexer("class:editor"), **kwargs)
 
 
 class _Repl:
@@ -580,7 +581,7 @@ class _Repl:
         try:
             self.save_session()
         except OSError as exc:
-            out(Text(f"  Session not saved: {exc}", style="red"))
+            out(Text(f"  Session not saved: {exc}", style=ERROR))
 
     def _resume(self, agent: Agent, arg: str) -> str:
         """Continue a saved session: /resume <number|name|path>; no argument lists them."""
@@ -678,7 +679,7 @@ class _Repl:
         except Exception as exc:  # noqa: BLE001 (a broken command must not end the session)
             # KeyError's str() adds quotes around the message.
             detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
-            out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style="red"))
+            out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style=ERROR))
             return "handled"
         if isinstance(result, Prompt):
             return result
@@ -688,7 +689,7 @@ class _Repl:
         failed = bool(result) and result.startswith(_WARN_PREFIXES)
         changed = key == "/new" or (arg and key in ("/model", "/root", "/profile") and not failed)
         if status_line and changed:
-            out(Text.assemble(_default_header(self.agent), style="cyan"))
+            out(Text.assemble(_default_header(self.agent), style=ACCENT))
         return "handled"
 
 
@@ -863,16 +864,21 @@ async def repl(
     finally:
         if (path := state.save_session()) is not None:
             _console.print(
-                state.resume_hint(path), style="bright_black", highlight=False, soft_wrap=True
+                state.resume_hint(path), style=DIM, highlight=False, soft_wrap=True
             )
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    """"#61afef" as the (r, g, b) tuple click.style takes."""
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
 async def _plain_repl(state: _Repl) -> None:
     """The REPL for piped stdin (and tests): one line per message, plain output."""
     agent = state.agent
-    _console.print(state.header or _default_header(agent), style="cyan", highlight=False)
+    _console.print(state.header or _default_header(agent), style=ACCENT, highlight=False)
     names = "  ".join(["/quit", *state.commands()])
-    _console.print(f"Commands: {names}\n", style="bright_black", soft_wrap=True)
+    _console.print(f"Commands: {names}\n", style=DIM, soft_wrap=True)
 
     def out(renderable: Any) -> None:
         _console.print(renderable, highlight=False)
@@ -882,16 +888,11 @@ async def _plain_repl(state: _Repl) -> None:
         while True:
             await state.discover()
             try:
-                # reset=False leaves green on, so the typed text is green too.
-                label = _context_label(agent) + typer.style(
-                    "You", fg="green", bold=True, reset=False
-                )
+                label = _context_label(agent) + typer.style("You", fg=_rgb(ACCENT), bold=True)
                 user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break
-            finally:
-                typer.echo(typer.style(""), nl=False)
 
             result = await state.command(user_input, out, status_line=True)
             if result == "quit":
@@ -912,25 +913,25 @@ async def _plain_repl(state: _Repl) -> None:
                             for tc in msg.tool_calls:
                                 _console.print(
                                     f"  tool: {tc.function.name}({tc.function.arguments})",
-                                    style="yellow",
+                                    style="bold",
                                 )
                         elif msg.content and not msg.partial:
                             _console.print(f"  {msg.content}", markup=False)
                     elif msg.role == "tool":
                         display = (msg.content or "")[: state.preview_chars]
                         _console.print(
-                            f"  [{msg.name}] {display}", style="bright_black", markup=False
+                            f"  [{msg.name}] {display}", style=DIM, markup=False
                         )
             # On an error the conversation is kept, as in the terminal UI.
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
             except (httpx.TimeoutException, TimeoutError) as exc:
-                _console.print(timeout_message(exc, agent), style="red", markup=False)
+                _console.print(timeout_message(exc, agent), style=ERROR, markup=False)
             except httpx.RequestError as exc:
-                _console.print(f"Error: request failed: {exc}", style="red")
+                _console.print(f"Error: request failed: {exc}", style=ERROR)
             else:
                 if note := end_note(agent):
-                    _console.print(f"  {note}", style="yellow", markup=False)
+                    _console.print(f"  {note}", style=WARN, markup=False)
             state.save_turn(out)
             typer.echo()
             _herdr.report("idle")
