@@ -23,8 +23,9 @@ Decided: decisions the user made or agreed to, or none
 Question: the question in your very last reply that the user still has to answer, copied \
 word for word, or none
 Next: the message the user could send you now, in the user's own words: a request, or an \
-answer to your question. Never a question to the user. none if it would need facts, \
-choices or values that the user has not given
+answer to your question. Never a question to the user. When the work is finished, the \
+natural follow-up: check it, test it, or start the next part of the goal. none only if \
+every such message would need facts, choices or values that the user has not given
 Name files, commands and options in full: the user cannot see the conversation."""
 
 _LINE = re.compile(r"[*\s]*(Goal|Done|Decided|Question|Next)[*\s]*:[*\s]*(.*)")
@@ -38,6 +39,16 @@ _NONE = re.compile(r"(none|unclear|not yet)\b(\s+\w+)?\s*([^\w\s].*)?", re.IGNOR
 def _plain(text: str) -> str:
     """*text* without Markdown and quote marks, case and line breaks, to compare quotes."""
     return " ".join(re.sub(r'[*_`"]', "", text).casefold().split())
+
+
+def _quoted(question: str, reply: str) -> bool:
+    """Whether *question* is copied from *reply*: word for word, or nearly (models trim
+    and reword a little when they copy)."""
+    if _plain(question) in _plain(reply):
+        return True
+    words = re.findall(r"\w+", question.casefold())
+    seen = set(re.findall(r"\w+", reply.casefold()))
+    return len(words) >= 4 and sum(w in seen for w in words) >= 0.8 * len(words)
 
 
 def recap_rows(text: str, history: list[Message]) -> list[tuple[str, str]]:
@@ -59,13 +70,15 @@ def recap_rows(text: str, history: list[Message]) -> list[tuple[str, str]]:
     if question := rows.get("Question"):
         last = history[-1] if history else None
         reply = (last.content or "") if last is not None and last.role == "assistant" else ""
-        if _plain(question) not in _plain(reply):
+        if not _quoted(question, reply):
             del rows["Question"]
             rows.pop("Next", None)
     if _PLACEHOLDER.match(rows.get("Next", "")):  # "[describe the task]": nothing to send
         del rows["Next"]
     if rows and (files := edited_files(history)):
         rows["Edited"] = ", ".join(files)
+        if "Next" in rows:  # the suggested message comes last, after what was edited
+            rows["Next"] = rows.pop("Next")
     return list(rows.items())
 
 

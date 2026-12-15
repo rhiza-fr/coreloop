@@ -206,7 +206,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
 | `/compact [focus]` | replace the history with a summary the model writes, to free context |
-| `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, a next step, files edited; the history is unchanged |
+| `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, files edited, a next step; the history is unchanged |
 | `/usage` | context use and the last run's tokens |
 | `/context` | what fills the context: system prompt, tool schemas, your messages, replies and tool results, and the three largest messages (estimated from their sizes) |
 | `/system` | show the system prompt |
