@@ -184,7 +184,7 @@ async def delegates(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[
     the subagent's events reach the UI through the trace sink, as a real one's do."""
     from coreloop.permissions import Permissions, Request
 
-    args = json.dumps({"task": "find the notes\nin detail"})
+    args = json.dumps({"task": "find the notes " + "and more " * 20 + "TAIL\nin detail"})
     call = ToolCall(id="e1", function=FunctionCall(name="explore", arguments=args))
     yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
     yield ToolStart(run_id="r", call=call)
@@ -1137,6 +1137,7 @@ SCENARIOS = [
         [
             "go" + ENTER,
             See("explore find the notes"),
+            Hidden("TAIL"),  # one line, cut to the width
             See("  \u25cf read(path=f7)"),
             See("the notes body"),
             See("all done"),

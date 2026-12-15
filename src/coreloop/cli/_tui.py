@@ -1450,7 +1450,7 @@ class ReplUI:
             head.append(" " * (pad - 2) + "\u25b8 ", style=ACCENT)
             head.append(self.subagents.name(ev), style="bold")
             head.append(f" {self.subagents.task(ev)}", style=DIM)
-            self.print(head)
+            self.print(Group(head))  # Console.print wraps a bare Text despite no_wrap
         elif isinstance(ev, ToolStart):
             self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
             self.app.invalidate()
