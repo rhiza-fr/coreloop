@@ -37,7 +37,7 @@ start), `llm_extra_body` (merged into each request, e.g. `{reasoning_effort = "l
 `trace`, `system_nonce`.
 
 Built-in tools: `read`, `ls`, `grep` (read-only), `edit`, `write`, `bash`, `python`
-(code mode), `web_search`, `web_fetch`, `ask_user`, `spawn` (one-off subagents). Settings live under `[config]` (global) or
+(code mode), `web_search`, `web_fetch`, `ask_user`, `subagent` (one-off subagents). Settings live under `[config]` (global) or
 `[profiles.<name>.config]`: `config.tool.read.max_lines`, `config.tool.bash.default_timeout`,
 `config.tool.web_search.url`, `config.ui.core.max_turns` (0 = no limit),
 `config.ui.core.tool_result_preview`, `config.ui.core.fullscreen` (true/false),

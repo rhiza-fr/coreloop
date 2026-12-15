@@ -18,7 +18,7 @@ end sees its events, tagged with ``depth``), and is linked to the caller like an
 ``Agent.as_tool()`` child. Its own ``permissions`` replace the caller's rules, but
 the caller's ``deny`` rules still apply.
 
-The built-in ``spawn`` tool (``make_spawn_tool``) lets the model design a one-off
+The built-in ``subagent`` tool (``make_adhoc_subagent_tool``) lets the model design a one-off
 child in the call instead: a name, the task, and optionally some of its own tools, a
 system prompt, a profile name from the config and extra deny rules.
 """
@@ -48,6 +48,10 @@ SUBAGENT_NOTE = (
 def check_spec(name: str, spec: Any) -> dict[str, Any]:
     """The table of subagent *name*, checked; raises ``TypeError`` when it is not a
     table and ``ValueError`` for a bad one."""
+    from .toolset import BUILTIN_TOOL_NAMES
+
+    if name in BUILTIN_TOOL_NAMES:
+        raise ValueError(f"config.agents.{name}: {name} is a built-in tool; rename the table")
     if not isinstance(spec, dict):
         raise TypeError(f"config.agents.{name} must be a table")
     if unknown := sorted(spec.keys() - KEYS):
@@ -159,17 +163,17 @@ def _prepare(spec: dict[str, Any], task: str, parent: "Agent") -> list[Message]:
     return [Message(role="user", content=f"Context:\n\n{body}\n\nTask: {task}")]
 
 
-def make_spawn_tool(settings: dict[str, Any] | None = None) -> ToolInfo:
-    """The ``spawn`` tool: the model designs a subagent in the call.
+def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo:
+    """The ``subagent`` tool: the model designs a subagent in the call.
 
     Guardrails: ``tools`` must be a subset of the caller's tools (default: all of
     them); ``profile`` must name a profile in the config, never an endpoint; the
     caller's permissions always apply and the call can only add ``deny`` rules; the
-    depth limit of ``delegate()`` holds. At most ``[config.tool.spawn] max_parallel``
+    depth limit of ``delegate()`` holds. At most ``[config.tool.subagent] max_parallel``
     (default 4) children of one agent run at once; further calls wait. *settings* is
     the caller's merged profile.
     """
-    limit = int(get_config("tool.spawn.max_parallel", settings, 4) if settings else 4)
+    limit = int(get_config("tool.subagent.max_parallel", settings, 4) if settings else 4)
     slots: dict[int, asyncio.Semaphore] = {}  # by id() of the calling agent
 
     async def run(
@@ -186,23 +190,23 @@ def make_spawn_tool(settings: dict[str, Any] | None = None) -> ToolInfo:
         parent = ctx.agent
         if missing := [t for t in tools or [] if t not in parent.tools]:
             return _refuse(
-                f"spawn can only give tools you have ({', '.join(parent.tools)}), "
+                f"subagent can only give tools you have ({', '.join(parent.tools)}), "
                 f"not {', '.join(missing)}."
             )
         if profile and profile not in (known := profile_names()):
-            return _refuse(f"spawn takes a profile name ({', '.join(known)}), not {profile!r}.")
+            return _refuse(f"subagent takes a profile name ({', '.join(known)}), not {profile!r}.")
         chosen = tools if tools is not None else list(parent.tools)
         spec = {"tools": [parent.tools[t] for t in chosen], "system": system, "profile": profile}
         slot = slots.setdefault(id(parent), asyncio.Semaphore(limit))
         async with slot:
             child = _build(spec, parent, settings)
-            return await delegate(child, task, ctx, hooks=lambda caller: _spawn_hooks(deny, caller))
+            return await delegate(child, task, ctx, hooks=lambda caller: _adhoc_hooks(deny, caller))
 
     def string_list(text: str) -> dict[str, Any]:
         return {"type": "array", "items": {"type": "string"}, "description": text}
 
     return ToolInfo(
-        name="spawn",
+        name="subagent",
         description=(
             "Hand a self-contained task to a new subagent you design, and get its final "
             "reply. It does not see this conversation, so the task must say everything it "
@@ -239,7 +243,7 @@ def _refuse(text: str) -> ToolResult:
     return ToolResult(content=f"Error: {text}", is_error=True)
 
 
-def _spawn_hooks(deny: list[str] | None, parent: "Agent") -> list[AgentHooks]:
+def _adhoc_hooks(deny: list[str] | None, parent: "Agent") -> list[AgentHooks]:
     inherited = Permissions.of(parent)
     if not deny:
         return [inherited] if inherited is not None else []

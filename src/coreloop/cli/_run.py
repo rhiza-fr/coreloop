@@ -109,8 +109,8 @@ class Subagents:
 
 
 def _subagent_label(call: ToolCall) -> str:
-    """The tool name, or for ``spawn`` the name the model gave the child."""
-    if call.function.name == "spawn":
+    """The tool name, or for ``subagent`` the name the model gave the child."""
+    if call.function.name == "subagent":
         try:
             name = json.loads(call.function.arguments).get("name")
         except (ValueError, AttributeError):

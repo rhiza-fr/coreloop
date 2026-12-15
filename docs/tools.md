@@ -19,7 +19,7 @@ All file tools reject path traversal and are scoped to `root`.
 | `grep` | Regex search via `rg`, skips hidden and `.gitignore`d files, results as `path:line:text` with paths relative to the root; supports `file_type`, `after_context`, `files_with_matches` |
 | `bash` | Run arbitrary shell commands via `bash -c` (Git Bash on Windows, never WSL) with an empty stdin; kills the entire process group (Unix) or process tree (Windows) on timeout and returns the output printed so far with the error; returns when the shell exits, even if it left children running |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
-| `spawn` | Hand a task to a one-off [subagent](#subagents) the model designs in the call |
+| `subagent` | Hand a task to a one-off [subagent](#subagents) the model designs in the call |
 | `ask_user` | Ask the user a question, with up to 9 options, and wait for the answer. The `core` REPL shows it in a question card; in the library, `make_ask_tool(asker)` with `async def asker(question, options) -> str \| None`. Without an asker the model is told to decide itself |
 
 To extend the bash blocklist, build the tool yourself:
@@ -88,7 +88,7 @@ agent's `root`.
 
 A `[config.agents.<name>]` table declares a subagent. Listing its name in a profile's
 `tools` (or `--tools`) gives the model a tool of that name that hands a task to a fresh
-agent and returns its final reply:
+agent and returns its final reply (the name may not be a built-in tool's):
 
 ```toml
 [profiles.default]
@@ -127,10 +127,10 @@ calls get an error result. Profiles can override a table like any other
 In code, `Agent.as_tool()` does the same for an agent you build
 ([library.md](library.md#subagents)).
 
-### spawn: subagents the model designs
+### subagent: subagents the model designs
 
-With the built-in `spawn` tool the model writes the table itself, for a one-off task:
-`spawn(name, task, tools=None, system=None, profile=None, deny=None)`. It is a child like
+With the built-in `subagent` tool the model writes the table itself, for a one-off task:
+`subagent(name, task, tools=None, system=None, profile=None, deny=None)`. It is a child like
 the ones above, with these limits:
 
 - `tools` must be some of the caller's own tools (default: all of them), so a child
@@ -139,11 +139,11 @@ the ones above, with these limits:
   refused;
 - the caller's permissions always apply; `deny` only adds deny rules for the child;
 - the depth limit of three levels holds;
-- at most `[config.tool.spawn] max_parallel` children (default 4) of one agent run at
+- at most `[config.tool.subagent] max_parallel` children (default 4) of one agent run at
   once; further calls wait for a free slot.
 
-`core` shows a spawned child under the name the model gave it. In [code mode](#code-mode)
-`spawn` is a function like any other tool, for loops over many tasks. Use `spawn` for
+`core` shows such a child under the name the model gave it. In [code mode](#code-mode)
+`subagent` is a function like any other tool, for loops over many tasks. Use `subagent` for
 one-offs and a `[config.agents]` table for anything you repeat: a tuned table beats a
 system prompt a small model improvises. Under `/self`, a change to a `[config.agents]`
 table takes effect at once: its tool is added, rebuilt or removed for the session.

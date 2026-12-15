@@ -17,7 +17,7 @@ from .tool_registry import ToolInfo, get_tool
 
 FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user", "spawn"}
+BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user", "subagent"}
 
 # make_tools() keyword -> [config] key. Only keys present in the profile are passed,
 # so the factory defaults apply otherwise.
@@ -42,7 +42,7 @@ _TOOL_RULES = {
     "edit": "Use edit for small changes to long files. old_text must match the file exactly, "
     "including indentation, and appear exactly once.",
     "bash": "Use bash to run code and tests and check your work.",
-    "spawn": "Use spawn for a self-contained side task, or several at once; its task must "
+    "subagent": "Use subagent for a self-contained side task, or several at once; its task must "
     "say everything it needs, since it does not see this conversation.",
     "ask_user": "When you cannot go on without the user's decision, ask with ask_user. "
     "Otherwise do not stop to ask.",
@@ -106,10 +106,10 @@ def build_tools(
         from .tools.ask import make_ask_tool
 
         built["ask_user"] = make_ask_tool()
-    if "spawn" in names:
-        from .subagents import make_spawn_tool
+    if "subagent" in names:
+        from .subagents import make_adhoc_subagent_tool
 
-        built["spawn"] = make_spawn_tool(profile)
+        built["subagent"] = make_adhoc_subagent_tool(profile)
     if "python" in names:
         from .tools.code import make_code_tool
 
@@ -131,12 +131,12 @@ def build_tools(
     for item in items:
         if isinstance(item, ToolInfo):
             resolved[item.name] = item
-        elif item in built:
-            resolved[item] = built[item]
-        elif item in agents:
+        elif item in agents:  # before built-ins, so check_spec refuses a built-in name
             from .subagents import make_subagent_tool
 
             resolved[item] = make_subagent_tool(item, agents[item], profile)
+        elif item in built:
+            resolved[item] = built[item]
         elif (info := get_tool(item)) is not None:
             resolved[item] = info
         else:
