@@ -1,6 +1,7 @@
 """The `core` CLI, and the pieces to build your own: `once`, `repl`, `builtin_commands`."""
 
 import asyncio
+import io
 import json
 import sys
 from collections.abc import Callable
@@ -57,6 +58,16 @@ __all__ = [
     "timeout_message",
     "turn_limit",
 ]
+
+
+def _utf8_output() -> None:
+    """Write UTF-8 to a redirected stdout and stderr: on Windows a pipe or file gets
+    the ANSI code page (cp1252), which cannot encode most of what a model writes."""
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if encoding != "utf8" and isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+
 
 commands: dict[str, Command | None] = {}
 """Extra REPL slash commands for ``core``. A plugin module adds to it on import
@@ -283,6 +294,7 @@ def main(
       core -m gpt-4o --tools read,ls,grep --root .      override model and add file tools
       core --base-url http://localhost:11434/v1 -m qwen  direct endpoint, no config needed
     """
+    _utf8_output()
     if ctx.invoked_subcommand is not None:
         return
 

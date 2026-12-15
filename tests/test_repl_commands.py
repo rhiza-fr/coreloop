@@ -320,3 +320,18 @@ async def test_failed_root_change_does_not_reprint_the_status_line(
     out = capsys.readouterr().out
     assert "Not a directory:" in out
     assert out.count("model=m") == 1  # the startup header only
+
+
+def test_redirected_output_is_utf8(monkeypatch: pytest.MonkeyPatch):
+    import io
+
+    from coreloop import cli
+
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="cp1252")  # a pipe on Windows
+    monkeypatch.setattr(cli.sys, "stdout", out)
+    cli._utf8_output()
+    text = "check " + chr(0x2713) + " " + chr(0x2014) + " " + chr(0x4E2D)
+    print(text)
+    out.flush()
+    assert raw.getvalue().decode("utf-8").strip() == text
