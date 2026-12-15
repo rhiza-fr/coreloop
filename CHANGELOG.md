@@ -21,6 +21,8 @@
 
 ### Changed
 
+- **Questions from `core` appear in a card** above the editor with their choices; a card
+  can also take a typed reply (Tab). Questions asked at the same time are shown one by one.
 - **The config moved to `~/.coreloop/config.toml`**, next to sessions, plugins and skills,
   so `CORELOOP_HOME` moves all of coreloop's files. An existing `~/.coreloop.toml` is still
   used until `~/.coreloop/config.toml` exists; move it when you no longer run an older `core`.

@@ -152,6 +152,12 @@ that is being written, and Esc hides it. Resuming a session
 part of the conversation the model sees. This happens only with an endpoint on your machine or
 network; elsewhere, ask with `/recap`. `[config.ui.core] auto_recap = false` turns it off.
 
+When `core` needs your answer (a `/self` change, a project skill that adds tools), a
+question card appears above the editor with its choices, such as `y yes` and `n no`.
+Only those keys answer it; Enter does not, so a key pressed just as the card appears
+changes nothing. Where a card offers `tab reply`, Tab lets you type an answer instead and
+Enter sends it; Esc goes back to the choices. Esc on the choices, or Ctrl+C, cancels.
+
 | Key | Action |
 |-----|--------|
 | Enter | send (queued while the agent works) |

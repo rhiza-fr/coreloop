@@ -25,6 +25,7 @@ import sys
 import textwrap
 import time
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -427,6 +428,26 @@ class Transcript(UIControl):
 # -- the UI ---------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Answer:
+    """The answer to ``ReplUI.ask``: a choice's key, or ``"reply"`` with the typed *text*."""
+
+    key: str
+    text: str = ""
+
+
+@dataclass
+class Question:
+    """The question card above the editor, while ``ReplUI.ask`` waits."""
+
+    text: str
+    choices: tuple[tuple[str, str], ...]  # (key, label); a key is one character
+    reply: bool  # whether Tab switches the editor to typing a reply
+    future: asyncio.Future[Answer | None]
+    replying: bool = False
+    saved: str = ""  # what the editor held, put aside while a reply is typed
+
+
 class ReplUI:
     """The interactive REPL session in a terminal. ``await ReplUI(repl).run()``."""
 
@@ -455,7 +476,8 @@ class ReplUI:
         self._notice = ""
         self._notice_until = 0.0
         self._ctrl_c_at = 0.0
-        self._confirm: tuple[str, asyncio.Future[bool]] | None = None
+        self._question: Question | None = None
+        self._ask_lock = asyncio.Lock()  # one card at a time
         self._side_task: asyncio.Task[Any] | None = None  # side_call()'s request
         self._recap_task: asyncio.Task[None] | None = None
         self.recap: list[tuple[str, str]] = []  # the panel above the editor
@@ -584,7 +606,7 @@ class ReplUI:
     def _layout(self) -> Layout:
         rule_style = lambda: (
             "class:rule.confirm"
-            if self._confirm
+            if self._question
             else "class:rule.running"
             if self.running
             else "class:rule"
@@ -620,8 +642,10 @@ class ReplUI:
         return Layout(HSplit(body), focused_element=editor)
 
     def _placeholder(self) -> str:
-        if self._confirm is not None:
-            return "y to approve, n to decline"
+        if (q := self._question) is not None:
+            if q.replying:
+                return "Type your reply: Enter sends it, Esc goes back to the choices"
+            return "Press a key from the question above" + (", or Tab to reply" if q.reply else "")
         if self.running:
             return "Type to queue a message"
         if self.suggestion:
@@ -633,7 +657,9 @@ class ReplUI:
 
     def _keys(self) -> KeyBindings:
         kb = KeyBindings()
-        confirming = Condition(lambda: self._confirm is not None)
+        card = Condition(lambda: self._question is not None)
+        asking = Condition(lambda: self._question is not None and not self._question.replying)
+        replying = Condition(lambda: self._question is not None and self._question.replying)
         menu_selected = Condition(
             lambda: (
                 self.buffer.complete_state is not None
@@ -641,14 +667,14 @@ class ReplUI:
             )
         )
 
-        @kb.add("enter", filter=~confirming & menu_selected)
+        @kb.add("enter", filter=~card & menu_selected)
         def _accept(event: KeyPressEvent) -> None:
             self.buffer.complete_state = None  # keep the selected completion
             text = self.buffer.text
             if text.startswith("/") and " " not in text.strip() and not text.endswith(" "):
                 self.submit()  # a complete command name runs at once
 
-        @kb.add("enter", filter=~confirming & ~menu_selected)
+        @kb.add("enter", filter=~card & ~menu_selected)
         def _enter(event: KeyPressEvent) -> None:
             doc = self.buffer.document
             if doc.text_before_cursor.endswith("\\") and doc.is_cursor_at_the_end:
@@ -661,16 +687,16 @@ class ReplUI:
             lambda: bool(self.suggestion) and not self.buffer.text and not self.running
         )
 
-        @kb.add("tab", filter=~confirming & suggesting)
+        @kb.add("tab", filter=~card & suggesting)
         def _take_suggestion(event: KeyPressEvent) -> None:
             self.buffer.insert_text(self.suggestion)
 
-        @kb.add("escape", "enter", filter=~confirming)
-        @kb.add("c-j", filter=~confirming)
+        @kb.add("escape", "enter", filter=~asking)
+        @kb.add("c-j", filter=~asking)
         def _newline(event: KeyPressEvent) -> None:
             self.buffer.insert_text("\n")
 
-        @kb.add("escape", filter=~confirming, eager=False)
+        @kb.add("escape", filter=~card, eager=False)
         def _escape(event: KeyPressEvent) -> None:
             if self.buffer.complete_state is not None:
                 self.buffer.cancel_completion()
@@ -681,8 +707,8 @@ class ReplUI:
 
         @kb.add("c-c")
         def _ctrl_c(event: KeyPressEvent) -> None:
-            if self._confirm is not None:
-                self._answer(False)
+            if self._question is not None:
+                self._answer(None)
             elif self.running:
                 self.interrupt()
             elif self.buffer.text:
@@ -693,14 +719,14 @@ class ReplUI:
                 self._ctrl_c_at = time.monotonic()
                 self.notice("Press ctrl+c again to quit", 2.0)
 
-        @kb.add("c-d", filter=~confirming)
+        @kb.add("c-d", filter=~card)
         def _ctrl_d(event: KeyPressEvent) -> None:
             if not self.buffer.text:
                 self.quit()
             else:
                 self.buffer.delete()
 
-        @kb.add("s-tab", filter=~confirming)
+        @kb.add("s-tab", filter=~card)
         def _effort(event: KeyPressEvent) -> None:
             current = self.effort()
             nxt = (
@@ -741,20 +767,36 @@ class ReplUI:
         def _page_down(event: KeyPressEvent) -> None:
             self.transcript.scroll(-max(1, self.transcript._height - 2))
 
-        # Only y approves: Enter, typed just as the question appears, must not.
-        for key, answer in (("y", True), ("Y", True), ("n", False), ("N", False)):
+        # A question card: only a choice's key answers. Enter, typed just as the card
+        # appears, must not, and other keys are swallowed.
+        @kb.add("<any>", filter=asking)
+        def _choose(event: KeyPressEvent) -> None:
+            q = self._question
+            if q is not None and any(k == event.data.lower() for k, _ in q.choices):
+                self._answer(Answer(event.data.lower()))
 
-            @kb.add(key, filter=confirming)
-            def _confirm_key(event: KeyPressEvent, answer: bool = answer) -> None:
-                self._answer(answer)
+        @kb.add("escape", filter=asking)
+        def _ask_escape(event: KeyPressEvent) -> None:
+            self._answer(None)
 
-        @kb.add("escape", filter=confirming)
-        def _confirm_escape(event: KeyPressEvent) -> None:
-            self._answer(False)
+        @kb.add("tab", filter=asking)
+        def _start_reply(event: KeyPressEvent) -> None:
+            q = self._question
+            if q is not None and q.reply:
+                q.replying, q.saved = True, self.buffer.text
+                self.buffer.reset()
 
-        @kb.add("<any>", filter=confirming)
-        def _swallow(event: KeyPressEvent) -> None:
-            pass
+        @kb.add("enter", filter=replying)
+        def _send_reply(event: KeyPressEvent) -> None:
+            if text := self.buffer.text.strip():
+                self._answer(Answer("reply", text))
+
+        @kb.add("escape", filter=replying, eager=False)
+        def _stop_reply(event: KeyPressEvent) -> None:
+            q = self._question
+            if q is not None:
+                q.replying = False
+                self.buffer.reset(Document(q.saved))
 
         return kb
 
@@ -801,9 +843,13 @@ class ReplUI:
         for text in self.queue:
             first = text.strip().splitlines()[0] if text.strip() else ""
             out.append(("class:live.queued", f"  \u21b3 queued: {first[: width - 14]}\n"))
-        if self._confirm is not None:
-            out.append(("class:live.confirm", f"? {self._confirm[0]} "))
-            out.append(("class:live.dim", "[y/n]\n"))
+        if (q := self._question) is not None:
+            out.append(("class:live.confirm", f"? {q.text}\n  "))
+            for key, label in q.choices:
+                out += [("class:live.key", key), ("class:live.dim", f" {label}   ")]
+            if q.reply:
+                out += [("class:live.key", "tab"), ("class:live.dim", " reply   ")]
+            out += [("class:live.key", "esc"), ("class:live.dim", " cancel\n")]
         if self._notice and time.monotonic() < self._notice_until:
             out.append(("class:live.notice", f"  {self._notice}\n"))
         if out and out[-1][1].endswith("\n"):
@@ -940,22 +986,43 @@ class ReplUI:
             return fn()
         return await run_in_terminal(fn)
 
-    async def confirm(self, question: str) -> bool:
-        """Ask a yes/no question above the editor and wait for y/n."""
-        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        self._confirm = (question, future)
-        _herdr.report("blocked")
-        self.app.invalidate()
-        try:
-            return await future
-        finally:
-            self._confirm = None
-            _herdr.report("working" if self.running else "idle")
-            self.app.invalidate()
+    async def ask(
+        self,
+        question: str,
+        choices: Iterable[tuple[str, str]] = (("y", "yes"), ("n", "no")),
+        *,
+        reply: bool = False,
+    ) -> Answer | None:
+        """Show *question* in a card above the editor and wait for the answer.
 
-    def _answer(self, value: bool) -> None:
-        if self._confirm is not None and not self._confirm[1].done():
-            self._confirm[1].set_result(value)
+        *choices* are (key, label) pairs; pressing a key answers ``Answer(key)``. With
+        *reply*, Tab lets the user type a reply instead, sent with Enter as
+        ``Answer("reply", text)`` (Esc goes back to the choices). Esc and Ctrl+C give
+        None. Enter never answers, so a key pressed just as the card appears does
+        nothing. Questions asked at the same time are shown one after another.
+        """
+        async with self._ask_lock:
+            q = Question(question, tuple(choices), reply, asyncio.get_running_loop().create_future())
+            self._question = q
+            _herdr.report("blocked")
+            self.app.invalidate()
+            try:
+                return await q.future
+            finally:
+                if q.replying:
+                    self.buffer.reset(Document(q.saved))
+                self._question = None
+                _herdr.report("working" if self.running else "idle")
+                self.app.invalidate()
+
+    async def confirm(self, question: str) -> bool:
+        """Ask a yes/no question (``ask``); only y approves."""
+        return await self.ask(question) == Answer("y")
+
+    def _answer(self, value: Answer | None) -> None:
+        q = self._question
+        if q is not None and not q.future.done():
+            q.future.set_result(value)
 
     def set_effort(self, effort: str) -> None:
         extra = dict(self.agent.llm_extra_body or {})

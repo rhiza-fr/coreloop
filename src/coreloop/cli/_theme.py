@@ -38,6 +38,7 @@ STYLE = {
     "live.tool": "bold",
     "live.queued": "#9aa5ab italic",
     "live.confirm": f"{WARN} bold",
+    "live.key": f"{KEY} bold",
     "live.notice": WARN,
     "completion-menu": "bg:#1e2228 #c0c6cc",
     "completion-menu.completion": "bg:#1e2228 #c0c6cc",

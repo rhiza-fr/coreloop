@@ -203,6 +203,67 @@ async def test_only_y_approves_a_confirmation(tmp_path: Path):
     assert answers == [False, True]
 
 
+def _asking_ui(agent: Any, commands: dict[str, Any]) -> _tui.ReplUI:
+    repl = _run._Repl(cast("Any", agent), profile=None, commands=commands, header=None)
+    ui = _tui.ReplUI(repl, fullscreen=True, history=InMemoryHistory())
+    repl.ui = ui
+    return ui
+
+
+@pytest.mark.scenario
+@pytest.mark.asyncio
+async def test_a_question_card_takes_a_choice_or_a_typed_reply(tmp_path: Path):
+    answers: list[_tui.Answer | None] = []
+    choices = [("y", "yes"), ("a", "always"), ("n", "no")]
+
+    async def ask(_agent: Any, _arg: str) -> str:
+        answers.append(await ui.ask("Write it?", choices, reply=True))
+        return "asked"
+
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        ui = _asking_ui(_Agent(tmp_path, _reply), {"/ask": ask})
+        await _drive(
+            ui,
+            inp,
+            [
+                *["/ask\r", 0.1, "x", "\r", "A"],  # x and Enter do nothing; keys ignore case
+                *["/ask\r", 0.1, "\t", "no, use b\r"],  # Tab: a typed reply, n included
+                *["/ask\r", 0.1, "\t", "abc", "\x1b", 0.6, "n"],  # Esc: back to the keys
+                *["/ask\r", 0.1, "\x1b", 0.6],  # Esc on the keys: no answer
+            ],
+        )
+    assert answers == [
+        _tui.Answer("a"),
+        _tui.Answer("reply", "no, use b"),
+        _tui.Answer("n"),
+        None,
+    ]
+    assert ui.buffer.text == ""  # the reply left nothing in the editor
+
+
+@pytest.mark.scenario
+@pytest.mark.asyncio
+async def test_questions_asked_together_are_shown_one_at_a_time(tmp_path: Path):
+    answers: list[_tui.Answer | None] = []
+    shown: list[str] = []
+
+    async def one(text: str) -> None:
+        answers.append(await ui.ask(text))
+
+    async def two(_agent: Any, _arg: str) -> str:
+        task = asyncio.gather(one("First?"), one("Second?"))
+        await asyncio.sleep(0.05)
+        shown.append(ui._question.text if ui._question else "")
+        await task
+        return "asked"
+
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        ui = _asking_ui(_Agent(tmp_path, _reply), {"/two": two})
+        await _drive(ui, inp, ["/two\r", 0.1, "y", 0.1, "n"])
+    assert shown == ["First?"]
+    assert answers == [_tui.Answer("y"), _tui.Answer("n")]
+
+
 @pytest.mark.asyncio
 async def test_compact_keeps_history_when_it_fails_or_is_interrupted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
