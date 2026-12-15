@@ -138,8 +138,20 @@ class ReplUI:
             erase_when_done=True,
         )
         # A lone Esc interrupts quickly; Esc then Enter (a newline) still works when typed fast.
+        if fullscreen:
+            self.app.after_render += self._capture_drag
         self.app.ttimeoutlen = 0.05
         self.app.timeoutlen = 0.4
+
+    def _capture_drag(self, _app: object) -> None:
+        """While a selection is dragged, send every mouse event to the transcript, so a
+        release over the editor still ends it. The pane is the top-left of the screen,
+        so screen positions are its positions."""
+        if self.transcript.dragging:
+            size = self.app.output.get_size()
+            self.app.renderer.mouse_handlers.set_mouse_handler_for_range(
+                0, size.columns, 0, size.rows, self.transcript.mouse_handler
+            )
 
     @staticmethod
     def _history() -> History:

@@ -28,6 +28,7 @@ HOTKEYS = [
     ("Ctrl+T", "show or hide the model's thinking"),
     ("Ctrl+L", "redraw the screen"),
     ("PgUp / PgDn, wheel", "scroll the conversation (full screen)"),
+    ("mouse drag", "select text and copy it (full screen)"),
     ("!cmd", "run a shell command and give its output to the model"),
     ("!!cmd", "run a shell command, output shown only"),
     ("@path", "attach a file under the root to the message"),

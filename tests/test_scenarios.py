@@ -845,6 +845,43 @@ SCENARIOS = [
     ),
     # promises from the prose of docs/cli.md
     Scenario(
+        "a mouse drag over the conversation copies the selected text",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            "\x1b[<0;1;1M",  # press at the top-left
+            0.2,
+            "\x1b[<32;80;40M",  # drag to the bottom row, over the editor
+            0.2,
+            "\x1b[<0;80;40m",  # release there
+            Check("copied notice", lambda s: s.tui._notice.startswith("Copied")),
+            Check(
+                "plain text on the clipboard",
+                lambda s: (
+                    len(s.data) == 1 and "Hello there" in s.data[0] and "\x1b" not in s.data[0]
+                ),
+            ),
+        ],
+        setup=clipboard,
+        modes=("fullscreen",),  # inline, the terminal selects
+    ),
+    Scenario(
+        "a click on the conversation copies nothing",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            "\x1b[<0;5;30M",
+            0.2,
+            "\x1b[<0;5;30m",
+            0.2,
+            Check("nothing copied", lambda s: s.data == []),
+        ],
+        setup=clipboard,
+        modes=("fullscreen",),
+    ),
+    Scenario(
         "ctrl+o pressed again collapses the tool output",
         (),
         ["go" + ENTER, See("line 2"), CTRL_O, See("line 9"), CTRL_O, Hidden("line 9")],

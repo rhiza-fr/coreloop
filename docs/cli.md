@@ -120,7 +120,8 @@ session's name (`not saved` when autosave is off and the session has no name), a
 file-tool root. Narrow terminals drop the least useful parts first. The conversation prints above the editor into the
 terminal's own scrollback, so it can be scrolled and copied as usual; with
 `[config.ui.core] fullscreen = true` it stays in a pane instead, scrolled with PgUp/PgDn
-and the mouse wheel (`--inline` overrides the setting for one run). With piped stdin,
+and the mouse wheel (`--inline` overrides the setting for one run). Drag over the pane
+to select text: releasing copies it as plain text (OSC 52, and `clip`/`pbcopy`/`wl-copy`). With piped stdin,
 `core` reads one message per line and prints plain text.
 
 Replies stream in as they are written and are rendered as Markdown when complete. Tool
