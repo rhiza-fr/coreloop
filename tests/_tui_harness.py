@@ -83,6 +83,8 @@ class FakeAgent:
         async for ev in self._script(self, messages):
             if isinstance(ev, LLMEnd):
                 self._messages.append(ev.message)
+            if isinstance(ev, ToolEnd):
+                self._messages.append(ev.result)
             if isinstance(ev, RunEnd):
                 self.last_run = ev
             yield ev

@@ -110,9 +110,10 @@ that profile only.
 
 In a terminal, `core` keeps an input editor at the bottom of the screen, between two
 rules, with a footer status bar under it: profile, model, endpoint host, thinking
-effort, context use (`ctx 12% of 64k`, from the window the server reports), the
-session's prompt and completion tokens, and the file-tool root. Narrow terminals drop
-the least useful parts first. The conversation prints above the editor into the
+effort, context use (`ctx 12% of 64k`, from the window the server reports; from 80% it
+turns amber and adds `/compact`), the session's prompt and completion tokens, the
+session's name (`not saved` when autosave is off and the session has no name), and the
+file-tool root. Narrow terminals drop the least useful parts first. The conversation prints above the editor into the
 terminal's own scrollback, so it can be scrolled and copied as usual; with
 `[config.ui.core] fullscreen = true` it stays in a pane instead, scrolled with PgUp/PgDn
 and the mouse wheel (`--inline` overrides the setting for one run). With piped stdin,
@@ -124,7 +125,10 @@ or collapses tool output. A model's thinking shows as a one-line note
 (`∴ thought for 12s`); Ctrl+T shows it in full. Inline, output already printed stays in
 the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output and
 thinking again in full. Each run ends with a grey line of time,
-turns, tokens and tokens per second.
+turns, tokens, tokens per second and how much the run added to the context (`+3.2k ctx`).
+A tool result that takes a tenth of the context window or more gets an amber line under
+it (`large result: ~9k tokens, 14% of the context window`). `/context` shows where the
+context goes.
 
 The conversation is saved after each run to `~/.coreloop/sessions/<date>-<time>.jsonl`,
 and on exit `core` prints how to continue it (`core --resume 20261214-153012`). A resumed
@@ -140,7 +144,8 @@ After a run that used tools, once you have been idle for 3 seconds, the model wr
 recap above the editor: the goal, what is done, the question it is waiting on and the files
 edited. The next message it suggests is the grey text in the editor: Tab puts it there for you
 to edit or send. When you have not given a task yet, there is no recap. Typing cancels a recap
-that is being written, and Esc hides it. It is never
+that is being written, and Esc hides it. Resuming a session
+(`/resume` or `core --resume`) shows a recap of it too. It is never
 part of the conversation the model sees. This happens only with an endpoint on your machine or
 network; elsewhere, ask with `/recap`. `[config.ui.core] auto_recap = false` turns it off.
 
@@ -166,7 +171,11 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 - `!cmd` runs a shell command in the root (Git Bash on Windows) and shows its output,
   which goes to the model with your next message; `!!cmd` only shows it.
 - `@path` attaches a file under the root to the message (`@` completes file names,
-  using `rg --files` so `.gitignore` applies). Other `@words` are left alone.
+  using `rg --files` so `.gitignore` applies); a name with spaces is quoted,
+  `@"my notes.txt"`. Each attached file is listed with its rough token cost, and files
+  over 200 KB say they were cut. A mention that looks like a file (a `/` or an extension)
+  but cannot be attached says why: no such file, a directory, or outside the root. Other
+  `@words` are left alone.
 
 ### Commands
 
@@ -185,6 +194,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/compact [focus]` | replace the history with a summary the model writes, to free context |
 | `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, a next step, files edited; the history is unchanged |
 | `/usage` | context use and the last run's tokens |
+| `/context` | what fills the context: system prompt, tool schemas, your messages, replies and tool results, and the three largest messages (estimated from their sizes) |
 | `/system` | show the system prompt |
 | `/copy` | copy the last reply to the clipboard (OSC 52, and `clip`/`pbcopy`/`wl-copy`) |
 | `/config [edit, use <p>, show <p>]` | the config file and profiles; `edit` opens `$EDITOR` |

@@ -136,6 +136,23 @@ def file_in_root(mp: pytest.MonkeyPatch, root: Path) -> None:
     (root / "a.txt").write_text("alpha", encoding="utf-8")
 
 
+def files_to_mention(mp: pytest.MonkeyPatch, root: Path) -> None:
+    (root / "a.txt").write_text("alpha", encoding="utf-8")
+    (root / "my notes.txt").write_text("beta", encoding="utf-8")
+    (root / "sub").mkdir()
+
+
+async def reads_big_file(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Calls read once; the result is 2,400 characters (about 600 tokens)."""
+    call = _call(1)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+    yield ToolStart(run_id="r", call=call)
+    result = Message(role="tool", name="read", tool_call_id=call.id, content="x" * 2400)
+    yield ToolEnd(run_id="r", call=call, result=result)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="done"))
+    yield end()
+
+
 def clipboard(mp: pytest.MonkeyPatch, root: Path) -> list[str]:
     copied: list[str] = []
     mp.setattr(_tui, "copy_os", copied.append)
@@ -498,6 +515,46 @@ SCENARIOS = [
         ["see @a.txt" + ENTER, Sent('<file path="a.txt">\nalpha\n</file>')],
         setup=file_in_root,
     ),
+    Scenario(
+        "@path says what it attached and which file mentions it could not attach",
+        ("@path",),
+        [
+            'see @a.txt @"my notes.txt" @gone.py @sub @alice' + ENTER,
+            See("attached a.txt (~1 token)"),
+            See("attached my notes.txt (~1 token)"),
+            See("not attached: gone.py (no such file under the root)"),
+            See("not attached: sub (a directory)"),
+            Hidden("not attached: alice"),
+            Check("both sent", lambda s: 'path="my notes.txt"' in s.sent()[-1]),
+        ],
+        setup=files_to_mention,
+    ),
+    Scenario(
+        "the end line says how much the run added to the context",
+        (),
+        ["hi" + ENTER, See("Hello there"), See("+0.1k ctx")],
+    ),
+    Scenario(
+        "a tool result that fills much of the context is flagged",
+        (),
+        ["go" + ENTER, See("done"), See("~600 tokens, 60% of the context window")],
+        script=reads_big_file,
+    ),
+    Scenario(
+        "resuming a session shows a recap of it",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            0.2,
+            Check("no recap after a reply without tools", lambda s: s.data == []),
+            "/new" + ENTER,
+            "/resume 1" + ENTER,
+            See("Resumed 2 messages"),
+            Check("panel", lambda s: "fix the parser" in live(s)),
+        ],
+        setup=auto_recap(),
+    ),
     # commands
     Scenario(
         "/help lists commands",
@@ -646,6 +703,21 @@ SCENARIOS = [
         "/usage shows context use",
         ("/usage",),
         ["hi" + ENTER, See("Hello"), "/usage" + ENTER, See("Context: 100 tokens of 1,000")],
+        modes=ALL,
+    ),
+    Scenario(
+        "/context shows what fills the context, and the largest messages",
+        ("/context",),
+        [
+            "go" + ENTER,
+            See("done"),
+            "/context" + ENTER,
+            See("tool results"),
+            See("your messages"),
+            See("Largest:"),
+            See("read(path=f1)"),
+        ],
+        script=reads_big_file,
         modes=ALL,
     ),
     Scenario(

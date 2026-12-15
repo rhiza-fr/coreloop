@@ -9,12 +9,22 @@
 - **A recap panel.** After a run that used tools, the same recap appears above the editor
   once you have been idle for 3 seconds, and Tab puts the suggested message in the editor.
   It is left out while you have not given a task. Typing cancels it, Esc hides it. Only with an endpoint on your machine or network;
-  `[config.ui.core] auto_recap = false` turns it off.
+  `[config.ui.core] auto_recap = false` turns it off. Resuming a session shows it too.
+- **`/context`** shows what fills the context: system prompt, tool schemas, your messages,
+  replies, tool results, and the three largest messages.
+- **Context in view.** Each run's end line says how much it added to the context
+  (`+3.2k ctx`); a tool result of a tenth of the window or more is flagged; from 80% the
+  footer's context turns amber and adds `/compact`; the footer names the session (or says
+  `not saved`).
 - **Library:** `complete(tools=...)` describes tools to the model without running them, so a
   request built from `agent.messages` can reuse the server's prompt cache.
 
 ### Changed
 
+- **`@path` says what it did.** Each attached file is listed with its rough token cost and
+  says when it was cut at 200 KB; a file mention that cannot be attached says why. Names
+  with spaces work as `@"my notes.txt"`, and completion quotes them (they used to be
+  dropped silently).
 - **`/compact`** sends the session's tools too, so llama.cpp reuses its cached prompt instead
   of processing the whole conversation again.
 

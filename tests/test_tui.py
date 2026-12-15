@@ -17,7 +17,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from coreloop.cli import _run, _tui
-from coreloop.types import Message
+from coreloop.types import Message, Usage
 
 _Agent = FakeAgent
 _end = end
@@ -81,6 +81,7 @@ def test_completions(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("x", encoding="utf-8")
     (tmp_path / "readme.md").write_text("x", encoding="utf-8")
+    (tmp_path / "my notes.txt").write_text("x", encoding="utf-8")
     agent = _Agent(tmp_path, _reply)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         ui = _ui(agent)
@@ -96,6 +97,8 @@ def test_completions(tmp_path: Path):
         assert complete("/model m") == ["m1", "m2"]
         assert complete("/think l") == ["low"]
         assert complete("look at @mai") == ["src/main.py "]
+        assert complete("look at @not") == ['"my notes.txt" ']  # quoted: it has a space
+        assert complete('look at @"my n') == ['"my notes.txt" ']
         meta = {
             c.text: c.display_meta_text
             for c in completer.get_completions(Document("/mo", 3), CompleteEvent())
@@ -105,12 +108,17 @@ def test_completions(tmp_path: Path):
 
 def test_expand_mentions(tmp_path: Path):
     (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
-    text, attached = _tui.expand_mentions("see @a.txt, and mail me@x.com or @missing", tmp_path)
-    assert attached == ["a.txt"]
+    text, notes = _tui.expand_mentions("see @a.txt, and mail me@x.com or @missing", tmp_path)
+    assert notes == ["attached a.txt (~1 token)"]  # @missing is not path-like: no note
     assert text.endswith('<file path="a.txt">\nalpha\n</file>')
     outside = tmp_path.parent / "outside.txt"
     outside.write_text("no", encoding="utf-8")
-    assert _tui.expand_mentions("@../outside.txt", tmp_path)[1] == []
+    text, notes = _tui.expand_mentions("@../outside.txt", tmp_path)
+    assert "<file" not in text and notes == ["not attached: ../outside.txt (outside the root)"]
+    (tmp_path / "big.log").write_text("y" * 300_000, encoding="utf-8")
+    text, notes = _tui.expand_mentions("@big.log", tmp_path)
+    assert notes == ["attached big.log (~49k tokens, only the first 195 KB of 293 KB)"]
+    assert text.count("y") == 200_000
 
 
 def test_footer_fits_and_drops_least_useful(tmp_path: Path):
@@ -125,6 +133,25 @@ def test_footer_fits_and_drops_least_useful(tmp_path: Path):
         ui._width = lambda: 30  # type: ignore[method-assign]
         narrow = "".join(t for _, t, *_ in ui._footer())
         assert len(narrow) <= 30 and "m1" in narrow and "localhost" not in narrow
+
+
+def test_footer_names_the_session_and_suggests_compact(tmp_path: Path):
+    agent = _Agent(tmp_path, _reply)
+    with create_pipe_input(), create_app_session(output=DummyOutput()):
+        ui = _ui(agent)
+        ui._width = lambda: 200  # type: ignore[method-assign]
+
+        def footer() -> str:
+            return "".join(t for _, t, *_ in ui._footer())
+
+        assert "bug1" not in footer() and "not saved" not in footer()
+        ui.repl.session_path = tmp_path / "bug1.jsonl"
+        assert "bug1" in footer()
+        ui.repl.session_path, ui.repl.autosave = None, False
+        assert "not saved" in footer()
+        assert "/compact" not in footer()
+        agent._messages = [Message(role="assistant", content="x", usage=Usage(total_tokens=850))]
+        assert "ctx 85% of 1.0k \u00b7 /compact" in footer()
 
 
 def test_helpers():

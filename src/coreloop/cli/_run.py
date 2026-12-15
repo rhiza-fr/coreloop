@@ -1,6 +1,7 @@
 """Execution modes: one-shot (-p PROMPT) and interactive REPL."""
 
 import inspect
+import json
 import os
 import re
 import shutil
@@ -395,6 +396,10 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             )
         return "\n".join(lines)
 
+    def context(agent: Agent, _arg: str) -> str:
+        """Show what fills the context: prompt, tools, messages by kind, the largest ones."""
+        return context_report(agent)
+
     def system(agent: Agent, _arg: str) -> str:
         """Show the system prompt."""
         return agent.system or "No system prompt."
@@ -406,6 +411,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         "/root": root,
         "/think": think,
         "/usage": usage,
+        "/context": context,
         "/system": system,
     }
 
@@ -437,6 +443,52 @@ def fmt_tokens(n: int) -> str:
     if k >= 10:
         return f"{round(k)}k"
     return f"{k:.1f}k"
+
+
+def context_report(agent: Agent) -> str:
+    """Where the context goes: the system prompt, the tool schemas and each kind of
+    message, and the three largest messages. Shares are estimated from sizes (4
+    characters a token), scaled to the total the server last reported."""
+    from ._tui import args_summary
+
+    calls = {tc.id: tc for m in agent.messages for tc in m.tool_calls or []}
+    schemas = [
+        {"name": t.name, "description": t.description, "parameters": t.parameters}
+        for t in agent.tools.values()
+    ]
+    kinds = {"system": "system prompt", "user": "your messages", "assistant": "replies"}
+    names = ["system prompt", "tool schemas", "your messages", "replies", "tool results"]
+    parts = dict.fromkeys(names, 0)
+    parts["tool schemas"] = len(json.dumps(schemas)) if schemas else 0
+    sizes: list[tuple[int, str]] = []
+    for m in agent.messages:
+        size = len(m.content or "") + sum(
+            len(tc.function.name) + len(tc.function.arguments) for tc in m.tool_calls or []
+        )
+        if m.role == "tool":
+            call = calls.get(m.tool_call_id or "")
+            args = args_summary(call.function.arguments, 50) if call else ""
+            label = f"{m.name or 'tool'}({args})"
+        else:
+            first = (m.content or "").strip().splitlines()[:1]
+            label = f"{kinds.get(m.role, m.role)}: {first[0][:50] if first else '(tool calls)'}"
+        parts[kinds.get(m.role, "tool results")] += size
+        sizes.append((size, label))
+    used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
+    chars = sum(parts.values())
+    scale = used / chars if used and chars else 1 / 4
+    window = agent.served_context_window
+    total = used or round(chars / 4)
+    head = f"Context: {total:,} tokens" if used else f"Context: about {total:,} tokens"
+    if window:
+        head += f" of {window:,} ({100 * total / window:.0f}%)"
+    lines = [head]
+    lines += [f"  {name:<14}{round(n * scale):>9,}" for name, n in parts.items()]
+    if largest := sorted(sizes, reverse=True)[:3]:
+        lines.append("Largest:")
+        lines += [f"  {round(n * scale):>9,}  {label}" for n, label in largest]
+    lines.append("Shares are estimated from message sizes.")
+    return "\n".join(lines)
 
 
 def _context_label(agent: Agent) -> str:
@@ -491,6 +543,7 @@ class _Repl:
         self.autosave = bool(get_config("ui.core.autosave", profile, True))
         # The file save_session() writes: the resumed or named one, else a new one.
         self.session_path: Path | None = None
+        self.resumed = False  # set by /resume; the terminal UI then shows a recap
         self._probed: tuple[str, str] | None = None
         from ._skills import skill_commands
 
@@ -547,6 +600,7 @@ class _Repl:
         agent.start(messages)
         agent.system = agent.system  # replaces the saved system prompt with the current one
         self.session_path = path
+        self.resumed = True
         return f"Resumed {len(messages)} messages from {path}"
 
     def _rename(self, _agent: Agent, arg: str) -> str:

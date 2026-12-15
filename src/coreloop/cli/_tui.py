@@ -130,7 +130,7 @@ HOTKEYS = [
     ("!!cmd", "run a shell command, output shown only"),
     ("@path", "attach a file under the root to the message"),
 ]
-_MENTION = re.compile(r"(?<![^\s(])@([^\s]+)")
+_MENTION = re.compile(r'(?<![^\s(])@(?:"([^"]+)"|([^\s"]+))')
 _MAX_ATTACH = 200_000
 _FILE_CACHE_SECONDS = 15.0
 RECAP_DELAY = 3.0  # idle seconds after a run before the recap panel is written
@@ -263,7 +263,7 @@ class ReplCompleter(Completer):
             else:
                 yield from self.ui.arg_completions(name.lower(), arg, complete_event)
             return
-        m = re.search(r"(?:^|\s)@([^\s]*)$", text)
+        m = re.search(r'(?:^|\s)@("[^"]*|[^\s"]*)$', text)
         if m:
             yield from self._mentions(m.group(1))
 
@@ -287,12 +287,13 @@ class ReplCompleter(Completer):
         return self._files
 
     def _mentions(self, word: str) -> Iterator[Completion]:
-        needle = word.lower().replace("\\", "/")
+        needle = word.lstrip('"').lower().replace("\\", "/")
         files = self._file_list()
         hits = [f for f in files if needle in f.lower()] if needle else files
         hits.sort(key=lambda f: (not f.lower().rsplit("/", 1)[-1].startswith(needle), len(f), f))
         for f in hits[:50]:
-            yield Completion(f + " ", start_position=-len(word), display=f)
+            text = f'"{f}" ' if " " in f else f + " "  # expand_mentions reads @"a b.txt"
+            yield Completion(text, start_position=-len(word), display=f)
 
 
 def list_files(root: Path) -> list[str]:
@@ -325,26 +326,59 @@ def list_files(root: Path) -> list[str]:
     return files[:_MAX_FILES]
 
 
+def approx_tokens(chars: int) -> str:
+    """A rough token count for *chars* characters of text (4 to a token): '~600 tokens'."""
+    n = max(1, round(chars / 4))
+    return f"~{n} token{'s' * (n != 1)}" if n < 1000 else f"~{fmt_tokens(n)} tokens"
+
+
+def _path_like(word: str) -> bool:
+    """Whether an ``@word`` looks like a file (a separator or an extension), not a name."""
+    return "/" in word or "\\" in word or re.search(r"\.\w", word) is not None
+
+
 def expand_mentions(text: str, root: Path) -> tuple[str, list[str]]:
-    """*text* with each ``@path`` naming a file under *root* attached at the end as a
-    ``<file>`` block; also returns the attached paths. Other ``@words`` stay as typed."""
+    """*text* with each ``@path`` (``@"a b.txt"`` for a name with spaces) naming a file
+    under *root* attached at the end as a ``<file>`` block; also returns a line per file
+    mention for the user: what was attached and roughly how many tokens it costs, or why
+    it was not attached. Other ``@words`` stay as typed, without a line."""
     blocks: list[str] = []
-    attached: list[str] = []
+    notes: list[str] = []
+    seen: set[str] = set()
     root = root.resolve()
     for m in _MENTION.finditer(text):
-        rel = m.group(1).rstrip(".,;:!?)")
+        quoted = m.group(1)
+        rel = quoted if quoted is not None else m.group(2).rstrip(".,;:!?)")
+        if rel in seen:
+            continue
+        seen.add(rel)
         path = (root / rel).resolve()
-        if rel in attached or not path.is_file() or not path.is_relative_to(root):
+        why = None
+        if not path.is_relative_to(root):
+            why = "outside the root"
+        elif path.is_dir():
+            why = "a directory"
+        elif not path.is_file():
+            why = "no such file under the root"
+        else:
+            try:
+                size = path.stat().st_size
+                with path.open("rb") as f:
+                    data = f.read(_MAX_ATTACH).decode("utf-8", errors="replace")
+            except OSError as exc:
+                why = exc.strerror or "unreadable"
+        if why is not None:
+            if quoted is not None or _path_like(rel) or path.exists():
+                notes.append(f"not attached: {rel} ({why})")
             continue
-        try:
-            data = path.read_bytes()[:_MAX_ATTACH].decode("utf-8", errors="replace")
-        except OSError:
-            continue
-        attached.append(rel)
+        note = f"attached {rel} ({approx_tokens(len(data))}"
+        if size > _MAX_ATTACH:
+            note += f", only the first {round(_MAX_ATTACH / 1024)} KB of {round(size / 1024)} KB"
+        notes.append(note + ")")
         blocks.append(f'<file path="{rel}">\n{data}\n</file>')
     if not blocks:
-        return text, []
-    return text + "\n\n" + "\n\n".join(blocks), attached
+        return text, notes
+    return text + "\n\n" + "\n\n".join(blocks), notes
 
 
 # -- controls -------------------------------------------------------------------
@@ -449,6 +483,7 @@ class ReplUI:
         self._inputs: asyncio.Queue[str | None] = asyncio.Queue()
         self._run_task: asyncio.Task[None] | None = None
         self._run_started = 0.0
+        self._ctx_before = 0  # context_used() when the run started
         self._tools: dict[str, tuple[ToolCall, float]] = {}
         self._stream = Message(role="assistant")
         self._stream_started = 0.0
@@ -853,14 +888,21 @@ class ReplUI:
         window = agent.served_context_window
         if window:
             pct = 100 * used / window
-            style = "class:footer.warn" if pct >= 80 else "class:footer"
-            segs.append((1, "r", style, f"ctx {pct:.0f}% of {fmt_tokens(window)}"))
+            text = f"ctx {pct:.0f}% of {fmt_tokens(window)}"
+            if pct >= 80:
+                segs.append((1, "r", "class:footer.warn", text + " \u00b7 /compact"))
+            else:
+                segs.append((1, "r", "class:footer", text))
         elif used:
             segs.append((1, "r", "class:footer", f"ctx {fmt_tokens(used)}"))
         if self.total.total_tokens:
             t = self.total
             text = f"\u2191{fmt_tokens(t.prompt_tokens)} \u2193{fmt_tokens(t.completion_tokens)}"
             segs.append((5, "r", "class:footer", text))
+        if self.repl.session_path is not None:
+            segs.append((7, "r", "class:footer", self.repl.session_path.stem))
+        elif not self.repl.autosave:
+            segs.append((7, "r", "class:footer", "not saved"))
         segs.append((6, "r", "class:footer", short_path(self.root)))
 
         def size(items: list[tuple[int, str, str, str]]) -> int:
@@ -1016,6 +1058,7 @@ class ReplUI:
         app_task = asyncio.create_task(self.app.run_async())
         self._ticker = asyncio.create_task(self._tick())
         _herdr.report("idle")
+        self.recap_resumed()  # core --resume
         try:
             while True:
                 await self.repl.discover()
@@ -1093,6 +1136,9 @@ class ReplUI:
             await self.prompt(str(result))
             return
         if result is not None:
+            if self.repl.resumed:
+                self.repl.resumed = False
+                self.recap_resumed()
             self.app.invalidate()
             return
         await self.prompt(text)
@@ -1107,9 +1153,9 @@ class ReplUI:
 
     async def prompt(self, text: str, *, history: list[Message] | None = None) -> None:
         """Send *text* (with @file attachments and pending !shell output) to the agent."""
-        content, attached = expand_mentions(text, self.root)
-        for rel in attached:
-            self.print(Text(f"  \u21b3 attached {rel}", style=DIM))
+        content, notes = expand_mentions(text, self.root)
+        for note in notes:
+            self.print(Text(f"  \u21b3 {note}", style=WARN if note.startswith("not ") else DIM))
         if self.pending_context:
             content = "\n\n".join([*self.pending_context, content])
             self.pending_context.clear()
@@ -1122,6 +1168,7 @@ class ReplUI:
     async def run_agent(self, messages: list[Message]) -> None:
         self.running = True
         self._run_started = self._stream_started = time.monotonic()
+        self._ctx_before = self.context_used()
         self._stream = Message(role="assistant")
         self._tools.clear()
         _herdr.report("working")
@@ -1177,17 +1224,19 @@ class ReplUI:
 
     # -- the recap panel ----------------------------------------------------------------
 
-    def _wants_recap(self) -> bool:
-        """Whether the run that just ended gets a recap: it finished, used tools, and the
-        endpoint is local."""
+    def _recap_allowed(self) -> bool:
+        """Whether the panel may be written: ``auto_recap`` is on, the endpoint is local,
+        and no message is queued."""
         from ..profiles import get_config
 
+        if self.queue or not get_config("ui.core.auto_recap", self.repl.profile, True):
+            return False
+        return is_local(self.agent.base_url)
+
+    def _wants_recap(self) -> bool:
+        """Whether the run that just ended gets a recap: it finished and used tools."""
         end = self.agent.last_run
-        if end is None or end.reason != "done" or self.queue:
-            return False
-        if not get_config("ui.core.auto_recap", self.repl.profile, True):
-            return False
-        if not is_local(self.agent.base_url):
+        if end is None or end.reason != "done" or not self._recap_allowed():
             return False
         for m in reversed(self.agent.messages):
             if m.role == "user":
@@ -1215,6 +1264,12 @@ class ReplUI:
         self.suggestion = dict(rows).get("Next", "")
         self.recap = [r for r in rows if r[0] in ("Goal", "Done", "Question", "Edited")]
         self.app.invalidate()
+
+    def recap_resumed(self) -> None:
+        """Start the panel for a conversation just resumed, the moment its context is
+        least obvious."""
+        if any(m.role == "user" for m in self.agent.messages) and self._recap_allowed():
+            self._recap_task = asyncio.create_task(self._auto_recap())
 
     def _cancel_recap(self) -> None:
         if self._recap_task is not None:
@@ -1270,6 +1325,10 @@ class ReplUI:
                 call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
             )
         )
+        chars, window = len(result.content or ""), self.agent.served_context_window
+        if window and chars / 4 >= window / 10:
+            share = f"{100 * chars / 4 / window:.0f}% of the context window"
+            self.print(Text(f"  \u21b3 large result: {approx_tokens(chars)}, {share}", style=WARN))
 
     def _commit_end(self, end: RunEnd) -> None:
         from ._run import end_note
@@ -1292,6 +1351,8 @@ class ReplUI:
             parts.append(f"\u2193{fmt_tokens(end.usage.completion_tokens)}")
             if seconds > 0:
                 parts.append(f"{end.usage.completion_tokens / seconds:.0f} tok/s")
+        if (added := self.context_used() - self._ctx_before) > 0:
+            parts.append(f"+{fmt_tokens(added)} ctx")
         self.print(Text("  " + " \u00b7 ".join(parts), style="#4b5263"))
 
     def report_error(self, exc: BaseException) -> None:
