@@ -17,7 +17,7 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from coreloop.cli import _run, _tui
+from coreloop.cli import _complete, _files, _render, _run, _tui, _ui_commands, _widgets
 from coreloop.types import Message, Usage
 
 _Agent = FakeAgent
@@ -87,7 +87,7 @@ def test_completions(tmp_path: Path):
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         ui = _ui(agent)
         ui.models = ["m1", "m2", "other"]
-        completer = _tui.ReplCompleter(ui)
+        completer = _complete.ReplCompleter(ui)
 
         def complete(text: str) -> list[str]:
             doc = Document(text, len(text))
@@ -109,15 +109,15 @@ def test_completions(tmp_path: Path):
 
 def test_expand_mentions(tmp_path: Path):
     (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
-    text, notes = _tui.expand_mentions("see @a.txt, and mail me@x.com or @missing", tmp_path)
+    text, notes = _files.expand_mentions("see @a.txt, and mail me@x.com or @missing", tmp_path)
     assert notes == ["attached a.txt (~1 token)"]  # @missing is not path-like: no note
     assert text.endswith('<file path="a.txt">\nalpha\n</file>')
     outside = tmp_path.parent / "outside.txt"
     outside.write_text("no", encoding="utf-8")
-    text, notes = _tui.expand_mentions("@../outside.txt", tmp_path)
+    text, notes = _files.expand_mentions("@../outside.txt", tmp_path)
     assert "<file" not in text and notes == ["not attached: ../outside.txt (outside the root)"]
     (tmp_path / "big.log").write_text("y" * 300_000, encoding="utf-8")
-    text, notes = _tui.expand_mentions("@big.log", tmp_path)
+    text, notes = _files.expand_mentions("@big.log", tmp_path)
     assert notes == ["attached big.log (~49k tokens, only the first 195 KB of 293 KB)"]
     assert text.count("y") == 200_000
 
@@ -156,11 +156,11 @@ def test_footer_names_the_session_and_suggests_compact(tmp_path: Path):
 
 
 def test_helpers():
-    assert _tui.fmt_tokens(950) == "0.9k"
-    assert _tui.fmt_tokens(32768) == "32k"
-    assert _tui.args_summary('{"path": "x", "n": 3}') == "path=x, n=3"
-    assert _tui.args_summary("not json") == "not json"
-    assert _tui.command_hint("/model", "Show or switch: /model <name>.") == "<name>"
+    assert _run.fmt_tokens(950) == "0.9k"
+    assert _run.fmt_tokens(32768) == "32k"
+    assert _render.args_summary('{"path": "x", "n": 3}') == "path=x, n=3"
+    assert _render.args_summary("not json") == "not json"
+    assert _complete.command_hint("/model", "Show or switch: /model <name>.") == "<name>"
 
 
 @pytest.mark.scenario
@@ -214,7 +214,7 @@ def _asking_ui(agent: Any, commands: dict[str, Any]) -> _tui.ReplUI:
 @pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_a_question_card_takes_a_choice_or_a_typed_reply(tmp_path: Path):
-    answers: list[_tui.Answer | None] = []
+    answers: list[_widgets.Answer | None] = []
     choices = [("y", "yes"), ("a", "always"), ("n", "no")]
 
     async def ask(_agent: Any, _arg: str) -> str:
@@ -234,9 +234,9 @@ async def test_a_question_card_takes_a_choice_or_a_typed_reply(tmp_path: Path):
             ],
         )
     assert answers == [
-        _tui.Answer("a"),
-        _tui.Answer("reply", "no, use b"),
-        _tui.Answer("n"),
+        _widgets.Answer("a"),
+        _widgets.Answer("reply", "no, use b"),
+        _widgets.Answer("n"),
         None,
     ]
     assert ui.buffer.text == ""  # the reply left nothing in the editor
@@ -245,7 +245,7 @@ async def test_a_question_card_takes_a_choice_or_a_typed_reply(tmp_path: Path):
 @pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_questions_asked_together_are_shown_one_at_a_time(tmp_path: Path):
-    answers: list[_tui.Answer | None] = []
+    answers: list[_widgets.Answer | None] = []
     shown: list[str] = []
 
     async def one(text: str) -> None:
@@ -262,7 +262,7 @@ async def test_questions_asked_together_are_shown_one_at_a_time(tmp_path: Path):
         ui = _asking_ui(_Agent(tmp_path, _reply), {"/two": two})
         await _drive(ui, inp, ["/two\r", 0.1, "y", 0.1, "n"])
     assert shown == ["First?"]
-    assert answers == [_tui.Answer("y"), _tui.Answer("n")]
+    assert answers == [_widgets.Answer("y"), _widgets.Answer("n")]
 
 
 @pytest.mark.asyncio
@@ -277,7 +277,7 @@ async def test_compact_keeps_history_when_it_fails_or_is_interrupted(
     agent.llm_timeout = None  # type: ignore[attr-defined]
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         ui = _ui(agent)
-        compact = _tui.ui_commands(ui)["/compact"]
+        compact = _ui_commands.ui_commands(ui)["/compact"]
 
         async def empty(*_a: Any, **_k: Any) -> Message:
             return Message(role="assistant", content="  ")
@@ -390,4 +390,4 @@ def test_list_files_skips_heavy_dirs_even_when_not_gitignored(tmp_path: Path):
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "dep.js").write_text("", encoding="utf-8")
     (tmp_path / "app.py").write_text("", encoding="utf-8")
-    assert _tui.list_files(tmp_path) == ["app.py"]
+    assert _files.list_files(tmp_path) == ["app.py"]

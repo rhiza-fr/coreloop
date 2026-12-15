@@ -519,7 +519,7 @@ def context_report(agent: Agent) -> str:
     """Where the context goes: the system prompt, the tool schemas and each kind of
     message, and the three largest messages. Shares are estimated from sizes (4
     characters a token), scaled to the total the server last reported."""
-    from ._tui import args_summary
+    from ._render import args_summary
 
     calls = {tc.id: tc for m in agent.messages for tc in m.tool_calls or []}
     schemas = [
@@ -921,7 +921,8 @@ async def repl(
     state.session_path = session
     try:
         if sys.stdin.isatty() and sys.stdout.isatty():
-            from ._tui import ReplUI, ui_commands
+            from ._tui import ReplUI
+            from ._ui_commands import ui_commands
 
             if fullscreen is None:
                 fullscreen = bool(get_config("ui.core.fullscreen", profile, False))
