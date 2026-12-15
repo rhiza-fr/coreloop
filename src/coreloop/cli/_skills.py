@@ -234,6 +234,7 @@ class SelfFiles(AgentHooks):
         self.skills = (home_dir() / "skills").resolve()
         self.package = BUNDLED.parent
         self._before: dict[str, str | None] = {}  # the config before a write, by call id
+        self.agents = self._agents() or {}  # [config.agents] as last loaded
 
     @property
     def roots(self) -> "Roots":
@@ -302,9 +303,65 @@ class SelfFiles(AgentHooks):
             old = {}
         if _secrets(data, _config.is_secret) - _secrets(old, _config.is_secret):
             return put_back("it has a literal secret. Write {{ENV_VAR}} references instead.")
+        try:
+            agents = self._reload_agents()
+        except (TypeError, ValueError) as exc:
+            return put_back(f"{exc}.")
         profiles._load_config.cache_clear()
         return (
-            f"{result}\nThe config is valid. It applies from the next start, or now with /profile."
+            f"{result}\nThe config is valid. It applies from the next start, or now with "
+            f"/profile.{agents}"
+        )
+
+    def _profile(self) -> dict[str, Any] | None:
+        """The session's profile as the config file now merges it, or None."""
+        from .. import profiles
+
+        name = self.repl.profile_name or profiles.default_profile_name(self.config)
+        profiles._load_config.cache_clear()
+        try:
+            return profiles.load_profile(name, config_path=self.config)
+        except (KeyError, FileNotFoundError, tomllib.TOMLDecodeError):
+            return None
+
+    def _agents(self) -> dict[str, Any] | None:
+        profile = self._profile()
+        return None if profile is None else dict(profile["config"].get("agents") or {})
+
+    def _reload_agents(self) -> str:
+        """Rebuild the subagent tools whose ``[config.agents]`` table changed; raises
+        for a bad table. Returns a note for the model, or ""."""
+        from ..subagents import check_spec, make_subagent_tool
+
+        profile = self._profile()
+        if profile is None:
+            return ""
+        new = dict(profile["config"].get("agents") or {})
+        changed = sorted(
+            n for n in self.agents.keys() | new.keys() if self.agents.get(n) != new.get(n)
+        )
+        for name in changed:
+            if name in new:
+                check_spec(name, new[name])
+        agent = self.repl.agent
+        for name in changed:
+            if name in new:
+                agent.add_tools(make_subagent_tool(name, new[name], profile))
+            else:
+                agent.tools.pop(name, None)
+        self.agents = new
+        if isinstance(self.repl.profile, dict):  # so /root and skills can rebuild them
+            config = {**self.repl.profile.get("config", {}), "agents": new}
+            self.repl.profile = {**self.repl.profile, "config": config}
+        if not changed:
+            return ""
+        added = [n for n in changed if n in new]
+        removed = [n for n in changed if n not in new]
+        note = f" Subagent tools for this session: {', '.join(added)}." if added else ""
+        if removed:
+            note += f" Removed: {', '.join(removed)}."
+        return note + (
+            " To have one at every start, add its name to a profile's tools." if added else ""
         )
 
     def _load_skill(self, path: Path) -> str:

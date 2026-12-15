@@ -17,13 +17,19 @@ The child works in the caller's root, writes to the caller's trace sink (so a fr
 end sees its events, tagged with ``depth``), and is linked to the caller like an
 ``Agent.as_tool()`` child. Its own ``permissions`` replace the caller's rules, but
 the caller's ``deny`` rules still apply.
+
+The built-in ``spawn`` tool (``make_spawn_tool``) lets the model design a one-off
+child in the call instead: a name, the task, and optionally some of its own tools, a
+system prompt, a profile name from the config and extra deny rules.
 """
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .hooks import AgentHooks, MaxTurnsHook
 from .permissions import Permissions
+from .profiles import get_config, profile_names
 from .tool_registry import RunContext, ToolInfo
 from .types import Message, ToolResult
 
@@ -151,3 +157,95 @@ def _prepare(spec: dict[str, Any], task: str, parent: "Agent") -> list[Message]:
         parts.append(f'<file path="{name}">\n{text}\n</file>')
     body = "\n\n".join(parts)
     return [Message(role="user", content=f"Context:\n\n{body}\n\nTask: {task}")]
+
+
+def make_spawn_tool(settings: dict[str, Any] | None = None) -> ToolInfo:
+    """The ``spawn`` tool: the model designs a subagent in the call.
+
+    Guardrails: ``tools`` must be a subset of the caller's tools (default: all of
+    them); ``profile`` must name a profile in the config, never an endpoint; the
+    caller's permissions always apply and the call can only add ``deny`` rules; the
+    depth limit of ``delegate()`` holds. At most ``[config.tool.spawn] max_parallel``
+    (default 4) children of one agent run at once; further calls wait. *settings* is
+    the caller's merged profile.
+    """
+    limit = int(get_config("tool.spawn.max_parallel", settings, 4) if settings else 4)
+    slots: dict[int, asyncio.Semaphore] = {}  # by id() of the calling agent
+
+    async def run(
+        name: str,
+        task: str,
+        ctx: RunContext,
+        tools: list[str] | None = None,
+        system: str | None = None,
+        profile: str | None = None,
+        deny: list[str] | None = None,
+    ) -> ToolResult:
+        from .agent import delegate
+
+        parent = ctx.agent
+        if missing := [t for t in tools or [] if t not in parent.tools]:
+            return _refuse(
+                f"spawn can only give tools you have ({', '.join(parent.tools)}), "
+                f"not {', '.join(missing)}."
+            )
+        if profile and profile not in (known := profile_names()):
+            return _refuse(f"spawn takes a profile name ({', '.join(known)}), not {profile!r}.")
+        chosen = tools if tools is not None else list(parent.tools)
+        spec = {"tools": [parent.tools[t] for t in chosen], "system": system, "profile": profile}
+        slot = slots.setdefault(id(parent), asyncio.Semaphore(limit))
+        async with slot:
+            child = _build(spec, parent, settings)
+            return await delegate(child, task, ctx, hooks=lambda caller: _spawn_hooks(deny, caller))
+
+    def string_list(text: str) -> dict[str, Any]:
+        return {"type": "array", "items": {"type": "string"}, "description": text}
+
+    return ToolInfo(
+        name="spawn",
+        description=(
+            "Hand a self-contained task to a new subagent you design, and get its final "
+            "reply. It does not see this conversation, so the task must say everything it "
+            "needs. Give it only the tools it needs."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "A short name, such as auditor."},
+                "task": {"type": "string", "description": "The task, standing on its own."},
+                "tools": string_list("Some of your own tools (default: all of them)."),
+                "system": {
+                    "type": "string",
+                    "description": "Its system prompt (default: one for its tools).",
+                },
+                "profile": {
+                    "type": "string",
+                    "description": "A profile name from the config, for another model "
+                    "(default: yours).",
+                },
+                "deny": string_list(
+                    'Permission rules it may not use, such as "bash" or "edit:src/*".'
+                ),
+            },
+            "required": ["name", "task"],
+            "additionalProperties": False,
+        },
+        fn=run,
+        context_param="ctx",
+    )
+
+
+def _refuse(text: str) -> ToolResult:
+    return ToolResult(content=f"Error: {text}", is_error=True)
+
+
+def _spawn_hooks(deny: list[str] | None, parent: "Agent") -> list[AgentHooks]:
+    inherited = Permissions.of(parent)
+    if not deny:
+        return [inherited] if inherited is not None else []
+    own = Permissions(
+        default=inherited.default if inherited else "allow",
+        asker=inherited.asker if inherited else None,
+    )
+    own.rules = [*(inherited.rules if inherited else []), *(("deny", r) for r in deny)]
+    return [own]

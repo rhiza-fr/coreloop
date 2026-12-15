@@ -85,7 +85,7 @@ class Subagents:
     def track(self, event: Event) -> None:
         if isinstance(event, RunStart):
             parent = self.calls.get(event.parent_call_id or "")
-            self.runs[event.run_id] = parent.function.name if parent else "subagent"
+            self.runs[event.run_id] = _subagent_label(parent) if parent else "subagent"
         elif isinstance(event, ToolStart):
             self.note(event.call)
             self.owners[event.call.id] = self.name(event)
@@ -106,6 +106,18 @@ class Subagents:
             task = ""
         lines = str(task).strip().splitlines()
         return lines[0] if lines else ""
+
+
+def _subagent_label(call: ToolCall) -> str:
+    """The tool name, or for ``spawn`` the name the model gave the child."""
+    if call.function.name == "spawn":
+        try:
+            name = json.loads(call.function.arguments).get("name")
+        except (ValueError, AttributeError):
+            name = None
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return call.function.name
 
 
 _console = Console(theme=MARKDOWN)

@@ -318,8 +318,8 @@ there before enabling `bash` or `python`: neither is a sandbox.
 [MCP servers](tools.md#mcp-servers) listed in `[config.mcp.servers]` are connected at start
 and all their tools are added without `--tools`.
 
-Subagents declared in `[config.agents.<name>]` and named in `tools` (see
-[tools.md](tools.md#subagents)) show their work under the call that started them: a
+Subagents declared in `[config.agents.<name>]` and named in `tools`, and children of the
+`spawn` tool (see [tools.md](tools.md#subagents)), show their work under the call that started them: a
 `▸ name task` line, then each of their tool calls indented, live while they run. A
 permission card for a subagent's call names it: `Allow read src/x.py (for explore)?`.
 

@@ -37,12 +37,15 @@ start), `llm_extra_body` (merged into each request, e.g. `{reasoning_effort = "l
 `trace`, `system_nonce`.
 
 Built-in tools: `read`, `ls`, `grep` (read-only), `edit`, `write`, `bash`, `python`
-(code mode), `web_search`, `web_fetch`. Settings live under `[config]` (global) or
+(code mode), `web_search`, `web_fetch`, `ask_user`, `spawn` (one-off subagents). Settings live under `[config]` (global) or
 `[profiles.<name>.config]`: `config.tool.read.max_lines`, `config.tool.bash.default_timeout`,
 `config.tool.web_search.url`, `config.ui.core.max_turns` (0 = no limit),
 `config.ui.core.tool_result_preview`, `config.ui.core.fullscreen` (true/false),
 `config.ui.core.auto_recap` (true/false),
-`config.mcp.servers.<name>` (`command`/`args` or `url`) for MCP servers.
+`config.mcp.servers.<name>` (`command`/`args` or `url`) for MCP servers,
+`config.agents.<name>` for a subagent tool (`description` required; `profile`, `tools`,
+`system`, `context`, `permissions`, `max_turns`, `timeout`): saving one enables its tool
+for this session; add its name to a profile's `tools` to have it at every start.
 
 ## Plugins (Python)
 

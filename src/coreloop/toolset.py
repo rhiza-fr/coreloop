@@ -17,7 +17,7 @@ from .tool_registry import ToolInfo, get_tool
 
 FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user"}
+BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user", "spawn"}
 
 # make_tools() keyword -> [config] key. Only keys present in the profile are passed,
 # so the factory defaults apply otherwise.
@@ -42,6 +42,8 @@ _TOOL_RULES = {
     "edit": "Use edit for small changes to long files. old_text must match the file exactly, "
     "including indentation, and appear exactly once.",
     "bash": "Use bash to run code and tests and check your work.",
+    "spawn": "Use spawn for a self-contained side task, or several at once; its task must "
+    "say everything it needs, since it does not see this conversation.",
     "ask_user": "When you cannot go on without the user's decision, ask with ask_user. "
     "Otherwise do not stop to ask.",
 }
@@ -104,6 +106,10 @@ def build_tools(
         from .tools.ask import make_ask_tool
 
         built["ask_user"] = make_ask_tool()
+    if "spawn" in names:
+        from .subagents import make_spawn_tool
+
+        built["spawn"] = make_spawn_tool(profile)
     if "python" in names:
         from .tools.code import make_code_tool
 

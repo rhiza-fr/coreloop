@@ -223,6 +223,33 @@ async def test_self_config_edits_are_checked(home: Path, tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_self_config_edits_reload_subagent_tools(home: Path, tmp_path: Path):
+    s = _Self(tmp_path)
+    await s.start()
+    config = Path(_skills._config_file()).resolve()
+    base = config.read_text(encoding="utf-8")
+    table = '\n[config.agents.auditor]\ndescription = "Audit things"\n'
+
+    out = await s.call("write", path=str(config), content=base + table)
+    assert not out.is_error and "auditor" in out.content, out
+    assert s.agent.tools["auditor"].description == "Audit things"
+
+    out = await s.call("edit", path=str(config), old_text="Audit things", new_text="Audit more")
+    assert "auditor" in out.content and s.agent.tools["auditor"].description == "Audit more"
+
+    before = config.read_text(encoding="utf-8")
+    bad = await s.call(
+        "edit", path=str(config), old_text='description = "Audit more"', new_text="max_turns = 3"
+    )
+    assert bad.is_error and "description" in bad.content
+    assert config.read_text(encoding="utf-8") == before
+    assert s.agent.tools["auditor"].description == "Audit more"
+
+    out = await s.call("write", path=str(config), content=base)
+    assert "auditor" in out.content and "auditor" not in s.agent.tools
+
+
+@pytest.mark.asyncio
 async def test_self_writes_and_loads_a_plugin(home: Path, tmp_path: Path):
     s = _Self(tmp_path)
     await s.start()

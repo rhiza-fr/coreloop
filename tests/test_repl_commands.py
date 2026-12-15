@@ -88,7 +88,7 @@ async def test_tools_lists_enabled_tools(
     out = capsys.readouterr().out
     assert "  read: " in out
     assert "  ls: " in out
-    assert "Available (enable with --tools): ask_user, bash, edit, grep, python, web_fetch," in out
+    assert "Available (enable with --tools): ask_user, bash, edit, grep, python, spawn," in out
 
 
 @pytest.mark.asyncio

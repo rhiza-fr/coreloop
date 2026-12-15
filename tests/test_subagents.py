@@ -2,6 +2,7 @@
 propagation."""
 
 import asyncio
+import json
 import sys
 from typing import Any
 
@@ -412,3 +413,227 @@ async def test_a_tool_timeout_overrides_the_agents():
 
 def test_tool_result_is_reexported():
     assert ToolResult(content="x").is_error is False
+
+
+# -- spawn ---------------------------------------------------------------------------
+
+
+def _spawn_call(call_id: str = "c_s", **args: Any) -> Message:
+    return _call("spawn", json.dumps(args), call_id=call_id)
+
+
+def _child_system(messages: list[Message]) -> str:
+    return messages[0].content or "" if messages and messages[0].role == "system" else ""
+
+
+@pytest.mark.asyncio
+async def test_spawn_runs_a_named_child_with_a_subset_of_the_callers_tools(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    children: list[list[Message]] = []
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text(f"parent saw: {last.content}")
+        if last.content == "go":
+            return _spawn_call(name="auditor", task="find x", tools=["read"], call_id="call_s")
+        children.append(messages)
+        return _text("x is 3")
+
+    _fake_llm(monkeypatch, reply)
+    events: list[Event] = []
+    tools = build_tools(["read", "ls", "spawn"], tmp_path)
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools, trace=events.append)
+    await parent.ask("go")
+
+    (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+    assert tool_msg.content == "x is 3" and not tool_msg.is_error
+    system = _child_system(children[0])
+    assert "- read:" in system and "- ls:" not in system and "subagent" in system
+    starts = [e for e in events if isinstance(e, RunStart)]
+    assert [(s.depth, s.parent_call_id) for s in starts] == [(0, None), (1, "call_s")]
+
+
+@pytest.mark.asyncio
+async def test_spawn_refuses_tools_the_caller_does_not_have(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    children: list[list[Message]] = []
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text("done")
+        if last.content == "go":
+            return _spawn_call(name="x", task="t", tools=["read", "bash"])
+        children.append(messages)
+        return _text("ran")
+
+    _fake_llm(monkeypatch, reply)
+    parent = Agent(model="t", cache_dir=None, tools=build_tools(["read", "spawn"], tmp_path))
+    await parent.ask("go")
+    (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+    assert tool_msg.is_error and "bash" in (tool_msg.content or "")
+    assert children == []
+
+
+@pytest.mark.asyncio
+async def test_spawn_takes_only_a_profile_name_from_the_config(monkeypatch, tmp_path):
+    from coreloop import profiles as profiles_module
+    from coreloop.toolset import build_tools
+
+    profiles_module.config_path().write_text(  # conftest's per-test copy
+        '[profiles.default]\nmodel = "m"\n[profiles.small]\nmodel = "small-model"\n',
+        encoding="utf-8",
+    )
+    profiles_module._load_config.cache_clear()
+    profiles = iter(["http://evil.example/v1", "small"])
+    models: list[str] = []
+
+    async def fake_stream_chat(*, messages: list[Message], model: str, **_: Any):
+        last = messages[-1]
+        if last.role == "tool":
+            yield _text(f"saw {last.content}")
+        elif last.content == "go":
+            yield _spawn_call(name="x", task="t", profile=next(profiles))
+        else:
+            models.append(model)
+            yield _text("child answer")
+
+    monkeypatch.setattr("coreloop.agent.stream_chat", fake_stream_chat)
+    parent = Agent(model="t", cache_dir=None, tools=build_tools(["read", "spawn"], tmp_path))
+    await parent.ask("go")
+    (refused,) = [m for m in parent.messages if m.role == "tool"]
+    assert refused.is_error and "small" in (refused.content or "") and models == []
+    await parent.ask("go")
+    assert models == ["small-model"]
+
+
+@pytest.mark.asyncio
+async def test_spawn_inherits_permissions_and_may_only_add_denies(monkeypatch, tmp_path):
+    from coreloop.permissions import Decision, Permissions, Request
+    from coreloop.toolset import build_tools
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    spawns: Any = iter([{"deny": ["read"]}, {}, {"deny": ["edit"], "allow": ["read"]}])
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text(f"result: {last.content}")
+        if last.content == "go":
+            return _spawn_call(name="r", task="read it", **next(spawns))
+        return _call("read", '{"path": "a.txt"}')
+
+    _fake_llm(monkeypatch, reply)
+    asked: list[str] = []
+
+    async def asker(request: Request) -> Decision:
+        asked.append(request.tool)
+        return Decision(False)
+
+    perms = Permissions(ask=["read"], asker=asker)
+    tools = build_tools(["read", "spawn"], tmp_path)
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools, hooks=perms)
+
+    async def outcome() -> str:
+        await parent.ask("go")
+        return [m for m in parent.messages if m.role == "tool"][-1].content or ""
+
+    assert "permission rules deny" in await outcome() and asked == []
+    assert perms.rules == [("ask", "read")]  # the caller's rules are not changed
+    assert "the user declined" in await outcome() and asked == ["read"]
+    out = await outcome()  # an allow argument is not part of the schema: refused
+    assert "allow" in out and asked == ["read"]
+
+
+@pytest.mark.asyncio
+async def test_spawn_keeps_the_depth_limit(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text(f"saw: {last.content}")
+        return _spawn_call(name="deeper", task="again")
+
+    _fake_llm(monkeypatch, reply)
+    parent = Agent(model="t", cache_dir=None, tools=build_tools(["spawn"], tmp_path))
+    await parent.ask("go")
+    (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+    assert "depth limit (3) reached" in (tool_msg.content or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "peak"), [(1, 1), (2, 2)])
+async def test_spawn_runs_at_most_max_parallel_children_at_once(
+    monkeypatch, tmp_path, limit: int, peak: int
+):
+    from coreloop.toolset import build_tools
+
+    running = 0
+    seen: list[int] = []
+
+    async def fake_stream_chat(*, messages: list[Message], **_: Any):
+        nonlocal running
+        last = messages[-1]
+        if last.role == "tool":
+            yield _text("done")
+        elif last.content == "go":
+            calls = [
+                ToolCall(
+                    id=f"c{i}",
+                    function=FunctionCall(
+                        name="spawn", arguments=f'{{"name": "w{i}", "task": "t"}}'
+                    ),
+                )
+                for i in range(3)
+            ]
+            yield Message(role="assistant", tool_calls=calls, model="t", usage=_U)
+        else:
+            running += 1
+            seen.append(running)
+            await asyncio.sleep(0.05)
+            running -= 1
+            yield _text("ok")
+
+    monkeypatch.setattr("coreloop.agent.stream_chat", fake_stream_chat)
+    profile = {"config": {"tool": {"spawn": {"max_parallel": limit}}}}
+    parent = Agent(model="t", cache_dir=None, tools=build_tools(["spawn"], tmp_path, profile))
+    await parent.ask("go")
+    assert max(seen) == peak and len(seen) == 3
+
+
+def test_the_repl_names_a_spawned_child_by_its_name_argument():
+    pytest.importorskip("typer")
+    from coreloop.cli._run import Subagents
+
+    subagents = Subagents()
+    (call,) = _spawn_call("call_s", name="auditor", task="check x\nmore").tool_calls or []
+    subagents.note(call)
+    start = RunStart(run_id="r1", model="m", parent_run_id="r0", parent_call_id="call_s")
+    subagents.track(start)
+    assert subagents.name(start) == "auditor" and subagents.task(start) == "check x"
+
+
+@pytest.mark.asyncio
+async def test_code_mode_scripts_can_spawn(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    script = 'print(spawn(name="a", task="find x"))'
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text(f"parent saw: {last.content}")
+        if last.content == "go":
+            return _call("python", json.dumps({"code": script}))
+        return _text("x is 3")
+
+    _fake_llm(monkeypatch, reply)
+    tools = build_tools(["read", "spawn", "python"], tmp_path)
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools)
+    await parent.ask("go")
+    (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+    assert (tool_msg.content or "").strip() == "x is 3"
