@@ -311,6 +311,23 @@ there before enabling `bash` or `python`: neither is a sandbox.
 [MCP servers](tools.md#mcp-servers) listed in `[config.mcp.servers]` are connected at start
 and all their tools are added without `--tools`.
 
+Tools run without asking unless `[config.permissions]` says otherwise:
+
+```toml
+[config.permissions]
+ask = ["edit", "write", "bash"]       # show the change and ask first
+allow = ["edit:docs/*"]               # a path glob is more specific than a bare tool name
+deny = ["*:~/.ssh/*"]                 # never, whatever else matches
+default = "allow"                     # calls no rule matches
+```
+
+The REPL shows what the call would do (the diff of an edit, the content of a write, the
+command) and asks in a card: `y` runs it, `a` runs it and allows that tool on that path
+for the rest of the session, `n` declines, and Tab lets you tell the model what to do
+instead. With `-p` nobody can answer, so a call that would ask is declined. The rules
+(see [Permissions](library.md#permissions)) choose what to ask about; they do not make
+`bash` or `python` a sandbox.
+
 ## Output, traces and logs
 
 - `-p` prints only the final answer, so `core` composes in shell pipelines.

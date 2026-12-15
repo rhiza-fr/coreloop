@@ -20,6 +20,7 @@ from .events import (
     read_trace,
 )
 from .hooks import AgentHooks, Deny, HookChain, HookError, MaxTurnsHook, Rewrite, ToolDecision
+from .permissions import Permissions
 from .profiles import get_config, load_profile, resolve_profile
 from .structured import to_strict_schema
 from .tool_registry import RunContext, ToolInfo, clear_registry, get_tool, list_tools, tool
@@ -60,6 +61,7 @@ __all__ = [
     "LLMEnd",
     "MaxTurnsHook",
     "Message",
+    "Permissions",
     "Rewrite",
     "Role",
     "RunContext",

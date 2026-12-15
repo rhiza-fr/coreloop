@@ -21,7 +21,7 @@ The `core` CLI is built from these pieces; see [cli.md](cli.md). Built-in tools 
 - [Quick start](#quick-start)
 - [`Agent`](#agent) · [Driving the loop yourself](#driving-the-loop-yourself)
 - [Custom tools](#custom-tools)
-- [Hooks](#hooks)
+- [Hooks](#hooks) · [Permissions](#permissions)
 - [Events and tracing](#events-and-tracing)
 - [Subagents](#subagents)
 - [Structured output](#structured-output)
@@ -298,6 +298,46 @@ API; use it to tag messages (`pinned`, `source`) for such policies.
 
 `MaxTurnsHook(n)` calls `agent.stop("max_turns")` after `n` turns; the counter resets on each
 `run()`, so it enforces a per-run limit, not a lifetime one.
+
+### Permissions
+
+`Permissions` is a hook that allows, asks about or denies each tool call by tool name and
+path:
+
+```python
+from coreloop import Agent, Permissions
+from coreloop.permissions import Decision, Request
+
+
+async def asker(request: Request) -> Decision:
+    answer = input(f"Allow {request.tool} {request.path or ''}? [y/a/n] ")
+    return Decision(answer in ("y", "a"), always=answer == "a")
+
+
+perms = Permissions(
+    allow=["edit:docs/*"],
+    ask=["edit", "write", "bash"],
+    deny=["*:~/.ssh/*"],
+    asker=asker,
+)
+agent = Agent(model="qwen3.5:9b", tools=["read", "edit", "write", "bash"], hooks=perms)
+```
+
+A rule is a tool name (`*` and `?` work as in file names), optionally followed by `:` and
+a path glob. The path of a call is its `path` argument (`workdir` for `bash`), resolved
+against the agent's root; a relative or `~` path in a rule is expanded the same way, and `*`
+also matches `/`. A rule with a path never matches a call without one.
+
+Any matching `deny` rule denies the call. Otherwise the most specific matching `allow` or
+`ask` rule decides (an exact path beats a glob, a glob beats a bare tool name; on a tie,
+`ask` wins), and with no match, `default` (`"allow"`) does. To ask, the hook awaits
+`asker(Request)`; the `Decision` allows the call, allows it for the rest of the session
+(`always=True` adds an exact `allow` rule), or denies it with a `reason` that the model
+reads. With no asker, a call that needs asking is denied. `perms.add("ask", rule)` adds a
+rule later; `Permissions.of(agent)` finds the hook in an agent's hooks.
+
+Rules decide what to ask about; they are not a sandbox. `bash` and `python` can reach any
+file whatever their path argument says.
 
 ## Events and tracing
 

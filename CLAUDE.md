@@ -38,6 +38,7 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 - `_tool_execution.py`: `exec_tool()` runs hooks, validates arguments, injects `RunContext`, applies the timeout; always returns a `ToolResult`.
 - `agent.py`: `Agent`, the loop. `events()` is `start()` plus `step()` until done; `run()` reduces events to messages. Also `fork`/`as_tool` subagents, `stop`/`abort`, `from_config`/`from_profile`.
 - `events.py`: typed run events and `JsonlTrace`.
+- `permissions.py`: `Permissions`, the hook that allows, asks or denies tool calls by `tool[:path-glob]` rules; the front end supplies the `asker`. Not a sandbox.
 - `hooks.py`: `AgentHooks`, `HookChain`, `MaxTurnsHook`. Hook exceptions are swallowed except `HookError` and `critical` hooks; a failing `on_before_tool` denies (fail-closed).
 - `complete.py` / `structured.py`: one-shot `complete()` with optional validated schema output.
 - `_cache.py`: opt-in disk cache keyed by a SHA-256 of the request.

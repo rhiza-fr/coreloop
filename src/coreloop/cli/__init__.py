@@ -15,6 +15,7 @@ except ImportError:
 from .. import __version__
 from .._logging import setup_logging
 from ..agent import Agent
+from ..permissions import Permissions
 from ..profiles import (
     default_profile_name,
     get_config,
@@ -366,7 +367,10 @@ def main(
             if tools_opt is not None
             else None
         )
-        agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
+        permissions = Permissions.from_config(get_config("permissions", raw))
+        agent = Agent.from_config(
+            agent_cfg, hooks=[turn_limit(max_turns), permissions], tools=built_tools
+        )
 
     session_path = None
     if resume is not None:

@@ -204,7 +204,7 @@ async def test_only_y_approves_a_confirmation(tmp_path: Path):
 
 
 def _asking_ui(agent: Any, commands: dict[str, Any]) -> _tui.ReplUI:
-    repl = _run._Repl(cast("Any", agent), profile=None, commands=commands, header=None)
+    repl = _run._Repl(agent, profile=None, commands=commands, header=None)
     ui = _tui.ReplUI(repl, fullscreen=True, history=InMemoryHistory())
     repl.ui = ui
     return ui
@@ -347,3 +347,38 @@ def test_history_file_lives_in_coreloop_home(tmp_path: Path, monkeypatch: pytest
     blocker.write_text("", encoding="utf-8")
     monkeypatch.setenv("CORELOOP_HOME", str(blocker / "home"))  # cannot be created
     assert isinstance(_tui.ReplUI._history(), InMemoryHistory)
+
+
+@pytest.mark.scenario
+@pytest.mark.asyncio
+async def test_a_permission_card_shows_the_change_and_maps_the_answer(tmp_path: Path):
+    from coreloop.permissions import Decision, Request
+
+    decisions: list[Decision] = []
+    request = Request(
+        "edit", {"path": "a.py", "old_text": "x = 1", "new_text": "x = 2"}, tmp_path / "a.py"
+    )
+
+    async def perm(_agent: Any, _arg: str) -> str:
+        decisions.append(await ui.ask_permission(request))
+        return "asked"
+
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        ui = _asking_ui(_Agent(tmp_path, _reply), {"/perm": perm})
+        await _drive(
+            ui,
+            inp,
+            [
+                *["/perm\r", 0.1, "y", "/perm\r", 0.1, "a", "/perm\r", 0.1, "n"],
+                *["/perm\r", 0.1, "\t", "edit b.py instead\r", "/perm\r", 0.1, "\x1b", 0.6],
+            ],
+        )
+    assert decisions == [
+        Decision(True),
+        Decision(True, always=True),
+        Decision(False),
+        Decision(False, reason="edit b.py instead"),
+        Decision(False),
+    ]
+    text = _text(ui)
+    assert "-x = 1" in text and "+x = 2" in text

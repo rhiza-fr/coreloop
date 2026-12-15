@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import io
 import json
 import logging
@@ -62,11 +63,13 @@ from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
+from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
 from .. import __version__
 from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
+from ..permissions import Decision, Permissions, Request
 from ..profiles import home_dir
 from ..types import Message, ToolCall, Usage
 from . import _herdr
@@ -135,6 +138,27 @@ def short_path(path: str | Path) -> str:
     except ValueError:
         return str(p)
     return "~" if rel == Path() else str(Path("~") / rel)
+
+
+def permission_preview(request: Request, max_lines: int = 40) -> RenderableType:
+    """What a call that asks permission would do: the diff of an edit, the content of a
+    write, the command of bash, else its arguments."""
+    args = request.args
+    if request.tool == "edit" and {"old_text", "new_text"} <= args.keys():
+        old, new = str(args["old_text"]).splitlines(), str(args["new_text"]).splitlines()
+        text = "\n".join(difflib.unified_diff(old, new, lineterm="", n=2))
+        lexer = "diff"
+    elif request.tool == "write" and "content" in args:
+        text = str(args["content"])
+        lexer = Syntax.guess_lexer(str(request.path or ""), text)
+    elif request.tool == "bash" and "command" in args:
+        text, lexer = str(args["command"]), "bash"
+    else:
+        text, lexer = json.dumps(args, indent=2, ensure_ascii=False), "json"
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = [*lines[:max_lines], f"... {len(lines) - max_lines} more lines"]
+    return Syntax("\n".join(lines), lexer, theme="ansi_dark", word_wrap=True)
 
 
 def args_summary(arguments: str, limit: int = 100) -> str:
@@ -1002,7 +1026,9 @@ class ReplUI:
         nothing. Questions asked at the same time are shown one after another.
         """
         async with self._ask_lock:
-            q = Question(question, tuple(choices), reply, asyncio.get_running_loop().create_future())
+            q = Question(
+                question, tuple(choices), reply, asyncio.get_running_loop().create_future()
+            )
             self._question = q
             _herdr.report("blocked")
             self.app.invalidate()
@@ -1014,6 +1040,18 @@ class ReplUI:
                 self._question = None
                 _herdr.report("working" if self.running else "idle")
                 self.app.invalidate()
+
+    async def ask_permission(self, request: Request) -> Decision:
+        """The ``Permissions`` asker: show what the call would do, then ask in a card."""
+        self.print(permission_preview(request))
+        target = f" {short_path(request.path)}" if request.path else ""
+        choices = [("y", "yes"), ("a", "always, this session"), ("n", "no")]
+        answer = await self.ask(f"Allow {request.tool}{target}?", choices, reply=True)
+        if answer is None:
+            return Decision(False)
+        if answer.key == "reply":
+            return Decision(False, reason=answer.text)
+        return Decision(answer.key in ("y", "a"), always=answer.key == "a")
 
     async def confirm(self, question: str) -> bool:
         """Ask a yes/no question (``ask``); only y approves."""
@@ -1090,6 +1128,9 @@ class ReplUI:
         self._ticker = asyncio.create_task(self._tick())
         _herdr.report("idle")
         self.recap_resumed()  # core --resume
+        perms = Permissions.of(self.agent)
+        if perms is not None and perms.asker is None:
+            perms.asker = self.ask_permission
         try:
             while True:
                 await self.repl.discover()
@@ -1113,6 +1154,8 @@ class ReplUI:
             if self.app.is_running:
                 self.app.exit()
             await asyncio.gather(app_task, return_exceptions=True)
+            if perms is not None and perms.asker == self.ask_permission:
+                perms.asker = None
             restore()
             _herdr.release()
 

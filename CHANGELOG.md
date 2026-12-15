@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Permissions.** `[config.permissions]` lists tools, or tools on paths, to `ask` about,
+  `allow` or `deny` (`ask = ["edit", "write", "bash"]`). The REPL shows the diff, content or
+  command and asks: yes, always for this session, no, or a reply that tells the model what
+  to do instead. `-p` declines what would ask. In the library, `Permissions` is the hook,
+  with an `asker` you supply.
 - **`/recap`** says where the conversation stands: goal, what is done, decisions, the open
   question, a suggested next message and the files edited. It does not change the history.
 - **A recap panel.** After a run that used tools, the same recap appears above the editor

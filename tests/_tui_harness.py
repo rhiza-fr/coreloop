@@ -26,6 +26,7 @@ from prompt_toolkit.output import DummyOutput
 
 from coreloop.cli import _run, _tui
 from coreloop.events import LLMDelta, LLMEnd, RunEnd, ToolEnd
+from coreloop.hooks import AgentHooks
 from coreloop.types import Message, Usage
 
 # The bytes a terminal sends for each key.
@@ -61,6 +62,7 @@ class FakeAgent:
         self.api_key = None
         self.root = str(root)
         self.tools: dict[str, Any] = {}
+        self.hooks: Any = AgentHooks()
         self.llm_extra_body: dict[str, Any] | None = None
         self.llm_timeout: float | None = None
         self.http_request_timeout: float | None = None

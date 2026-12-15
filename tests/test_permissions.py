@@ -1,0 +1,138 @@
+"""Permissions: which tool calls run, which ask the user, which are denied."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from coreloop import Agent, AgentHooks, Message, ToolCall
+from coreloop.hooks import Deny, MaxTurnsHook
+from coreloop.permissions import Decision, Permissions, Request
+from coreloop.tools import make_tools
+from coreloop.types import FunctionCall
+
+
+def decide(perms: Permissions, tool: str, root: Path, **args: Any) -> str:
+    return perms.decide(tool, args, root)[0]
+
+
+def test_rules_by_tool_and_path(tmp_path: Path):
+    perms = Permissions(
+        allow=["read", "edit:docs/*"],
+        ask=["edit", "bash"],
+        deny=["*:secrets/*"],
+    )
+    assert decide(perms, "read", tmp_path, path="a.txt") == "allow"
+    assert decide(perms, "edit", tmp_path, path="a.txt") == "ask"
+    assert decide(perms, "edit", tmp_path, path="docs/x.md") == "allow"  # a glob beats a name
+    assert decide(perms, "read", tmp_path, path="secrets/key") == "deny"  # deny always wins
+    assert decide(perms, "bash", tmp_path, command="ls") == "ask"
+    assert decide(perms, "ls", tmp_path, path=".") == "allow"  # the default
+
+
+def test_an_exact_path_beats_a_glob_and_ask_wins_a_tie(tmp_path: Path):
+    perms = Permissions(ask=["write:~/.coreloop/*"], default="deny")
+    home = Path("~/.coreloop/plugins/p.py").expanduser()
+    assert decide(perms, "write", tmp_path, path=str(home)) == "ask"
+    perms.add("allow", f"write:{home}")
+    assert decide(perms, "write", tmp_path, path=str(home)) == "allow"
+    perms.add("allow", "write:~/.coreloop/*")
+    assert decide(perms, "write", tmp_path, path=str(home.with_name("q.py"))) == "ask"
+    assert decide(perms, "write", tmp_path, path="elsewhere.txt") == "deny"
+
+
+def test_a_rule_with_a_path_does_not_match_a_call_without_one(tmp_path: Path):
+    perms = Permissions(deny=["bash:/tmp/*"])
+    assert decide(perms, "bash", tmp_path, command="ls") == "allow"
+
+
+def test_from_config_checks_the_default():
+    perms = Permissions.from_config({"ask": ["bash"], "default": "allow"})
+    assert perms.rules == [("ask", "bash")]
+    with pytest.raises(ValueError, match="allow, ask or deny"):
+        Permissions.from_config({"default": "maybe"})
+
+
+def test_of_finds_the_hook_in_a_chain():
+    perms = Permissions()
+    assert Permissions.of(Agent("m", hooks=[MaxTurnsHook(3), perms])) is perms
+    assert Permissions.of(Agent("m")) is None
+
+
+CALL = ToolCall.model_validate(
+    {"id": "1", "type": "function", "function": {"name": "edit", "arguments": "{}"}}
+)
+
+
+@pytest.mark.asyncio
+async def test_asking_allows_once_always_or_denies_with_a_reason(tmp_path: Path):
+    answers = [Decision(True), Decision(False, reason="use b.txt"), Decision(True, always=True)]
+    answers.append(Decision(False))
+    asked: list[Request] = []
+
+    async def asker(request: Request) -> Decision:
+        asked.append(request)
+        return answers.pop(0)
+
+    perms = Permissions(ask=["edit"], asker=asker)
+    agent = Agent("m", root=str(tmp_path))
+    args = {"path": "a.txt", "old_text": "x", "new_text": "y"}
+    assert await perms.on_before_tool(agent, "edit", args, CALL) is None
+    denied = await perms.on_before_tool(agent, "edit", args, CALL)
+    assert isinstance(denied, Deny) and "use b.txt" in denied.reason
+    assert await perms.on_before_tool(agent, "edit", args, CALL) is None  # always
+    assert await perms.on_before_tool(agent, "edit", args, CALL) is None  # not asked again
+    assert len(asked) == 3
+    assert asked[0].path == (tmp_path / "a.txt").resolve()
+    other = await perms.on_before_tool(agent, "edit", {**args, "path": "b.txt"}, CALL)
+    assert isinstance(other, Deny) and other.reason == "Not run: the user declined."
+    assert len(asked) == 4  # always covered a.txt only
+
+
+@pytest.mark.asyncio
+async def test_without_an_asker_a_call_that_needs_asking_is_denied(tmp_path: Path):
+    perms = Permissions(ask=["bash"])
+    denied = await perms.on_before_tool(Agent("m", root=str(tmp_path)), "bash", {}, CALL)
+    assert isinstance(denied, Deny) and "no one can be asked" in denied.reason
+
+
+class Scripted(AgentHooks):
+    """Plays the model: one write call, then a final answer."""
+
+    def __init__(self) -> None:
+        self.replies = [
+            Message(
+                role="assistant",
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        function=FunctionCall(
+                            name="write", arguments='{"path": "a.txt", "content": "hi"}'
+                        ),
+                    )
+                ],
+            ),
+            Message(role="assistant", content="done"),
+        ]
+
+    async def on_before_llm(self, agent: Agent) -> Message | None:
+        return self.replies.pop(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [None, Decision(True)])
+async def test_a_real_write_runs_only_when_allowed(tmp_path: Path, answer: Decision | None):
+    async def asker(request: Request) -> Decision:
+        assert answer is not None
+        return answer
+
+    perms = Permissions(ask=["write"], asker=asker if answer else None)
+    agent = Agent("m", root=str(tmp_path), tools=make_tools(tmp_path), hooks=[Scripted(), perms])
+    async for _ in agent.run([Message(role="user", content="write it")]):
+        pass
+    result = next(m for m in agent.messages if m.role == "tool")
+    if answer is None:
+        assert not (tmp_path / "a.txt").exists()
+        assert result.is_error and "no one can be asked" in (result.content or "")
+    else:
+        assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hi"

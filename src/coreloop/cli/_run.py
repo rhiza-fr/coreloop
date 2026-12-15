@@ -23,6 +23,7 @@ from rich.text import Text
 
 from ..agent import Agent
 from ..hooks import MaxTurnsHook
+from ..permissions import Decision, Permissions, Request
 from ..profiles import get_config
 from ..tool_registry import list_tools
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
@@ -883,6 +884,21 @@ async def _plain_repl(state: _Repl) -> None:
     def out(renderable: Any) -> None:
         _console.print(renderable, highlight=False)
 
+    async def ask_permission(request: Request) -> Decision:
+        target = f" {request.path}" if request.path else ""
+        _console.print(f"  {request.tool}{target}: {json.dumps(request.args)[:300]}", style=WARN)
+        try:
+            text = typer.prompt("Allow? y yes, a always, n no, or type a reply", default="n")
+        except (EOFError, KeyboardInterrupt, typer.Abort):
+            return Decision(False)
+        key = text.strip().lower()
+        if key in ("y", "a", "n"):
+            return Decision(key != "n", always=key == "a")
+        return Decision(False, reason=text.strip())
+
+    perms = Permissions.of(agent)
+    if perms is not None and perms.asker is None:
+        perms.asker = ask_permission
     _herdr.report("idle")
     try:
         while True:
@@ -936,4 +952,6 @@ async def _plain_repl(state: _Repl) -> None:
             typer.echo()
             _herdr.report("idle")
     finally:
+        if perms is not None and perms.asker == ask_permission:
+            perms.asker = None
         _herdr.release()
