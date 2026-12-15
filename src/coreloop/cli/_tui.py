@@ -28,7 +28,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import CompleteEvent, Completion, PathCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition, has_completions
-from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples, to_formatted_text
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from prompt_toolkit.layout import (
     BufferControl,
@@ -58,10 +58,10 @@ from . import _herdr
 from ._complete import ReplCompleter, command_hint
 from ._files import expand_mentions
 from ._keys import EFFORTS, key_bindings
-from ._recap import RECAP_PROMPT, is_local, recap_rows
+from ._live import footer, live_area
+from ._recap_panel import RecapPanel
 from ._render import (
     approx_tokens,
-    args_summary,
     permission_preview,
     render_ansi,
     short_path,
@@ -77,9 +77,6 @@ if TYPE_CHECKING:
     from ._run import _Repl
 
 STYLE = Style.from_dict(_STYLE)
-
-SPINNER = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
-RECAP_DELAY = 3.0  # idle seconds after a run before the recap panel is written
 
 
 class ReplUI:
@@ -116,9 +113,7 @@ class ReplUI:
         self._question: Question | None = None
         self._ask_lock = asyncio.Lock()  # one card at a time
         self._side_task: asyncio.Task[Any] | None = None  # side_call()'s request
-        self._recap_task: asyncio.Task[None] | None = None
-        self.recap: list[tuple[str, str]] = []  # the panel above the editor
-        self.suggestion = ""  # the next message Tab puts in the empty editor
+        self.recap = RecapPanel(self)  # the panel above the editor
         self._ticker: asyncio.Task[None] | None = None
         self._last_reply = ""
         self._models_url: str | None = None
@@ -132,7 +127,7 @@ class ReplUI:
             history=history or self._history(),
             enable_history_search=True,
         )
-        self.buffer.on_text_changed += lambda _: self._cancel_recap()
+        self.buffer.on_text_changed += lambda _: self.recap.cancel()
         self.app: Application[None] = Application(
             layout=self._layout(),
             key_bindings=key_bindings(self),
@@ -249,8 +244,12 @@ class ReplUI:
             else "class:rule"
         )
         live = ConditionalContainer(
-            Window(FormattedTextControl(self._live), wrap_lines=True, dont_extend_height=True),
-            filter=Condition(lambda: bool(self._live())),
+            Window(
+                FormattedTextControl(lambda: live_area(self)),
+                wrap_lines=True,
+                dont_extend_height=True,
+            ),
+            filter=Condition(lambda: bool(live_area(self))),
         )
         editor = Window(
             BufferControl(
@@ -272,7 +271,7 @@ class ReplUI:
             editor,
             CompletionsMenu(max_height=10, scroll_offset=1, extra_filter=has_completions),
             Window(char="\u2500", height=1, style=rule_style),
-            Window(FormattedTextControl(self._footer), height=1, dont_extend_height=True),
+            Window(FormattedTextControl(lambda: footer(self)), height=1, dont_extend_height=True),
         ]
         if self.fullscreen:
             body.insert(0, Window(self.transcript, wrap_lines=False))
@@ -286,9 +285,11 @@ class ReplUI:
             return "Press a key from the question above" + (", or Tab to reply" if q.reply else "")
         if self.running:
             return "Type to queue a message"
-        if self.suggestion:
+        if self.recap.suggestion:
             return (
-                textwrap.shorten(self.suggestion, max(20, self._width() - 10), placeholder=" ...")
+                textwrap.shorten(
+                    self.recap.suggestion, max(20, self._width() - 10), placeholder=" ..."
+                )
                 + " (tab)"
             )
         return "Message, /command, @file or !shell"
@@ -306,136 +307,6 @@ class ReplUI:
             return self.app.output.get_size().rows
         except Exception:  # noqa: BLE001
             return 24
-
-    def _live(self) -> StyleAndTextTuples:
-        out: StyleAndTextTuples = []
-        width = self._width()
-        max_lines = max(3, self._rows() - 8)
-        if self.running:
-            out.extend(self._live_stream(width, max_lines))
-            now = time.monotonic()
-            for call, started in self._tools.values():
-                out.append(("class:live.tool", f"  \u25cc {call.function.name}"))
-                out.append(("class:live.dim", f"({args_summary(call.function.arguments, 70)})"))
-                out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
-            for call, started, depth in self._sub_tools.values():
-                out.append(("class:live.tool", f"{'  ' * (depth + 1)}\u25cc {call.function.name}"))
-                out.append(("class:live.dim", f"({args_summary(call.function.arguments, 60)})"))
-                out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
-            frame = SPINNER[int(now * 10) % len(SPINNER)]
-            out.append(("class:live.spinner", f"{frame} "))
-            phase = (
-                "running tools" if self._tools else "thinking" if self._is_thinking() else "working"
-            )
-            out.append(("class:live.dim", f"{phase} \u00b7 {now - self._run_started:.0f}s"))
-            if self.agent.turn > 1:
-                out.append(("class:live.dim", f" \u00b7 turn {self.agent.turn}"))
-            out.append(("class:live.dim", " \u00b7 esc to interrupt\n"))
-        for label, value in self.recap:
-            style = "class:live.notice" if label == "Question" else "class:live.dim"
-            lines = textwrap.wrap(value, max(20, width - 13), max_lines=2, placeholder=" ...")
-            for i, line in enumerate(lines):
-                out.append(("class:live.tool", f"  {label if i == 0 else '':<8}  "))
-                out.append((style, f"{line}\n"))
-        for text in self.queue:
-            first = text.strip().splitlines()[0] if text.strip() else ""
-            out.append(("class:live.queued", f"  \u21b3 queued: {first[: width - 14]}\n"))
-        if (q := self._question) is not None:
-            out.append(("class:live.confirm", f"? {q.text}\n  "))
-            # Long labels (the model's options) get a line each.
-            apart = sum(len(label) + 4 for _, label in q.choices) > width - 30
-            for key, label in q.choices:
-                out += [("class:live.key", key), ("class:live.dim", f" {label}   ")]
-                if apart:
-                    out.append(("class:live.dim", "\n  "))
-            if q.reply:
-                out += [("class:live.key", "tab"), ("class:live.dim", " reply   ")]
-            out += [("class:live.key", "esc"), ("class:live.dim", " cancel\n")]
-        if self._notice and time.monotonic() < self._notice_until:
-            out.append(("class:live.notice", f"  {self._notice}\n"))
-        if out and out[-1][1].endswith("\n"):
-            style, text = out[-1][:2]
-            out[-1] = (style, text[:-1])
-        return out
-
-    def _is_thinking(self) -> bool:
-        return bool(self._stream.reasoning) and not self._stream.content
-
-    def _live_stream(self, width: int, max_lines: int) -> StyleAndTextTuples:
-        msg = self._stream
-        key = (msg.content, msg.reasoning, width, max_lines, self.show_thinking)
-        if self._live_cache is not None and self._live_cache[0] == key:
-            return self._live_cache[1]
-        lines: list[str] = []
-        if msg.reasoning and (self.show_thinking or not msg.content):
-            tail = msg.reasoning.strip().splitlines()[-(max_lines if self.show_thinking else 3) :]
-            text = Text("\n".join(tail), style=f"italic {THINK if self.show_thinking else DIM}")
-            lines += render_ansi(text, width)
-        if msg.content:
-            # Render only the tail: a long reply would re-render on every token.
-            lines += render_ansi(Markdown(msg.content[-6000:]), width)
-        lines = lines[-max_lines:]
-        frags: StyleAndTextTuples = []
-        for line in lines:
-            frags.extend(to_formatted_text(ANSI(line)))
-            frags.append(("", "\n"))
-        self._live_cache = (key, frags)
-        return frags
-
-    def _footer(self) -> StyleAndTextTuples:
-        """One line: profile, model, endpoint, thinking effort on the left; context,
-        session tokens and root on the right. Narrow terminals drop the least useful."""
-        agent = self.agent
-        # (priority, side, style, text): the highest priority number goes first.
-        segs: list[tuple[int, str, str, str]] = []
-        if self.repl.profile_name:
-            segs.append((3, "l", "class:footer.key", self.repl.profile_name))
-        segs.append((0, "l", "class:footer.model", agent.model))
-        if "://" in agent.base_url:
-            segs.append((4, "l", "class:footer", httpx.URL(agent.base_url).netloc.decode()))
-        if effort := self.effort():
-            segs.append((2, "l", "class:footer.think", f"think:{effort}"))
-        used = self.context_used()
-        window = agent.served_context_window
-        if window:
-            pct = 100 * used / window
-            text = f"ctx {pct:.0f}% of {fmt_tokens(window)}"
-            if pct >= 80:
-                segs.append((1, "r", "class:footer.warn", text + " \u00b7 /compact"))
-            else:
-                segs.append((1, "r", "class:footer", text))
-        elif used:
-            segs.append((1, "r", "class:footer", f"ctx {fmt_tokens(used)}"))
-        if self.total.total_tokens:
-            t = self.total
-            text = f"\u2191{fmt_tokens(t.prompt_tokens)} \u2193{fmt_tokens(t.completion_tokens)}"
-            segs.append((5, "r", "class:footer", text))
-        if self.repl.session_path is not None:
-            segs.append((7, "r", "class:footer", self.repl.session_path.stem))
-        elif not self.repl.autosave:
-            segs.append((7, "r", "class:footer", "not saved"))
-        segs.append((6, "r", "class:footer", short_path(self.root)))
-
-        def size(items: list[tuple[int, str, str, str]]) -> int:
-            return sum(len(t) for *_, t in items) + 3 * max(0, len(items) - 2) + 1
-
-        width = self._width() - 1
-        while size(segs) > width and len(segs) > 1:
-            segs.remove(max(segs, key=lambda s: s[0]))
-        sep = ("class:footer.sep", " \u00b7 ")
-
-        def join(side: str) -> StyleAndTextTuples:
-            out: StyleAndTextTuples = []
-            for _, where, style, text in segs:
-                if where == side:
-                    out += [sep, (style, text)] if out else [(style, text)]
-            return out
-
-        left, right = join("l"), join("r")
-        used_w = sum(len(t) for _, t, *_ in left + right)
-        if used_w > width:  # only the model is left, and it is too long
-            return [("class:footer.model", agent.model[: max(1, width)])]
-        return [*left, ("", " " * max(1, width - used_w)), *right]
 
     def notice(self, text: str, seconds: float = 3.0) -> None:
         """Show *text* above the editor for *seconds*."""
@@ -629,7 +500,7 @@ class ReplUI:
         app_task = asyncio.create_task(self.app.run_async())
         self._ticker = asyncio.create_task(self._tick())
         _herdr.report("idle")
-        self.recap_resumed()  # core --resume
+        self.recap.resumed()  # core --resume
         perms = Permissions.of(self.agent)
         if perms is not None and perms.asker is None:
             perms.asker = self.ask_permission
@@ -654,7 +525,7 @@ class ReplUI:
                 await self.handle(text)
         finally:
             self._ticker.cancel()
-            self._cancel_recap()
+            self.recap.cancel()
             if self.app.is_running:
                 self.app.exit()
             await asyncio.gather(app_task, return_exceptions=True)
@@ -703,7 +574,7 @@ class ReplUI:
     async def handle(self, text: str) -> None:
         """One submitted input: a /command, a !shell command, or a prompt."""
         self._live_items.clear()
-        self.clear_recap()
+        self.recap.clear()
         stripped = text.strip()
         if stripped.startswith("!"):
             await self.shell(stripped)
@@ -719,7 +590,7 @@ class ReplUI:
         if result is not None:
             if self.repl.resumed:
                 self.repl.resumed = False
-                self.recap_resumed()
+                self.recap.resumed()
             self.app.invalidate()
             return
         await self.prompt(text)
@@ -768,8 +639,8 @@ class ReplUI:
             self.repl.save_turn(self.print)
             _herdr.report("idle")
             self.app.invalidate()
-        if exc is None and self._wants_recap():
-            self._recap_task = asyncio.create_task(self._auto_recap())
+        if exc is None and self.recap.wanted():
+            self.recap.start()
 
     async def side_call(self, messages: list[Message]) -> Message | None:
         """One reply from the session's model that does not enter the history, or None
@@ -803,65 +674,6 @@ class ReplUI:
             retries=retries,
             tools=list(agent.tools.values()),
         )
-
-    # -- the recap panel ----------------------------------------------------------------
-
-    def _recap_allowed(self) -> bool:
-        """Whether the panel may be written: ``auto_recap`` is on, the endpoint is local,
-        and no message is queued."""
-        from ..profiles import get_config
-
-        if self.queue or not get_config("ui.core.auto_recap", self.repl.profile, True):
-            return False
-        return is_local(self.agent.base_url)
-
-    def _wants_recap(self) -> bool:
-        """Whether the run that just ended gets a recap: it finished and used tools."""
-        end = self.agent.last_run
-        if end is None or end.reason != "done" or not self._recap_allowed():
-            return False
-        for m in reversed(self.agent.messages):
-            if m.role == "user":
-                break
-            if m.tool_calls:
-                return True
-        return False
-
-    async def _auto_recap(self) -> None:
-        """Once the user has been idle for a moment, have the model write the panel.
-        Typing cancels it (``_cancel_recap``)."""
-        await asyncio.sleep(RECAP_DELAY)
-        if self.buffer.text:
-            return
-        history = self.agent.messages
-        ask = Message(role="user", content=RECAP_PROMPT)
-        try:
-            reply = await self._side_request([*history, ask], retries=0)
-        except Exception as exc:  # noqa: BLE001 (nobody asked for it: no error on screen)
-            logging.getLogger("coreloop").debug("No recap: %s", exc)
-            return
-        rows = recap_rows(reply.content or "", history)
-        if "Goal" not in dict(rows):  # no task yet ("what time is it?"): nothing to recap
-            return
-        self.suggestion = dict(rows).get("Next", "")
-        self.recap = [r for r in rows if r[0] in ("Goal", "Done", "Question", "Edited")]
-        self.app.invalidate()
-
-    def recap_resumed(self) -> None:
-        """Start the panel for a conversation just resumed, the moment its context is
-        least obvious."""
-        if any(m.role == "user" for m in self.agent.messages) and self._recap_allowed():
-            self._recap_task = asyncio.create_task(self._auto_recap())
-
-    def _cancel_recap(self) -> None:
-        if self._recap_task is not None:
-            self._recap_task.cancel()
-            self._recap_task = None
-
-    def clear_recap(self) -> None:
-        self._cancel_recap()
-        self.recap, self.suggestion = [], ""
-        self.app.invalidate()
 
     async def _consume(self, messages: list[Message]) -> None:
         agent = self.agent

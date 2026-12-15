@@ -17,7 +17,7 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from coreloop.cli import _complete, _files, _render, _run, _tui, _ui_commands, _widgets
+from coreloop.cli import _complete, _files, _live, _render, _run, _tui, _ui_commands, _widgets
 from coreloop.types import Message, Usage
 
 _Agent = FakeAgent
@@ -127,12 +127,12 @@ def test_footer_fits_and_drops_least_useful(tmp_path: Path):
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         ui = _ui(agent)
         ui._width = lambda: 200  # type: ignore[method-assign]
-        wide = "".join(t for _, t, *_ in ui._footer())
+        wide = "".join(t for _, t, *_ in _live.footer(ui))
         assert (
             "p" in wide and "m1" in wide and "localhost:8080" in wide and "ctx 0% of 1.0k" in wide
         )
         ui._width = lambda: 30  # type: ignore[method-assign]
-        narrow = "".join(t for _, t, *_ in ui._footer())
+        narrow = "".join(t for _, t, *_ in _live.footer(ui))
         assert len(narrow) <= 30 and "m1" in narrow and "localhost" not in narrow
 
 
@@ -143,7 +143,7 @@ def test_footer_names_the_session_and_suggests_compact(tmp_path: Path):
         ui._width = lambda: 200  # type: ignore[method-assign]
 
         def footer() -> str:
-            return "".join(t for _, t, *_ in ui._footer())
+            return "".join(t for _, t, *_ in _live.footer(ui))
 
         assert "bug1" not in footer() and "not saved" not in footer()
         ui.repl.session_path = tmp_path / "bug1.jsonl"

@@ -63,11 +63,13 @@ def key_bindings(ui: ReplUI) -> KeyBindings:
             return
         ui.submit()
 
-    suggesting = Condition(lambda: bool(ui.suggestion) and not ui.buffer.text and not ui.running)
+    suggesting = Condition(
+        lambda: bool(ui.recap.suggestion) and not ui.buffer.text and not ui.running
+    )
 
     @kb.add("tab", filter=~card & suggesting)
     def _take_suggestion(event: KeyPressEvent) -> None:
-        ui.buffer.insert_text(ui.suggestion)
+        ui.buffer.insert_text(ui.recap.suggestion)
 
     @kb.add("escape", "enter", filter=~asking)
     @kb.add("c-j", filter=~asking)
@@ -81,7 +83,7 @@ def key_bindings(ui: ReplUI) -> KeyBindings:
         elif ui.running:
             ui.interrupt()
         else:
-            ui.clear_recap()
+            ui.recap.clear()
 
     @kb.add("c-c")
     def _ctrl_c(event: KeyPressEvent) -> None:

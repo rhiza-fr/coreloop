@@ -86,7 +86,7 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         rows = recap_rows(reply.content or "", history)
         if not rows:
             return "Recap failed: the model did not write one."
-        ui.suggestion = dict(rows).get("Next", "")
+        ui.recap.suggestion = dict(rows).get("Next", "")
         table = Table.grid(padding=(0, 2))
         table.add_column(style=KEY, no_wrap=True)
         table.add_column(overflow="fold")
