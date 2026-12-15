@@ -570,7 +570,7 @@ answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", con
 ## Profiles and `AgentConfig`
 
 `Agent.from_profile("openai")` reads the same `~/.coreloop/config.toml` profiles as `core`; the
-file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
+file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. A `.env` file in the current directory or a parent is loaded first. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. An unknown key logs a warning on `coreloop.profiles` and is ignored. The shipped
 `src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai` profiles, and commented-out

@@ -22,14 +22,15 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .config import AgentConfig
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
 logger = logging.getLogger("coreloop.profiles")
 
 _CONFIG_FILENAME = ".coreloop.toml"
 _TEMPLATE_RE = re.compile(r"\{\{(\w+)\}\}")
 
-load_dotenv()
+# The .env of the directory core runs in (or a parent), not of the installed package.
+load_dotenv(find_dotenv(usecwd=True))
 
 
 def config_path() -> Path:

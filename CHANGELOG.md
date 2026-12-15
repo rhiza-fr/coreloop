@@ -62,6 +62,8 @@
 
 ### Fixed
 
+- A `.env` file is read from the directory `core` runs in (or a parent). It was looked
+  for next to the installed package, so only a source checkout found one.
 - **`Agent.ask()`** returns `""` when the run ends without a reply (on tool calls, the turn
   limit or a stop); it used to return an earlier turn's answer.
 - **`web_fetch`** reads at most 1 MB of a page, also when the server sends no

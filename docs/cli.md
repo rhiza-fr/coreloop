@@ -65,7 +65,7 @@ base_url = "https://api.together.xyz/v1"
 api_key  = "{{TOGETHER_API_KEY}}"
 ```
 
-`{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
+`{{VAR_NAME}}` in any string value is interpolated from the environment. A `.env` file in the current directory or a parent is loaded first. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. A key that is neither a profile key nor `config` or `plugins` logs a warning and is
 ignored. The shipped `src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai`
