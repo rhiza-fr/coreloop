@@ -103,9 +103,11 @@ class Permissions(AgentHooks):
     rules: list[tuple[Mode, str]] = field(init=False)
 
     def __post_init__(self) -> None:
-        self.rules = [("deny", r) for r in self.deny]
-        self.rules += [("ask", r) for r in self.ask]
-        self.rules += [("allow", r) for r in self.allow]
+        # A bare string is one rule, not an iterable of one-letter rules.
+        deny, ask, allow = ([r] if isinstance(r, str) else r for r in (self.deny, self.ask, self.allow))
+        self.rules = [("deny", r) for r in deny]
+        self.rules += [("ask", r) for r in ask]
+        self.rules += [("allow", r) for r in allow]
 
     @classmethod
     def from_config(

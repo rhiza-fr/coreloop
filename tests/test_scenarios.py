@@ -49,7 +49,8 @@ from _tui_harness import (
     wait_for_abort,
 )
 
-from coreloop.cli import _tui
+from coreloop.cli import _recap_panel, _tui
+from coreloop.cli._live import live_area
 from coreloop.events import LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
 from coreloop.types import FunctionCall, Message, ToolCall, Usage
 
@@ -272,7 +273,7 @@ def auto_recap(
             return Message(role="assistant", content=text)
 
         mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
-        mp.setattr(_tui, "RECAP_DELAY", delay)
+        mp.setattr(_recap_panel, "RECAP_DELAY", delay)
         return calls
 
     return setup
@@ -280,7 +281,7 @@ def auto_recap(
 
 def live(s: Any) -> str:
     """The text between the conversation and the editor."""
-    return "".join(text for _, text, *_ in s.tui._live())
+    return "".join(text for _, text, *_ in live_area(s.tui))
 
 
 def failing(exc: BaseException) -> Script:

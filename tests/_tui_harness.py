@@ -24,7 +24,7 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from coreloop.cli import _run, _tui
+from coreloop.cli import _run, _tui, _ui_commands
 from coreloop.events import LLMDelta, LLMEnd, RunEnd, ToolEnd
 from coreloop.hooks import AgentHooks, HookChain
 from coreloop.types import Message, Usage
@@ -143,7 +143,7 @@ def make_ui(agent: FakeAgent, *, fullscreen: bool = True) -> _tui.ReplUI:
     repl = _run._Repl(cast("Any", agent), profile=None, commands={}, header=None, profile_name="p")
     ui = _tui.ReplUI(repl, fullscreen=fullscreen, history=InMemoryHistory())
     repl.ui = ui
-    repl.ui_commands = _tui.ui_commands(ui)
+    repl.ui_commands = _ui_commands.ui_commands(ui)
     return ui
 
 
