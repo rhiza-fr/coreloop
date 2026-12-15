@@ -5,8 +5,9 @@ Guidance for Claude Code in this repository. User docs: `README.md`, `docs/cli.m
 ## Commands
 
 ```bash
-uv run pytest                      # tests (quick: skips the REPL scenarios)
-uv run pytest -m scenario          # REPL scenarios (~1 min); run after changing cli/
+uv run pytest                      # tests (quick: skips the REPL scenarios and MCP; parallel, -n0 for pdb)
+uv run pytest -m scenario          # REPL scenarios (~45 s); run after changing cli/
+uv run pytest -m mcp               # MCP against a real server (~1 min); run after changing mcp.py
 uv run ty check                    # types (mcp import errors without the [mcp] extra are expected)
 uv run core --profile qq           # REPL against the local llama.cpp model
 uv run core -p "prompt" --tools read,ls,grep --root . --trace run.jsonl --profile qq

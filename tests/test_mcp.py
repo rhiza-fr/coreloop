@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 pytest.importorskip("mcp")
+pytestmark = pytest.mark.mcp
 
 from mcp import MCPError
 from typer.testing import CliRunner
