@@ -136,3 +136,9 @@ async def test_a_real_write_runs_only_when_allowed(tmp_path: Path, answer: Decis
         assert result.is_error and "no one can be asked" in (result.content or "")
     else:
         assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hi"
+
+
+def test_a_single_string_is_one_rule(tmp_path: Path):
+    perms = Permissions.from_config({"deny": "bash", "ask": "edit"})
+    assert decide(perms, "bash", tmp_path, command="ls") == "deny"
+    assert decide(perms, "edit", tmp_path, path="a.txt") == "ask"
