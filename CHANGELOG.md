@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`ask_user` tool.** The model asks you a question, with options when there are a few
+  clear answers, and waits. In the REPL it appears in the question card: a number picks an
+  option, Tab types your own answer. The default system prompt also asks for questions that
+  make sense on their own. In the library: `make_ask_tool(asker)`.
 - **Permissions.** `[config.permissions]` lists tools, or tools on paths, to `ask` about,
   `allow` or `deny` (`ask = ["edit", "write", "bash"]`). The REPL shows the diff, content or
   command and asks: yes, always for this session, no, or a reply that tells the model what

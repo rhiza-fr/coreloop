@@ -26,6 +26,7 @@ from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
 from ..profiles import get_config
 from ..tool_registry import list_tools
+from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
 from ..types import Message, load_messages, save_messages
 from . import _herdr
@@ -898,12 +899,26 @@ async def _plain_repl(state: _Repl) -> None:
             return Decision(key != "n", always=key == "a")
         return Decision(False, reason=text.strip())
 
+    async def ask_user(question: str, options: list[str]) -> str | None:
+        _console.print(f"? {question}", style=WARN)
+        for i, option in enumerate(options, 1):
+            _console.print(f"  {i} {option}", highlight=False)
+        try:
+            text = typer.prompt("Answer (a number or your own words)").strip()
+        except (EOFError, KeyboardInterrupt, typer.Abort):
+            return None
+        if text.isdigit() and 1 <= int(text) <= len(options):
+            return options[int(text) - 1]
+        return text or None
+
     perms = Permissions.of(agent)
     if perms is not None and perms.asker is None:
         perms.asker = ask_permission
     _herdr.report("idle")
     try:
         while True:
+            if (tool := AskUser.of(agent)) is not None and tool.asker is None:
+                tool.asker = ask_user
             await state.discover()
             try:
                 label = _context_label(agent) + typer.style("You", fg=_rgb(ACCENT), bold=True)
@@ -954,4 +969,6 @@ async def _plain_repl(state: _Repl) -> None:
     finally:
         if perms is not None and perms.asker == ask_permission:
             perms.asker = None
+        if (tool := AskUser.of(agent)) is not None and tool.asker == ask_user:
+            tool.asker = None
         _herdr.release()

@@ -154,6 +154,10 @@ network; elsewhere, ask with `/recap`. `[config.ui.core] auto_recap = false` tur
 
 When `core` needs your answer (a `/self` change, a project skill that adds tools), a
 question card appears above the editor with its choices, such as `y yes` and `n no`.
+With the `ask_user` tool enabled (`--tools read,ask_user`, or a profile's `tools`), the
+model asks its questions the same way: its options get the keys `1` to `9`, Tab types your
+own answer, and a question without options takes the typed answer at once. The question
+and your answer stay in the transcript.
 Only those keys answer it; Enter does not, so a key pressed just as the card appears
 changes nothing. Where a card offers `tab reply`, Tab lets you type an answer instead and
 Enter sends it; Esc goes back to the choices. Esc on the choices, or Ctrl+C, cancels.

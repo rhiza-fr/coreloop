@@ -112,7 +112,7 @@ Agent(
 
 ## Built-in tools
 
-`read`, `ls`, `edit` (exact unique replacement), `write` (whole file, atomic), `grep` (ripgrep), `bash` (Git Bash on Windows; blocklist is a speed bump, not a sandbox), `python` (code mode: one script where the agent's other tools are functions; only printed output returns; not a sandbox), `web_search` (SearXNG), `web_fetch` (markdown). Constructors: `make_tools(root, read_roots=, write_roots=)` (extra places by absolute path; read roots for read/ls/grep only; also `build_tools(..., read_roots=, write_roots=)`), `make_bash_tool(root, dangerous_patterns=)`, `make_web_tools(max_chars=)`, `make_code_tool(tools=)`.
+`read`, `ls`, `edit` (exact unique replacement), `write` (whole file, atomic), `grep` (ripgrep), `bash` (Git Bash on Windows; blocklist is a speed bump, not a sandbox), `python` (code mode: one script where the agent's other tools are functions; only printed output returns; not a sandbox), `ask_user` (asks the user, up to 9 options; `make_ask_tool(asker)`, the REPL shows a card; without an asker the model is told to decide), `web_search` (SearXNG), `web_fetch` (markdown). Constructors: `make_tools(root, read_roots=, write_roots=)` (extra places by absolute path; read roots for read/ls/grep only; also `build_tools(..., read_roots=, write_roots=)`), `make_bash_tool(root, dangerous_patterns=)`, `make_web_tools(max_chars=)`, `make_code_tool(tools=)`.
 
 ## Custom tools
 

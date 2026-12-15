@@ -25,6 +25,7 @@ from .profiles import get_config, load_profile, resolve_profile
 from .structured import to_strict_schema
 from .tool_registry import RunContext, ToolInfo, clear_registry, get_tool, list_tools, tool
 from .tools import make_tools
+from .tools.ask import make_ask_tool
 from .tools.bash import DEFAULT_DANGEROUS_PATTERNS, make_bash_tool
 from .tools.code import make_code_tool
 from .tools.grep import make_grep_tool
@@ -87,6 +88,7 @@ __all__ = [
     "load_messages",
     "load_plugins",
     "load_profile",
+    "make_ask_tool",
     "make_bash_tool",
     "make_code_tool",
     "make_grep_tool",

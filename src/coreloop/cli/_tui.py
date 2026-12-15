@@ -71,6 +71,7 @@ from .. import __version__
 from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
 from ..permissions import Decision, Permissions, Request
 from ..profiles import home_dir
+from ..tools.ask import AskUser
 from ..types import Message, ToolCall, Usage
 from . import _herdr
 from ._recap import RECAP_PROMPT, is_local, recap_rows
@@ -869,8 +870,12 @@ class ReplUI:
             out.append(("class:live.queued", f"  \u21b3 queued: {first[: width - 14]}\n"))
         if (q := self._question) is not None:
             out.append(("class:live.confirm", f"? {q.text}\n  "))
+            # Long labels (the model's options) get a line each.
+            apart = sum(len(label) + 4 for _, label in q.choices) > width - 30
             for key, label in q.choices:
                 out += [("class:live.key", key), ("class:live.dim", f" {label}   ")]
+                if apart:
+                    out.append(("class:live.dim", "\n  "))
             if q.reply:
                 out += [("class:live.key", "tab"), ("class:live.dim", " reply   ")]
             out += [("class:live.key", "esc"), ("class:live.dim", " cancel\n")]
@@ -1029,6 +1034,9 @@ class ReplUI:
             q = Question(
                 question, tuple(choices), reply, asyncio.get_running_loop().create_future()
             )
+            if not q.choices and reply:  # nothing to pick: type the answer at once
+                q.replying, q.saved = True, self.buffer.text
+                self.buffer.reset()
             self._question = q
             _herdr.report("blocked")
             self.app.invalidate()
@@ -1052,6 +1060,27 @@ class ReplUI:
         if answer.key == "reply":
             return Decision(False, reason=answer.text)
         return Decision(answer.key in ("y", "a"), always=answer.key == "a")
+
+    async def ask_user(self, question: str, options: list[str]) -> str | None:
+        """The ``ask_user`` tool's asker: the options get the keys 1 to 9, and Tab (or,
+        without options, the editor at once) takes a typed answer."""
+        choices = list(zip("123456789", options, strict=False))
+        answer = await self.ask(question, choices, reply=True)
+        text = None
+        if answer is not None:
+            text = answer.text if answer.key == "reply" else dict(choices)[answer.key]
+        # The card goes away: keep the question and its answer in the transcript.
+        record = Text(f"? {question}\n", style=WARN)
+        record.append(f"  {text}" if text is not None else "  (no answer)", style=DIM)
+        self.print(record)
+        return text
+
+    def _attach_askers(self) -> None:
+        """Make this UI the asker of the agent's ``ask_user`` tool (also one a
+        /profile or skill added since)."""
+        tool = AskUser.of(self.agent)
+        if tool is not None and tool.asker is None:
+            tool.asker = self.ask_user
 
     async def confirm(self, question: str) -> bool:
         """Ask a yes/no question (``ask``); only y approves."""
@@ -1133,6 +1162,7 @@ class ReplUI:
             perms.asker = self.ask_permission
         try:
             while True:
+                self._attach_askers()
                 await self.repl.discover()
                 if self._models_url != self.agent.base_url:  # first time, or /profile
                     self._models_url = self.agent.base_url
@@ -1156,6 +1186,8 @@ class ReplUI:
             await asyncio.gather(app_task, return_exceptions=True)
             if perms is not None and perms.asker == self.ask_permission:
                 perms.asker = None
+            if (tool := AskUser.of(self.agent)) is not None and tool.asker == self.ask_user:
+                tool.asker = None
             restore()
             _herdr.release()
 

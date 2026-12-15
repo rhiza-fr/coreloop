@@ -19,6 +19,7 @@ All file tools reject path traversal and are scoped to `root`.
 | `grep` | Regex search via `rg`, skips hidden and `.gitignore`d files, results as `path:line:text` with paths relative to the root; supports `file_type`, `after_context`, `files_with_matches` |
 | `bash` | Run arbitrary shell commands via `bash -c` (Git Bash on Windows, never WSL) with an empty stdin; kills the entire process group (Unix) or process tree (Windows) on timeout and returns the output printed so far with the error; returns when the shell exits, even if it left children running |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
+| `ask_user` | Ask the user a question, with up to 9 options, and wait for the answer. The `core` REPL shows it in a question card; in the library, `make_ask_tool(asker)` with `async def asker(question, options) -> str \| None`. Without an asker the model is told to decide itself |
 
 To extend the bash blocklist, build the tool yourself:
 `make_bash_tool(root=".", dangerous_patterns=DEFAULT_DANGEROUS_PATTERNS + [r"\bcurl\b"])`.

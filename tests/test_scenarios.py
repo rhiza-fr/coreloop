@@ -87,6 +87,32 @@ async def read_tool(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[
     yield end()
 
 
+def asks_user(question: str, options: list[str]) -> Script:
+    """First run: gets the ask_user tool and says "ready". Later runs ask *question*
+    with *options* and reply "You chose <answer>"."""
+
+    async def script(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+        from coreloop.tools.ask import make_ask_tool
+
+        if "ask_user" not in agent.tools:
+            agent.tools["ask_user"] = make_ask_tool()
+            yield LLMEnd(run_id="r", message=Message(role="assistant", content="ready"))
+            yield end()
+            return
+        args = {"question": question, "options": options}
+        call = ToolCall(id="q1", function=FunctionCall(name="ask_user", arguments=json.dumps(args)))
+        yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+        yield ToolStart(run_id="r", call=call)
+        answer = await agent.tools["ask_user"].fn(**args)
+        yield ToolEnd(
+            run_id="r", call=call, result=Message(role="tool", name="ask_user", content=answer)
+        )
+        yield LLMEnd(run_id="r", message=Message(role="assistant", content=f"You chose {answer}"))
+        yield end()
+
+    return script
+
+
 def _call(i: int, name: str = "read") -> ToolCall:
     args = json.dumps({"path": f"f{i}"})
     return ToolCall(id=f"c{i}", function=FunctionCall(name=name, arguments=args))
@@ -932,6 +958,66 @@ SCENARIOS = [
             Check("tool added", lambda s: "read" in s.agent.tools),
         ],
         setup=project_skill,
+    ),
+    Scenario(
+        "the model asks in a card: a number picks an option",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            Check("asking", lambda s: "b.py" in str(s.tui._question)),
+            "2",
+            See("Which file should I change?"),
+            See("You chose b.py"),
+        ],
+        script=asks_user("Which file should I change?", ["a.py", "b.py"]),
+    ),
+    Scenario(
+        "piped stdin: the model's question lists its options; a number picks one",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            See("2 b.py"),
+            "2" + ENTER,
+            See("You chose b.py"),
+        ],
+        script=asks_user("Which file should I change?", ["a.py", "b.py"]),
+        modes=("plain",),
+    ),
+    Scenario(
+        "the model asks in a card: Tab types a reply; without options the reply is open",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            Check("asking", lambda s: s.tui._question is not None),
+            TAB,
+            "neither" + ENTER,
+            See("You chose neither"),
+            "go" + ENTER,
+            Check("asking", lambda s: s.tui._question is not None),
+            ESC,
+            0.6,
+            See("You chose The user dismissed the question"),
+        ],
+        script=asks_user("Which file should I change?", ["a.py", "b.py"]),
+    ),
+    Scenario(
+        "a question without options takes a typed answer at once",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            Check("replying", lambda s: s.tui._question is not None and s.tui._question.replying),
+            "Rome" + ENTER,
+            See("You chose Rome"),
+        ],
+        script=asks_user("Which city?", []),
     ),
     # sessions
     Scenario(

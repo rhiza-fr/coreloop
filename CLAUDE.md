@@ -32,7 +32,7 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 - `profiles.py`: loads `.coreloop.toml` (`$CORELOOP_CONFIG` > `$CORELOOP_HOME/config.toml` (default `~/.coreloop`) > legacy `~/.coreloop.toml` > bundled `src/coreloop/.coreloop.toml`); `[profiles.default]` is the base, named profiles merge on top, `[config]` is the settings tree, `{{VAR}}` reads the environment.
 - `_api_client.py`: raw `httpx` SSE client (`stream_chat`), tool-call delta stitching, retries, `list_models`, `discover_context_window`.
 - `tool_registry.py`: `@tool`, `ToolInfo`, `RunContext`; schemas from type annotations, descriptions from numpy docstrings.
-- `tools/`: built-ins (`read`, `ls`, `edit`, `write`, `grep`, `bash`, `python` code mode). Closures capture the root and enforce it. Built-ins report failures with `_fail()` (a `ToolError`); output that merely starts with "Error" is not flagged. `bash` on Windows is Git Bash, never WSL `System32\bash.exe`. Code mode is not a sandbox.
+- `tools/`: built-ins (`read`, `ls`, `edit`, `write`, `grep`, `bash`, `python` code mode, `ask_user` whose `AskUser.asker` the front end sets). Closures capture the root and enforce it. Built-ins report failures with `_fail()` (a `ToolError`); output that merely starts with "Error" is not flagged. `bash` on Windows is Git Bash, never WSL `System32\bash.exe`. Code mode is not a sandbox.
 - `web_tools.py` (`[web]` extra), `mcp.py` (`[mcp]` extra): optional tool sources.
 - `toolset.py`: `build_tools()` is the one place names become `ToolInfo`; also `default_system()`, `load_plugins()`.
 - `_tool_execution.py`: `exec_tool()` runs hooks, validates arguments, injects `RunContext`, applies the timeout; always returns a `ToolResult`.
