@@ -338,7 +338,7 @@ def _command_output(text: str, out: Callable[[Any], None] | None = None) -> None
 
 
 def _sessions_dir() -> Path:
-    from ._tui import home_dir
+    from ..profiles import home_dir
 
     return home_dir() / "sessions"
 

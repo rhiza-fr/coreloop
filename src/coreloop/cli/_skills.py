@@ -76,7 +76,7 @@ def parse_skill(path: Path) -> Skill | None:
 
 def skill_dirs(root: str | Path | None = None) -> list[Path]:
     """Where skills are looked up, lowest precedence first."""
-    from ._tui import home_dir
+    from ..profiles import home_dir
 
     dirs = [BUNDLED, home_dir() / "skills"]
     if root is not None:
@@ -99,7 +99,7 @@ def discover_skills(dirs: list[Path]) -> dict[str, Skill]:
 
 def render(skill: Skill, repl: "_Repl") -> str:
     """The skill's text with ``{coreloop:...}`` placeholders filled in."""
-    from ._tui import home_dir
+    from ..profiles import home_dir
 
     values = {
         "version": __version__,
@@ -226,7 +226,7 @@ class SelfFiles(AgentHooks):
     """
 
     def __init__(self, repl: "_Repl") -> None:
-        from ._tui import home_dir
+        from ..profiles import home_dir
 
         self.repl = repl
         self.config = _config_file().resolve()
