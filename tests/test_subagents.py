@@ -160,6 +160,9 @@ async def test_as_tool_runs_a_linked_child_and_rolls_up_usage(monkeypatch):
     assert [s.depth for s in starts] == [0, 1]
     assert starts[1].parent_run_id == parent.run_id
     assert starts[1].parent_call_id == "call_r"
+    # every event, not only RunStart, says which level of the tree it came from
+    assert {e.depth for e in events if e.run_id == parent.run_id} == {0}
+    assert {e.depth for e in events if e.run_id == starts[1].run_id} == {1}
     assert parent.last_run is not None
     assert parent.last_run.usage.total_tokens == 33  # two parent calls + one child call
 

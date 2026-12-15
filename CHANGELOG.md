@@ -27,6 +27,11 @@
   `not saved`).
 - **Library:** `complete(tools=...)` describes tools to the model without running them, so a
   request built from `agent.messages` can reuse the server's prompt cache.
+- **Library, for subagent plugins:** every event carries `depth` (0 for the top agent), so
+  a trace sink can place each event in the tree; `agent.add_hook(hook)` adds a hook to an
+  agent that already exists, and `coreloop.hooks.find_hook(hooks, Kind)` finds one inside
+  chains. `docs/library.md` adds recipes for watching the tree, an inbox for a running
+  subagent, and cancelling background subagents when `core` exits.
 
 ### Changed
 

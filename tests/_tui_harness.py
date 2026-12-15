@@ -26,7 +26,7 @@ from prompt_toolkit.output import DummyOutput
 
 from coreloop.cli import _run, _tui
 from coreloop.events import LLMDelta, LLMEnd, RunEnd, ToolEnd
-from coreloop.hooks import AgentHooks
+from coreloop.hooks import AgentHooks, HookChain
 from coreloop.types import Message, Usage
 
 # The bytes a terminal sends for each key.
@@ -107,6 +107,9 @@ class FakeAgent:
 
     def reset(self) -> None:
         self._messages = []
+
+    def add_hook(self, hook: AgentHooks) -> None:
+        self.hooks = HookChain([self.hooks, hook])
 
     async def list_models(self) -> list[str]:
         return ["m1", "m2", "other"]

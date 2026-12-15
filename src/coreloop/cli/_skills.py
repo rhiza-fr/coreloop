@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from .. import __version__, tool_registry
-from ..hooks import AgentHooks, HookChain
+from ..hooks import AgentHooks, find_hook
 from ..profiles import config_path
 from ..tool_registry import ToolInfo, list_tools
 from ..tools._shared import _make_tool_info
@@ -246,14 +246,7 @@ class SelfFiles(AgentHooks):
     @staticmethod
     def of(agent: Any) -> "SelfFiles | None":
         """The agent's ``SelfFiles`` hook (also inside a hook chain), or None."""
-        todo: list[Any] = [getattr(agent, "hooks", None)]
-        while todo:
-            h = todo.pop()
-            if isinstance(h, SelfFiles):
-                return h
-            if isinstance(h, HookChain):
-                todo += h.hooks
-        return None
+        return find_hook(getattr(agent, "hooks", None), SelfFiles)
 
     @staticmethod
     def _target(agent: Any, args: dict[str, Any]) -> Path | None:
@@ -384,11 +377,8 @@ def enable_self(repl: "_Repl") -> None:
         for folder in (hook.plugins, hook.skills):
             perms.add("ask", f"{tool}:{folder / '*'}")
         perms.add("ask", f"{tool}:{hook.config}")
-    current = getattr(agent, "hooks", None)
-    if isinstance(current, HookChain):
-        current.hooks += [*added, hook]
-    else:
-        agent.hooks = HookChain([h for h in (current, *added, hook) if h is not None])
+    for h in (*added, hook):
+        agent.add_hook(h)
     present = [n for n in agent.tools if n in FILE_TOOL_NAMES]
     if present:
         built = build_tools(present, agent.root, repl.profile, **hook.roots)

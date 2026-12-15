@@ -411,7 +411,7 @@ commands["/tokens"] = tokens
 A plugin that needs a resource for the whole session (a server connection, a database)
 appends a lifespan: an async context manager `core` enters before the run or REPL starts
 and exits when it ends, also on Ctrl-C or an error. It gets the agent and the merged
-profile, and can add tools to `agent.tools`:
+profile, and can add tools to `agent.tools` and hooks with `agent.add_hook(hook)`:
 
 ```python
 from contextlib import asynccontextmanager

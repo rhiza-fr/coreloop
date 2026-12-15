@@ -315,6 +315,18 @@ def as_hooks(hooks: AgentHooks | Sequence[AgentHooks | None] | None) -> AgentHoo
     return HookChain([h for h in hooks if h is not None])
 
 
+def find_hook[H: AgentHooks](hooks: AgentHooks | None, kind: type[H]) -> H | None:
+    """The first hook of type *kind* in *hooks*, looking inside chains, or None."""
+    todo: list[AgentHooks | None] = [hooks]
+    while todo:
+        h = todo.pop(0)
+        if isinstance(h, kind):
+            return h
+        if isinstance(h, HookChain):
+            todo[:0] = h.hooks
+    return None
+
+
 async def _safe_hook(hooks: AgentHooks, method: str, *args: Any) -> Any:
     """Call a hook method, logging and swallowing exceptions except as documented.
 

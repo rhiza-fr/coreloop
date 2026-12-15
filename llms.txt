@@ -101,7 +101,7 @@ Agent(
 
 - `run(messages)`: async generator of `Message`; `partial=True` for streaming chunks.
 - `ask(prompt, schema=None)`: final text, or a validated pydantic instance (one extra constrained call).
-- `events(messages)`: same loop as typed events `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`.
+- `events(messages)`: same loop as typed events `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`; each carries `run_id`, `turn`, `depth` (0 = top agent).
 - `last_run`: final `RunEnd` (`reason`: `done`, `max_turns`, `stopped` or any `stop()` reason, `aborted`, `cancelled`, `error`; `usage`; `error`). `run_usage`: live usage.
 - `stop(reason)`: finish the turn, then exit. `abort()`: cancel now (`on_after_agent` not called). `reset()`: clear history.
 - Drive it yourself: `start(messages)`, then `turn = await step()` until `turn.done`; or `call_llm()` then `exec_tools(msg.tool_calls)`; `append(*messages)` between steps.
@@ -150,7 +150,7 @@ class Policy(AgentHooks):
 agent = Agent(model="qwen3.5:9b", hooks=[Policy(), MaxTurnsHook(10)])
 ```
 
-Per turn: `on_before_turn`, `on_before_llm` (return a Message to skip the call), `prepare_messages` (return the list to send; history unchanged: the memory seam), `on_stream_chunk`, `on_after_llm` (replace the message), `on_before_tool`, `on_after_tool` (replace the result), `on_after_turn`. `on_before_agent`/`on_after_agent` bracket `run()`. Exceptions are logged and swallowed, except: `on_before_tool` fails closed (denies), `critical = True` hooks re-raise as `HookError`, a raised `HookError` ends the run.
+Per turn: `on_before_turn`, `on_before_llm` (return a Message to skip the call), `prepare_messages` (return the list to send; history unchanged: the memory seam), `on_stream_chunk`, `on_after_llm` (replace the message), `on_before_tool`, `on_after_tool` (replace the result), `on_after_turn`. `on_before_agent`/`on_after_agent` bracket `run()`. `agent.add_hook(hook)` appends a hook to an existing agent; `coreloop.hooks.find_hook(agent.hooks, Kind)` finds one, also inside chains. Exceptions are logged and swallowed, except: `on_before_tool` fails closed (denies), `critical = True` hooks re-raise as `HookError`, a raised `HookError` ends the run.
 
 `Permissions(allow=[...], ask=[...], deny=[...], default="allow", asker=)` (a hook, `from coreloop import Permissions`) allows, asks or denies each tool call by rule `tool[:path-glob]`; deny wins, then the most specific of allow/ask (exact path > glob > bare name, ask on a tie). `asker(Request) -> Decision(allow, always=False, reason="")` from `coreloop.permissions`; no asker: asks are denied. `Permissions.of(agent)`, `perms.add(mode, rule)`.
 

@@ -11,6 +11,7 @@ import pytest
 from coreloop import Agent
 from coreloop._tool_execution import exec_tool
 from coreloop.cli import _run, _skills, commands
+from coreloop.hooks import HookChain
 from coreloop.permissions import Decision, Permissions, Request
 from coreloop.types import FunctionCall, Message, ToolCall, ToolResult
 
@@ -35,6 +36,10 @@ class _Agent:
         self.tools: dict[str, Any] = {}
         self.last_run = None
         self.llm_extra_body = None
+        self.hooks: Any = None
+
+    def add_hook(self, hook: Any) -> None:
+        self.hooks = HookChain([h for h in (self.hooks, hook) if h is not None])
 
     async def run(self, messages: list[Message]) -> AsyncIterator[Message]:
         self.prompts.append(messages[-1].content or "")

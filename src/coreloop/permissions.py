@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from .hooks import AgentHooks, Deny, HookChain, ToolDecision
+from .hooks import AgentHooks, Deny, ToolDecision, find_hook
 from .types import ToolCall
 
 if TYPE_CHECKING:
@@ -121,14 +121,7 @@ class Permissions(AgentHooks):
     @staticmethod
     def of(agent: "Agent") -> "Permissions | None":
         """The agent's ``Permissions`` hook (also inside a hook chain), or None."""
-        todo: list[Any] = [getattr(agent, "hooks", None)]
-        while todo:
-            h = todo.pop()
-            if isinstance(h, Permissions):
-                return h
-            if isinstance(h, HookChain):
-                todo += h.hooks
-        return None
+        return find_hook(getattr(agent, "hooks", None), Permissions)
 
     def add(self, mode: Mode, rule: str) -> None:
         """Add a rule, such as ``add("ask", "edit:~/.coreloop/*")``."""
