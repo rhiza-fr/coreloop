@@ -781,7 +781,7 @@ class ReplUI:
         self.print(Text("  " + " \u00b7 ".join(parts), style=FAINT))
 
     def report_error(self, exc: BaseException) -> None:
-        from ._run import timeout_message
+        from ._run import request_error_message, timeout_message
 
         if isinstance(exc, httpx.HTTPStatusError):
             body = exc.response.text[:300].strip()
@@ -790,7 +790,7 @@ class ReplUI:
         elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
             msg = timeout_message(exc, self.agent)  # type: ignore[arg-type]
         elif isinstance(exc, httpx.RequestError):
-            msg = f"Error: request failed: {exc}"
+            msg = request_error_message(exc, self.agent.base_url)
         else:
             msg = f"Error: {type(exc).__name__}: {exc}"
         self.print(Text(msg, style=ERROR))

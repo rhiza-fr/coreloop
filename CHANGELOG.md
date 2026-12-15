@@ -48,6 +48,11 @@
 - **The config moved to `~/.coreloop/config.toml`**, next to sessions, plugins and skills,
   so `CORELOOP_HOME` moves all of coreloop's files. An existing `~/.coreloop.toml` is still
   used until `~/.coreloop/config.toml` exists; move it when you no longer run an older `core`.
+  `core` says so on each run while it reads the old file, and names the file it creates on
+  first run.
+- **A server that cannot be reached is named**, with what to do next (start it, pick another
+  profile, or `core config add`) and where the profiles are, in the REPL and with `-p`.
+  `/model` says when the endpoint lists no models. An unset `{{VAR}}` says how to fix it.
 - **`@path` says what it did.** Each attached file is listed with its rough token cost and
   says when it was cut at 200 KB; a file mention that cannot be attached says why. Names
   with spaces work as `@"my notes.txt"`, and completion quotes them (they used to be

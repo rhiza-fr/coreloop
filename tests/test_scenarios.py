@@ -284,6 +284,13 @@ def live(s: Any) -> str:
     return "".join(text for _, text, *_ in live_area(s.tui))
 
 
+def no_models(mp: pytest.MonkeyPatch, root: Path) -> None:
+    async def none(self: FakeAgent) -> list[str]:
+        return []
+
+    mp.setattr(FakeAgent, "list_models", none)
+
+
 def failing(exc: BaseException) -> Script:
     """A model whose first request raises *exc*; later ones reply normally."""
 
@@ -649,6 +656,13 @@ SCENARIOS = [
         modes=ALL,
     ),
     Scenario(
+        "/model says when the endpoint lists no models",
+        (),
+        ["/model" + ENTER, See("Model: m1"), See("listed no models")],
+        setup=no_models,
+        modes=ALL,
+    ),
+    Scenario(
         "/profile lists the profiles and switches to one",
         ("/profile",),
         [
@@ -937,9 +951,15 @@ SCENARIOS = [
         script=failing(http_error(429)),
     ),
     Scenario(
-        "a server that cannot be reached is reported",
+        "a server that cannot be reached is named, with what to do next",
         (),
-        ["hi" + ENTER, See("request failed"), See("connection refused")],
+        [
+            "hi" + ENTER,
+            See("cannot reach http://localhost:8080/v1"),
+            See("connection refused"),
+            See("/profile"),
+            See("core config add"),
+        ],
         script=failing(httpx.ConnectError("connection refused")),
         modes=ALL,
     ),

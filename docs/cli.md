@@ -16,15 +16,16 @@ pip install "coreloop[mcp]"     # adds MCP servers as tools
 
 ## First run
 
-On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop/config.toml`. Edit that
+On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop/config.toml` and says so. Edit that
 file to set your default model, tools and provider credentials. The default profile
 talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-only file
 tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
 tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more. With
 `$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop/config.toml`.
 coreloop 0.5 and earlier kept the config in `~/.coreloop.toml`; `core` keeps using that
-file until `~/.coreloop/config.toml` exists, so move it there when you no longer run an
-older `core`.
+file until `~/.coreloop/config.toml` exists, with a note on each run, so move it there when
+you no longer run an older `core`. When the profile's server cannot be reached, `core` names
+the URL and suggests starting it, `/profile NAME` or `core --profile NAME`, or `core config add`.
 
 ```bash
 # Interactive REPL using the default profile (Ollama)

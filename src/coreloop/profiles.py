@@ -103,7 +103,10 @@ def _interpolate(value: Any) -> Any:
         var = m.group(1)
         val = os.environ.get(var)
         if val is None:
-            msg = f"Environment variable {var!r} referenced in config is not set"
+            msg = (
+                f"Environment variable {var!r} referenced in config is not set; "
+                "set it in the environment, or pick another profile"
+            )
             raise ValueError(msg)
         return val
 

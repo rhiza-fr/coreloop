@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import os
 import sys
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -20,6 +21,7 @@ from ..permissions import Permissions
 from ..profiles import (
     default_profile_name,
     get_config,
+    home_dir,
     load_profile,
     resolve_profile,
 )
@@ -114,12 +116,21 @@ def _mcp_lifespan(profile: dict[str, Any]) -> list[Lifespan]:
 
 def _ensure_home_config() -> None:
     """Create ``~/.coreloop/config.toml`` from the bundled config on first run, and read it
-    from then on (``$CORELOOP_CONFIG`` names the file to use instead)."""
+    from then on (``$CORELOOP_CONFIG`` names the file to use instead). Says so on stderr,
+    and asks to move a ``~/.coreloop.toml`` from coreloop 0.5 and earlier."""
     try:
-        from ._config import ensure_file
+        from ._config import config_file, ensure_file
     except ImportError:  # no tomlkit: core still runs, from the config it found
         return
-    ensure_file()
+    path = config_file()
+    new = home_dir() / "config.toml"
+    if path.exists() and path != new and not os.environ.get("CORELOOP_CONFIG"):
+        typer.echo(f"Note: core reads {path}, its old place; move it to {new}", err=True)
+    elif not path.exists() and ensure_file().exists():
+        typer.echo(
+            f"Created {path} with the default profiles; core config or /config shows them.",
+            err=True,
+        )
 
 
 @app.callback(invoke_without_command=True)

@@ -25,7 +25,7 @@ from ..agent import Agent
 from ..events import Event, RunStart, ToolEnd, ToolStart
 from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
-from ..profiles import get_config
+from ..profiles import config_path, get_config
 from ..tool_registry import list_tools
 from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
@@ -130,6 +130,18 @@ _HTTP_HINTS: dict[int, str] = {
     404: "Endpoint not found. Check the base URL and model name.",
     429: "Rate limited. Wait before retrying, or reduce request frequency.",
 }
+
+
+def request_error_message(exc: httpx.RequestError, base_url: str | None = None) -> str:
+    """The message for a request that got no HTTP response. A server that cannot be
+    reached is named, with what to do next."""
+    if not (isinstance(exc, httpx.ConnectError) and base_url):
+        return f"Error: request failed: {exc}"
+    return (
+        f"Error: cannot reach {base_url} ({exc})\n"
+        "  Is the model server running? Or pick another profile: /profile NAME, core --profile NAME\n"
+        f"  Add one with core config add; profiles are in {config_path()}"
+    )
 
 
 def print_http_error(exc: httpx.HTTPStatusError) -> None:
@@ -248,7 +260,7 @@ def cli_errors(agent: Agent | None = None) -> Generator[None]:
         typer.echo(msg, err=True)
         raise typer.Exit(1) from None
     except httpx.RequestError as exc:
-        typer.echo(f"Error: request failed: {exc}", err=True)
+        typer.echo(request_error_message(exc, getattr(agent, "base_url", None)), err=True)
         raise typer.Exit(1) from None
     except (FileNotFoundError, ConnectionError, KeyError, ValueError, ImportError) as exc:
         # KeyError's str() adds quotes around the message.
@@ -413,10 +425,14 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             return f"Model changed to {arg}"
         lines = [f"Model: {agent.model}  (/model <name> to change)"]
         lister = getattr(agent, "list_models", None)
-        if lister is not None and (models := await lister()):
-            lines.append(f"Endpoint: {agent.base_url}")
-            lines.append("Available:")
-            lines += [f"  {m}{'  (current)' if m == agent.model else ''}" for m in models]
+        if lister is None:
+            return lines[0]
+        if not (models := await lister()):
+            lines.append(f"Endpoint: {agent.base_url} listed no models (is it running?)")
+            return "\n".join(lines)
+        lines.append(f"Endpoint: {agent.base_url}")
+        lines.append("Available:")
+        lines += [f"  {m}{'  (current)' if m == agent.model else ''}" for m in models]
         return "\n".join(lines)
 
     def tools(agent: Agent, _arg: str) -> str:
@@ -1059,7 +1075,7 @@ async def _plain_repl(state: _Repl) -> None:
             except (httpx.TimeoutException, TimeoutError) as exc:
                 _console.print(timeout_message(exc, agent), style=ERROR, markup=False)
             except httpx.RequestError as exc:
-                _console.print(f"Error: request failed: {exc}", style=ERROR)
+                _console.print(request_error_message(exc, agent.base_url), style=ERROR, markup=False)
             else:
                 if note := end_note(agent):
                     _console.print(f"  {note}", style=WARN, markup=False)

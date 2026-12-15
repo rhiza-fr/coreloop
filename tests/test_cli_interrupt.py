@@ -39,6 +39,20 @@ def test_cli_errors_reports_config_errors_without_traceback(capsys: pytest.Captu
     assert "Error: Unknown profile 'x'\n" in capsys.readouterr().err
 
 
+def test_cli_errors_names_a_server_that_cannot_be_reached(capsys: pytest.CaptureFixture[str]):
+    import httpx
+    import typer
+
+    from coreloop.cli import cli_errors
+
+    agent = Agent(model="m", base_url="http://localhost:11434/v1")
+    with pytest.raises(typer.Exit), cli_errors(agent):
+        raise httpx.ConnectError("All connection attempts failed")
+    err = capsys.readouterr().err
+    assert "Error: cannot reach http://localhost:11434/v1" in err
+    assert "core --profile" in err and "core config add" in err
+
+
 def test_no_shell_completion_options():
     result = CliRunner().invoke(app, ["--install-completion"])
     assert result.exit_code == 2
