@@ -1210,6 +1210,8 @@ class ReplUI:
             logging.getLogger("coreloop").debug("No recap: %s", exc)
             return
         rows = recap_rows(reply.content or "", history)
+        if "Goal" not in dict(rows):  # no task yet ("what time is it?"): nothing to recap
+            return
         self.suggestion = dict(rows).get("Next", "")
         self.recap = [r for r in rows if r[0] in ("Goal", "Done", "Question", "Edited")]
         self.app.invalidate()

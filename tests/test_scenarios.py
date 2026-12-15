@@ -162,7 +162,10 @@ def recapper(mp: pytest.MonkeyPatch, root: Path) -> None:
 
 
 def auto_recap(
-    next_message: str = "run the tests", delay: float = 0.05, seconds: float = 0.0
+    next_message: str = "run the tests",
+    delay: float = 0.05,
+    seconds: float = 0.0,
+    goal: str = "fix the parser",
 ) -> Setup:
     """The recap panel comes after *delay*; its model call takes *seconds*. The
     session's data is the list of calls made."""
@@ -176,7 +179,7 @@ def auto_recap(
             calls.append("started")
             await asyncio.sleep(seconds)
             calls.append("finished")
-            text = f"Goal: fix the parser\nDone: read a\nQuestion: none\nNext: {next_message}"
+            text = f"Goal: {goal}\nDone: read a\nQuestion: none\nNext: {next_message}"
             return Message(role="assistant", content=text)
 
         mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
@@ -364,6 +367,18 @@ SCENARIOS = [
         ],
         script=read_tool,
         setup=auto_recap(),
+    ),
+    Scenario(
+        "a recap without a goal shows no panel and no suggestion",
+        (),
+        [
+            "go" + ENTER,
+            See("done"),
+            Check("asked", lambda s: s.data == ["started", "finished"]),
+            Check("no panel", lambda s: live(s) == "" and "tests" not in s.tui._placeholder()),
+        ],
+        script=read_tool,
+        setup=auto_recap(goal="none, no task given yet"),
     ),
     Scenario(
         "a reply without tool calls gets no recap",

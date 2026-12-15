@@ -59,6 +59,18 @@ def test_a_suggestion_without_a_question_is_kept():
     assert recap_rows(text, [_assistant("ok")]) == [("Goal", "x"), ("Next", "run the tests")]
 
 
+@pytest.mark.parametrize(
+    "value", ["none", "None.", "None yet - only a plan", "None explicitly: x", "unclear", "not yet"]
+)
+def test_none_in_its_many_forms_is_left_out(value: str):
+    assert recap_rows(f"Goal: x\nDecided: {value}", [_assistant("ok")]) == [("Goal", "x")]
+
+
+def test_a_value_that_starts_with_none_of_is_kept():
+    rows = recap_rows("Goal: x\nDone: none of the tests pass", [_assistant("ok")])
+    assert rows == [("Goal", "x"), ("Done", "none of the tests pass")]
+
+
 def test_a_question_in_quote_marks_is_still_a_quote():
     rows = recap_rows('Question: "Keep it?"', [_assistant("Done. Keep it?")])
     assert rows == [("Question", '"Keep it?"')]

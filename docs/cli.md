@@ -139,7 +139,8 @@ and sent when it finishes, and Esc interrupts it (keeping what had streamed).
 After a run that used tools, once you have been idle for 3 seconds, the model writes a short
 recap above the editor: the goal, what is done, the question it is waiting on and the files
 edited. The next message it suggests is the grey text in the editor: Tab puts it there for you
-to edit or send. Typing cancels a recap that is being written, and Esc hides it. It is never
+to edit or send. When you have not given a task yet, there is no recap. Typing cancels a recap
+that is being written, and Esc hides it. It is never
 part of the conversation the model sees. This happens only with an endpoint on your machine or
 network; elsewhere, ask with `/recap`. `[config.ui.core] auto_recap = false` turns it off.
 

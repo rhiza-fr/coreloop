@@ -17,20 +17,22 @@ from ..types import Message
 RECAP_PROMPT = """\
 Pause the work and write a recap for the user, who has been away and no longer remembers \
 the details. Do not call tools. Reply with exactly these lines and nothing else:
-Goal: what the user is trying to achieve, in one line
-Done: what has been done or found so far, in one or two lines
+Goal: what the user is trying to achieve, in one line, or none if they have not given a task
+Done: what has been done or found so far, in at most 30 words
 Decided: decisions the user made or agreed to, or none
 Question: the question in your very last reply that the user still has to answer, copied \
 word for word, or none
-Next: a message the user could usefully send now, written as the user would type it, or \
-none if that depends on something only the user knows
+Next: the message the user could send you now, in the user's own words: a request, or an \
+answer to your question. Never a question to the user. none if it would need facts, \
+choices or values that the user has not given
 Name files, commands and options in full: the user cannot see the conversation."""
 
 _LINE = re.compile(r"[*\s]*(Goal|Done|Decided|Question|Next)[*\s]*:[*\s]*(.*)")
 _PLACEHOLDER = re.compile(
     r"\(|a message\b|describe the task\b|.*[\[<]\s*(describe|your)\b", re.IGNORECASE
 )
-_NONE = re.compile(r"none\b\s*([^\w\s].*)?", re.IGNORECASE)
+# "none", "None yet - ...", "unclear", "not yet established: ..."
+_NONE = re.compile(r"(none|unclear|not yet)\b(\s+\w+)?\s*([^\w\s].*)?", re.IGNORECASE)
 
 
 def _plain(text: str) -> str:
