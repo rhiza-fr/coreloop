@@ -669,7 +669,8 @@ class ReplUI:
     def _placeholder(self) -> str:
         if (q := self._question) is not None:
             if q.replying:
-                return "Type your reply: Enter sends it, Esc goes back to the choices"
+                back = "goes back to the choices" if q.choices else "cancels"
+                return f"Type your reply: Enter sends it, Esc {back}"
             return "Press a key from the question above" + (", or Tab to reply" if q.reply else "")
         if self.running:
             return "Type to queue a message"
@@ -819,7 +820,9 @@ class ReplUI:
         @kb.add("escape", filter=replying, eager=False)
         def _stop_reply(event: KeyPressEvent) -> None:
             q = self._question
-            if q is not None:
+            if q is not None and not q.choices:  # nothing to go back to: cancel
+                self._answer(None)
+            elif q is not None:
                 q.replying = False
                 self.buffer.reset(Document(q.saved))
 
