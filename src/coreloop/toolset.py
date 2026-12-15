@@ -67,6 +67,8 @@ def build_tools(
     profile: dict[str, Any] | None = None,
     *,
     searxng_url: str | None = None,
+    read_roots: Sequence[str | Path] = (),
+    write_roots: Sequence[str | Path] = (),
 ) -> list[ToolInfo]:
     """Resolve tool names and ``ToolInfo`` objects into a list of tools.
 
@@ -74,7 +76,8 @@ def build_tools(
     Names resolve to built-in tools (file tools and bash scoped to *root*), then to
     globally registered ``@tool`` functions. *profile* is a merged profile from
     ``load_profile()``; its ``[config.tool.*]`` settings configure the built-ins.
-    Later entries win on name collisions. Raises ``ValueError`` for an unknown name
+    Later entries win on name collisions. *read_roots* and *write_roots* give the file
+    tools more places (see ``make_tools``). Raises ``ValueError`` for an unknown name
     and ``ImportError`` when web tools are asked for without the ``[web]`` extra.
     """
     items: list[str | ToolInfo] = (
@@ -86,7 +89,9 @@ def build_tools(
     if names & FILE_TOOL_NAMES:
         from .tools import make_tools
 
-        built |= {t.name: t for t in make_tools(root, **_settings(profile, _FILE_SETTINGS))}
+        settings = _settings(profile, _FILE_SETTINGS)
+        files = make_tools(root, read_roots=read_roots, write_roots=write_roots, **settings)
+        built |= {t.name: t for t in files}
     if "bash" in names:
         from .tools.bash import make_bash_tool
 

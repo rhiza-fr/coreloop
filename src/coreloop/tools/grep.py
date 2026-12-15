@@ -2,14 +2,21 @@
 
 import asyncio
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
 from ._shared import _fail, _make_tool_info, _resolve_safe_strict
 
 
-def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float = 30.0) -> ToolInfo:
-    """Build a grep tool scoped to *root* using ripgrep."""
+def make_grep_tool(
+    root: str,
+    *,
+    max_chars: int = 20_000,
+    search_timeout: float = 30.0,
+    extra_roots: Sequence[Path] = (),
+) -> ToolInfo:
+    """Build a grep tool scoped to *root* (and *extra_roots*) using ripgrep."""
     root_path = Path(root).resolve()
 
     async def grep(
@@ -39,7 +46,7 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
             If true, only print paths of files that contain a match.
         """
         try:
-            safe = _resolve_safe_strict(path, root_path)
+            safe = _resolve_safe_strict(path, root_path, extra_roots)
         except ValueError as exc:
             return _fail(f"Error: {exc}")
 
@@ -54,7 +61,8 @@ def make_grep_tool(root: str, *, max_chars: int = 20_000, search_timeout: float 
             cmd += [f"--after-context={after_context}"]
         if files_with_matches:
             cmd.append("--files-with-matches")
-        rel = os.path.relpath(safe, root_path)
+        # In an extra root: an absolute path, so matches print absolute paths.
+        rel = os.path.relpath(safe, root_path) if Path(safe).is_relative_to(root_path) else safe
         if rel != ".":  # with no path rg searches the cwd and prints paths without a "./" prefix
             cmd += ["--", rel]
 

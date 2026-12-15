@@ -1,14 +1,18 @@
 """ls.py -- directory listing tool."""
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
 from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
 
 
-def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
-    """Build an ls tool scoped to *root*, listing up to max_entries per directory."""
+def make_ls_tool(
+    root: str, *, max_entries: int = 500, extra_roots: Sequence[Path] = ()
+) -> ToolInfo:
+    """Build an ls tool scoped to *root* (and *extra_roots*), listing up to max_entries
+    per directory."""
     root_path = Path(root).resolve()
 
     async def ls(path: str = ".") -> str:
@@ -22,7 +26,7 @@ def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
             Path to the directory, relative to the root or absolute inside it.
         """
         try:
-            safe = _resolve_safe_strict(path, root_path)
+            safe = _resolve_safe_strict(path, root_path, extra_roots)
         except ValueError as exc:
             return _fail(f"Error: {exc}")
 
@@ -43,7 +47,7 @@ def make_ls_tool(root: str, *, max_entries: int = 500) -> ToolInfo:
                     target = os.readlink(full)
                     abs_target = target if Path(target).is_absolute() else str(safe_path / target)
                     try:
-                        _resolve_safe(abs_target, root_path)
+                        _resolve_safe(abs_target, root_path, extra_roots)
                         lines.append(f"{name} -> {target}")
                     except ValueError:
                         lines.append(f"{name} -> <outside root>")

@@ -2,14 +2,18 @@
 
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
 from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe
 
 
-def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
-    """Build a write tool scoped to *root* with an atomic write via a temp file."""
+def make_write_tool(
+    root: str, *, max_bytes: int = 10 * 1024 * 1024, extra_roots: Sequence[Path] = ()
+) -> ToolInfo:
+    """Build a write tool scoped to *root* (and *extra_roots*) with an atomic write via a
+    temp file."""
     root_path = Path(root).resolve()
 
     async def write(path: str, content: str) -> str:
@@ -26,7 +30,7 @@ def make_write_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo
             The complete new content of the file.
         """
         try:
-            safe = Path(_resolve_safe(path, root_path))
+            safe = Path(_resolve_safe(path, root_path, extra_roots))
         except ValueError as exc:
             return _fail(f"Error: {exc}")
         data = content.encode("utf-8")

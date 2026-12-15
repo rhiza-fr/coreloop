@@ -365,8 +365,11 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         arg = str(Path(arg).expanduser())
         # The default system prompt names the root; regenerate it, but keep a custom one.
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+        from ._skills import self_roots
+
         scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash"}]
-        agent.tools.update({t.name: t for t in build_tools(scoped, arg, profile)})
+        built = build_tools(scoped, arg, profile, **self_roots(agent))
+        agent.tools.update({t.name: t for t in built})
         agent.root = arg
         if was_default:
             agent.system = default_system(list(agent.tools.values()), arg)
@@ -706,6 +709,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
     from ..profiles import load_profile, profile_names, resolve_profile
     from ..toolset import load_plugins
     from . import _config
+    from ._skills import self_roots
 
     def profile(agent: Agent, arg: str) -> str:
         """Show the profiles, or switch to one: /profile <name>."""
@@ -720,7 +724,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         raw = load_profile(arg)
         load_plugins(raw.get("plugins") or [])
         # Build the new profile's tools before changing anything, so a bad name fails cleanly.
-        new_tools = build_tools(cfg.tools or [], agent.root, raw)
+        new_tools = build_tools(cfg.tools or [], agent.root, raw, **self_roots(agent))
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
         # Replace the tools a profile gives (built-ins and the old profile's list); keep
         # the ones the session added (MCP servers, /self tools, plugins loaded since).
@@ -864,13 +868,11 @@ async def repl(
             await _plain_repl(state)
     finally:
         if (path := state.save_session()) is not None:
-            _console.print(
-                state.resume_hint(path), style=DIM, highlight=False, soft_wrap=True
-            )
+            _console.print(state.resume_hint(path), style=DIM, highlight=False, soft_wrap=True)
 
 
 def _rgb(color: str) -> tuple[int, int, int]:
-    """"#61afef" as the (r, g, b) tuple click.style takes."""
+    """ "#61afef" as the (r, g, b) tuple click.style takes."""
     return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
@@ -935,9 +937,7 @@ async def _plain_repl(state: _Repl) -> None:
                             _console.print(f"  {msg.content}", markup=False)
                     elif msg.role == "tool":
                         display = (msg.content or "")[: state.preview_chars]
-                        _console.print(
-                            f"  [{msg.name}] {display}", style=DIM, markup=False
-                        )
+                        _console.print(f"  [{msg.name}] {display}", style=DIM, markup=False)
             # On an error the conversation is kept, as in the terminal UI.
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)

@@ -239,14 +239,17 @@ are filled in. A skill cannot take the name of a REPL command (`/model`, `/help`
 A project's skill comes with the repository, so you may not have written it: when it
 would add tools, `core` asks you first.
 
-The bundled `/self` skill teaches the model how coreloop is configured and extended, and
-gives it two tools: `coreloop_config` (show the config with secrets hidden, set or unset
-a key, add a profile, pick the default profile) and `coreloop_extensions` (list, read
-and write plugins in `~/.coreloop/plugins/` and skills in `~/.coreloop/skills/`). Every
-change is shown and needs a `y` from you. A plugin it writes is imported at once (its
-commands work straight away, its tools are enabled for the session) and added to
-`[profiles.default] plugins`; a skill it writes is a command at once. It refuses to
-write a literal API key: use a `{{VAR}}` reference.
+The bundled `/self` skill teaches the model how coreloop is configured and extended. It
+gives the model the file tools (`read`, `ls`, `grep`, `edit`, `write`) and lets them
+reach coreloop's own files by absolute path: the config file, `~/.coreloop/plugins/` and
+`~/.coreloop/skills/` to change, and coreloop's installed source to read only. Every edit
+or write there shows the diff or content and needs a `y` from you, even where your
+permission rules allow edits. An edit that leaves the config invalid TOML, or adds a literal API
+key, is undone (use a `{{VAR}}` reference); `read` shows literal keys as `***`. A plugin
+it writes is imported at once (its commands work straight away, its tools are enabled
+for the session) and added to `[profiles.default] plugins`; a skill it writes is a
+command at once. `coreloop_config` shows the config with secrets hidden and picks the
+default profile. `/root` and `/profile` keep this access for the rest of the session.
 
 ```text
 /self add a /time command that prints the local date and time

@@ -49,6 +49,8 @@ To build the tools yourself, for example with other limits:
 from coreloop import Agent, make_bash_tool, make_tools, make_web_tools
 
 file_tools = make_tools("/my/project")  # read, ls, edit, write, grep
+# More places by absolute path: read_roots for read, ls and grep only; write_roots for all five.
+more = make_tools("/my/project", read_roots=["/docs"], write_roots=["/my/notes"])
 web_tools = make_web_tools(max_chars=8000)  # web_search, web_fetch
 bash = make_bash_tool("/my/project")
 

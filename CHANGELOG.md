@@ -26,6 +26,14 @@
 
 ### Changed
 
+- **`/self` uses the file tools.** It lets `read`, `ls`, `grep`, `edit` and `write` reach
+  the config file, `~/.coreloop/plugins/` and `~/.coreloop/skills/` (and coreloop's source,
+  read-only), and every change there asks you. A config edit that is not valid TOML or
+  adds a literal API key is undone; a plugin loads and a skill becomes a command as soon as
+  it is written. `coreloop_extensions` is gone, and `coreloop_config` only shows the
+  config and picks the default profile.
+- **Library:** `make_tools()` and `build_tools()` take `read_roots` and `write_roots`:
+  more directories or files the file tools accept by absolute path.
 - **Questions from `core` appear in a card** above the editor with their choices; a card
   can also take a typed reply (Tab). Questions asked at the same time are shown one by one.
 - **The config moved to `~/.coreloop/config.toml`**, next to sessions, plugins and skills,

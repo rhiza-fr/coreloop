@@ -1,5 +1,6 @@
 """Skills: discovery, /skill commands that send a Prompt, and the /self tools."""
 
+import json
 import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -7,8 +8,11 @@ from typing import Any, cast
 
 import pytest
 
+from coreloop import Agent
+from coreloop._tool_execution import exec_tool
 from coreloop.cli import _run, _skills, commands
-from coreloop.types import Message
+from coreloop.permissions import Decision, Permissions, Request
+from coreloop.types import FunctionCall, Message, ToolCall, ToolResult
 
 
 @pytest.fixture
@@ -65,7 +69,7 @@ def test_later_dirs_win(tmp_path: Path):
 
 def test_bundled_self_skill_exists():
     skill = _skills.discover_skills([_skills.BUNDLED])["self"]
-    assert skill.tools == ["coreloop_config", "coreloop_extensions"]
+    assert skill.tools == ["read", "ls", "grep", "edit", "write", "coreloop_config"]
     assert "{coreloop:config_path}" in skill.body
 
 
@@ -83,7 +87,8 @@ async def test_skill_command_sends_rendered_prompt(
     assert prompt.endswith("add a command")
     assert "{coreloop:" not in prompt
     assert str(home) in prompt
-    assert set(agent.tools) == {"coreloop_config", "coreloop_extensions"}
+    assert set(agent.tools) == {"read", "ls", "grep", "edit", "write", "coreloop_config"}
+    assert _skills.SelfFiles.of(agent) is not None
 
 
 class _UI:
@@ -100,43 +105,122 @@ class _UI:
         return self.answer
 
 
-def _tools(tmp_path: Path, ui: _UI | None) -> tuple[_run._Repl, dict[str, Any]]:
-    repl = _run._Repl(
-        cast("Any", _Agent(str(tmp_path))),
-        profile=None,
-        commands=commands,
-        header=None,
-        profile_name="default",
-    )
+def _repl(agent: Any, ui: _UI | None) -> _run._Repl:
+    repl = _run._Repl(agent, profile=None, commands=commands, header=None, profile_name="default")
     repl.ui = ui
+    return repl
+
+
+def _tools(tmp_path: Path, ui: _UI | None) -> tuple[_run._Repl, dict[str, Any]]:
+    repl = _repl(cast("Any", _Agent(str(tmp_path))), ui)
     return repl, {t.name: t.fn for t in _skills.make_self_tools(repl)}
 
 
 @pytest.mark.asyncio
-async def test_config_tool_shows_redacted_and_needs_approval(home: Path, tmp_path: Path):
+async def test_config_tool_shows_redacted_and_use_needs_approval(home: Path, tmp_path: Path):
     config = Path(_skills._config_file())
     config.write_text(
-        config.read_text(encoding="utf-8") + 'api_key = "sk-secret"\n', encoding="utf-8"
+        config.read_text(encoding="utf-8") + 'api_key = "sk-secret"\n[profiles.other]\n',
+        encoding="utf-8",
     )
     _, tools = _tools(tmp_path, None)
     shown = await tools["coreloop_config"]("show")
     assert "sk-secret" not in shown and "***" in shown
-    assert "declined" in await tools["coreloop_config"]("set", "default", "model", "x")
-    assert "Refused" in await tools["coreloop_config"]("set", "default", "api_key", "sk-2")
+    assert "declined" in await tools["coreloop_config"]("use", "other")
 
     ui = _UI(answer=True)
     _, tools = _tools(tmp_path, ui)
-    assert "Done" in await tools["coreloop_config"]("set", "default", "llm_timeout", "30")
+    assert "Done" in await tools["coreloop_config"]("use", "other")
     data = tomllib.loads(config.read_text(encoding="utf-8"))
-    assert data["profiles"]["default"]["llm_timeout"] == 30
+    assert data["default_profile"] == "other"
     assert "# keep" in config.read_text(encoding="utf-8")
     assert ui.questions
 
 
+class _Self:
+    """A real Agent after /self, whose tool calls run through its hooks."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.asked: list[Request] = []
+
+        async def asker(request: Request) -> Decision:
+            self.asked.append(request)
+            return Decision(allow=True)
+
+        (tmp_path / "project").mkdir(exist_ok=True)
+        self.agent = Agent("m", root=tmp_path / "project", hooks=[Permissions(asker=asker)])
+        self.repl = _repl(self.agent, _UI(answer=True))
+        self.n = 0
+
+    async def start(self) -> None:
+        assert isinstance(await self.repl.command("/self hi", lambda _r: None), _run.Prompt)
+
+    async def call(self, name: str, **args: Any) -> ToolResult:
+        self.n += 1
+        call = ToolCall(
+            id=f"c{self.n}", function=FunctionCall(name=name, arguments=json.dumps(args))
+        )
+        _, result, _ = await exec_tool(call, self.agent)
+        return result
+
+
 @pytest.mark.asyncio
-async def test_extensions_tool_writes_and_loads_a_plugin(home: Path, tmp_path: Path):
-    ui = _UI(answer=True)
-    repl, tools = _tools(tmp_path, ui)
+async def test_self_reads_the_package_and_writes_only_its_own_files(home: Path, tmp_path: Path):
+    s = _Self(tmp_path)
+    await s.start()
+    skill_md = _skills.BUNDLED / "self" / "SKILL.md"
+    assert "coreloop" in (await s.call("read", path=str(skill_md))).content
+    denied = await s.call("write", path=str(skill_md), content="x")
+    assert denied.is_error and "outside" in denied.content
+    assert not s.asked  # reading asks nothing; the denied write never got to ask
+
+    path = home / "skills" / "haiku" / "SKILL.md"
+    body = "---\nname: haiku\ndescription: Write a haiku\n---\nWrite a haiku.\n"
+    out = await s.call("write", path=str(path), content=body)
+    assert "/haiku is available now" in out.content, out
+    assert s.asked and s.asked[-1].path == path.resolve()
+    assert isinstance(await s.repl.command("/haiku tea", lambda _r: None), _run.Prompt)
+
+    # /root keeps the roots /self added.
+    other = tmp_path / "other"
+    other.mkdir()
+    await s.repl.command(f"/root {other}", lambda _r: None)
+    assert "coreloop" in (await s.call("read", path=str(skill_md))).content
+
+
+@pytest.mark.asyncio
+async def test_self_config_edits_are_checked(home: Path, tmp_path: Path):
+    s = _Self(tmp_path)
+    await s.start()
+    config = Path(_skills._config_file()).resolve()
+    config.write_text(config.read_text(encoding="utf-8") + 'api_key = "sk-old"\n', encoding="utf-8")
+    before = config.read_text(encoding="utf-8")
+
+    shown = (await s.call("read", path=str(config))).content
+    assert "sk-old" not in shown and 'api_key = "***"' in shown
+    assert "sk-old" not in (await s.call("grep", pattern="api_key", path=str(config))).content
+
+    bad = await s.call("edit", path=str(config), old_text='model = "m"', new_text="model = ")
+    assert bad.is_error and "not valid TOML" in bad.content
+    assert config.read_text(encoding="utf-8") == before
+    leak = await s.call(
+        "edit", path=str(config), old_text='model = "m"', new_text='model = "m"\ntoken = "abc"'
+    )
+    assert leak.is_error and "secret" in leak.content
+    assert config.read_text(encoding="utf-8") == before
+
+    ok = await s.call("edit", path=str(config), old_text='model = "m"', new_text='model = "x"')
+    assert not ok.is_error and "valid" in ok.content
+    data = tomllib.loads(config.read_text(encoding="utf-8"))
+    assert data["profiles"]["default"]["model"] == "x"
+    assert data["profiles"]["default"]["api_key"] == "sk-old"  # an old secret may stay
+    assert s.asked
+
+
+@pytest.mark.asyncio
+async def test_self_writes_and_loads_a_plugin(home: Path, tmp_path: Path):
+    s = _Self(tmp_path)
+    await s.start()
     code = (
         "from coreloop import tool\n"
         "from coreloop.cli import commands\n\n"
@@ -144,36 +228,23 @@ async def test_extensions_tool_writes_and_loads_a_plugin(home: Path, tmp_path: P
         '    """Upper-case a word."""\n    return word.upper()\n\n'
         "commands['/hello_test'] = lambda agent, arg: 'hello'\n"
     )
+    path = home / "plugins" / "greet.py"
     try:
-        out = await tools["coreloop_extensions"]("write", "plugin", "greet", code)
-        assert "Wrote and loaded" in out, out
-        assert "/hello_test" in repl.commands()
-        assert "shout_word" in repl.agent.tools
+        out = await s.call("write", path=str(path), content=code)
+        assert "Loaded" in out.content, out
+        assert "/hello_test" in s.repl.commands()
+        assert "shout_word" in s.agent.tools
         data = tomllib.loads(Path(_skills._config_file()).read_text(encoding="utf-8"))
-        assert data["profiles"]["default"]["plugins"] == [str(home / "plugins" / "greet.py")]
-        listing = await tools["coreloop_extensions"]("list")
-        assert "greet" in listing
-        bad = await tools["coreloop_extensions"]("write", "plugin", "bad", "def (:")
-        assert "syntax error" in bad
+        assert data["profiles"]["default"]["plugins"] == [str(path)]
     finally:
         commands.pop("/hello_test", None)
 
 
 @pytest.mark.asyncio
-async def test_extensions_tool_writes_a_skill_usable_at_once(home: Path, tmp_path: Path):
-    repl, tools = _tools(tmp_path, _UI(answer=True))
-    body = "---\nname: haiku\ndescription: Write a haiku\n---\nWrite a haiku about the topic.\n"
-    out = await tools["coreloop_extensions"]("write", "skill", "haiku", body)
-    assert "/haiku is available now" in out
-    result = await repl.command("/haiku tea", lambda _r: None)
-    assert isinstance(result, _run.Prompt) and result.endswith("tea")
-    declined = _tools(tmp_path, _UI(answer=False))[1]
-    assert "declined" in await declined["coreloop_extensions"]("write", "skill", "x", body)
-
-
-@pytest.mark.asyncio
 async def test_rewriting_a_plugin_reloads_its_tools(home: Path, tmp_path: Path):
-    repl, tools = _tools(tmp_path, _UI(answer=True))
+    s = _Self(tmp_path)
+    await s.start()
+    path = str(home / "plugins" / "reload_me.py")
 
     def code(version: str, extra: str = "") -> str:
         return (
@@ -182,20 +253,30 @@ async def test_rewriting_a_plugin_reloads_its_tools(home: Path, tmp_path: Path):
             f'    """Which version."""\n    return "{version}"\n' + extra
         )
 
-    out = await tools["coreloop_extensions"]("write", "plugin", "reload_me", code("v1"))
-    assert "Wrote and loaded" in out, out
+    out = await s.call("write", path=path, content=code("v1"))
+    assert "Loaded" in out.content, out
     extra = '\n@tool\ndef plugin_extra() -> str:\n    """More."""\n    return "x"\n'
-    out = await tools["coreloop_extensions"]("write", "plugin", "reload_me", code("v2", extra))
-    assert "Wrote and loaded" in out and "Reloaded: plugin_version" in out, out
-    assert "plugin_extra" in repl.agent.tools
+    out = await s.call("write", path=path, content=code("v2", extra))
+    assert "Loaded" in out.content and "Reloaded: plugin_version" in out.content, out
+    assert "plugin_extra" in s.agent.tools
     from coreloop.tool_registry import get_tool
 
     info = get_tool("plugin_version")
     assert info is not None and info.fn() == "v2"
-    broken = await tools["coreloop_extensions"]("write", "plugin", "reload_me", "1/0\n")
-    assert "importing it failed" in broken
+    broken = await s.call("write", path=path, content="1/0\n")
+    assert "failed" in broken.content
     info = get_tool("plugin_version")
     assert info is not None and info.fn() == "v2"  # the working version stays registered
+
+
+def test_redact_text_hides_literal_secrets_only():
+    text = (
+        'api_key = "sk-1"\nmodel = "m"\nkey2 = "{{VAR}}"\n'
+        "web = {api_key = \"sk-2\"}\nconfig.toml:3:token = 't'\n"
+    )
+    out = _skills.redact_text(text)
+    assert "sk-1" not in out and "sk-2" not in out and "'t'" not in out
+    assert 'model = "m"' in out and "{{VAR}}" in out
 
 
 @pytest.mark.asyncio
@@ -221,16 +302,6 @@ async def test_project_skills_cannot_take_over_commands_and_ask_for_tools(
 
 
 @pytest.mark.asyncio
-async def test_skill_names_must_be_commands(home: Path, tmp_path: Path):
-    _, tools = _tools(tmp_path, _UI(answer=True))
-    out = await tools["coreloop_extensions"]("write", "skill", "MySkill", "Do it.\n")
-    assert "lower-case" in out
-    body = "---\nname: other_name\n---\nDo it.\n"
-    out = await tools["coreloop_extensions"]("write", "skill", "mine", body)
-    assert "/other_name is available now" in out
-
-
-@pytest.mark.asyncio
 async def test_project_skill_still_asks_after_the_root_changes(home: Path, tmp_path: Path):
     skills = tmp_path / "repo" / ".coreloop" / "skills"
     skills.mkdir(parents=True)
@@ -240,15 +311,3 @@ async def test_project_skill_still_asks_after_the_root_changes(home: Path, tmp_p
     repl.agent.root = str(home)
     assert await repl.command("/wipe now", lambda _r: None) == "handled"
     assert ui.questions and "bash" not in repl.agent.tools
-
-
-@pytest.mark.asyncio
-async def test_config_tool_refuses_nested_secrets(home: Path, tmp_path: Path):
-    _, tools = _tools(tmp_path, _UI(answer=True))
-    nested = '{config = {web = {api_key = "sk-nested"}}}'
-    assert "Refused" in await tools["coreloop_config"]("add_profile", "p", "", nested)
-    web = '{api_key = "sk-nested"}'
-    assert "Refused" in await tools["coreloop_config"]("set", "default", "config.web", web)
-    assert "sk-nested" not in Path(_skills._config_file()).read_text(encoding="utf-8")
-    ok = '{config = {web = {api_key = "{{WEB_KEY}}"}}}'
-    assert "Done" in await tools["coreloop_config"]("add_profile", "p", "", ok)
