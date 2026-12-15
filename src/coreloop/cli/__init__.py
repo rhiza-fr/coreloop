@@ -15,6 +15,7 @@ except ImportError:
 from .. import __version__
 from .._logging import setup_logging
 from ..agent import Agent
+from ..permissions import Permissions
 from ..profiles import (
     default_profile_name,
     get_config,
@@ -101,7 +102,7 @@ def _mcp_lifespan(profile: dict[str, Any]) -> list[Lifespan]:
 
 
 def _ensure_home_config() -> None:
-    """Create ``~/.coreloop.toml`` from the bundled config on first run, and read it
+    """Create ``~/.coreloop/config.toml`` from the bundled config on first run, and read it
     from then on (``$CORELOOP_CONFIG`` names the file to use instead)."""
     try:
         from ._config import ensure_file
@@ -135,7 +136,7 @@ def main(
     profile: str | None = typer.Option(
         None,
         "--profile",
-        help="Named profile from ~/.coreloop.toml (default: its default_profile, else default)",
+        help="Named profile from ~/.coreloop/config.toml (default: its default_profile, else default)",
         rich_help_panel=_P,
     ),
     model: str | None = typer.Option(
@@ -273,7 +274,7 @@ def main(
 ) -> None:
     """A minimal LLM agent -- interactive REPL or one-shot with [bold]-p PROMPT[/bold].
 
-    On first run, [cyan]~/.coreloop.toml[/cyan] is created from the bundled default.
+    On first run, [cyan]~/.coreloop/config.toml[/cyan] is created from the bundled default.
     Edit it to set your provider credentials and default tools.
 
     [bold]Examples[/bold]
@@ -366,7 +367,10 @@ def main(
             if tools_opt is not None
             else None
         )
-        agent = Agent.from_config(agent_cfg, hooks=turn_limit(max_turns), tools=built_tools)
+        permissions = Permissions.from_config(get_config("permissions", raw))
+        agent = Agent.from_config(
+            agent_cfg, hooks=[turn_limit(max_turns), permissions], tools=built_tools
+        )
 
     session_path = None
     if resume is not None:

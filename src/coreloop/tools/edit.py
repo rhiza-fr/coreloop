@@ -3,14 +3,18 @@
 import asyncio
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
 from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe, _resolve_safe_strict
 
 
-def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
-    """Build an edit tool scoped to *root* with an atomic write via a temp file."""
+def make_edit_tool(
+    root: str, *, max_bytes: int = 10 * 1024 * 1024, extra_roots: Sequence[Path] = ()
+) -> ToolInfo:
+    """Build an edit tool scoped to *root* (and *extra_roots*) with an atomic write via a
+    temp file."""
     root_path = Path(root).resolve()
 
     async def edit(
@@ -34,7 +38,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
         """
         if not old_text:
             try:
-                safe = _resolve_safe(path, root_path)
+                safe = _resolve_safe(path, root_path, extra_roots)
             except ValueError as exc:
                 return _fail(f"Error: {exc}")
             if not Path(safe).exists():
@@ -57,7 +61,7 @@ def make_edit_tool(root: str, *, max_bytes: int = 10 * 1024 * 1024) -> ToolInfo:
             # file exists and old_text is empty -- fall through to the empty-file check below
         else:
             try:
-                safe = _resolve_safe_strict(path, root_path)
+                safe = _resolve_safe_strict(path, root_path, extra_roots)
             except ValueError as exc:
                 return _fail(f"Error: {exc}")
 

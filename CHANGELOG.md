@@ -2,6 +2,68 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`ask_user` tool.** The model asks you a question, with options when there are a few
+  clear answers, and waits. In the REPL it appears in the question card: a number picks an
+  option, Tab types your own answer. The default system prompt also asks for questions that
+  make sense on their own. In the library: `make_ask_tool(asker)`.
+- **Permissions.** `[config.permissions]` lists tools, or tools on paths, to `ask` about,
+  `allow` or `deny` (`ask = ["edit", "write", "bash"]`). The REPL shows the diff, content or
+  command and asks: yes, always for this session, no, or a reply that tells the model what
+  to do instead. `-p` declines what would ask. In the library, `Permissions` is the hook,
+  with an `asker` you supply.
+- **`/recap`** says where the conversation stands: goal, what is done, decisions, the open
+  question, a suggested next message and the files edited. It does not change the history.
+- **A recap panel.** After a run that used tools, the same recap appears above the editor
+  once you have been idle for 3 seconds, and Tab puts the suggested message in the editor.
+  It is left out while you have not given a task. Typing cancels it, Esc hides it. Only with an endpoint on your machine or network;
+  `[config.ui.core] auto_recap = false` turns it off. Resuming a session shows it too.
+- **`/context`** shows what fills the context: system prompt, tool schemas, your messages,
+  replies, tool results, and the three largest messages.
+- **Context in view.** Each run's end line says how much it added to the context
+  (`+3.2k ctx`); a tool result of a tenth of the window or more is flagged; from 80% the
+  footer's context turns amber and adds `/compact`; the footer names the session (or says
+  `not saved`).
+- **Library:** `complete(tools=...)` describes tools to the model without running them, so a
+  request built from `agent.messages` can reuse the server's prompt cache.
+- **Library, for subagent plugins:** every event carries `depth` (0 for the top agent), so
+  a trace sink can place each event in the tree; `agent.add_hook(hook)` adds a hook to an
+  agent that already exists, and `coreloop.hooks.find_hook(hooks, Kind)` finds one inside
+  chains. `docs/library.md` adds recipes for watching the tree, an inbox for a running
+  subagent, and cancelling background subagents when `core` exits.
+
+### Changed
+
+- **`/self` uses the file tools.** It lets `read`, `ls`, `grep`, `edit` and `write` reach
+  the config file, `~/.coreloop/plugins/` and `~/.coreloop/skills/` (and coreloop's source,
+  read-only), and every change there asks you. A config edit that is not valid TOML or
+  adds a literal API key is undone; a plugin loads and a skill becomes a command as soon as
+  it is written. `coreloop_extensions` is gone, and `coreloop_config` only shows the
+  config and picks the default profile.
+- **Library:** `make_tools()` and `build_tools()` take `read_roots` and `write_roots`:
+  more directories or files the file tools accept by absolute path.
+- **Questions from `core` appear in a card** above the editor with their choices; a card
+  can also take a typed reply (Tab). Questions asked at the same time are shown one by one.
+- **The config moved to `~/.coreloop/config.toml`**, next to sessions, plugins and skills,
+  so `CORELOOP_HOME` moves all of coreloop's files. An existing `~/.coreloop.toml` is still
+  used until `~/.coreloop/config.toml` exists; move it when you no longer run an older `core`.
+- **`@path` says what it did.** Each attached file is listed with its rough token cost and
+  says when it was cut at 200 KB; a file mention that cannot be attached says why. Names
+  with spaces work as `@"my notes.txt"`, and completion quotes them (they used to be
+  dropped silently).
+- **`/compact`** sends the session's tools too, so llama.cpp reuses its cached prompt instead
+  of processing the whole conversation again.
+
+### Fixed
+
+- **`Agent.ask()`** returns `""` when the run ends without a reply (on tool calls, the turn
+  limit or a stop); it used to return an earlier turn's answer.
+- **`web_fetch`** reads at most 1 MB of a page, also when the server sends no
+  `Content-Length`; a larger page is cut instead of refused.
+- **`@path` completion** skips `node_modules`, `.venv` and similar directories even when
+  they are not gitignored.
+
 ## [0.5.0] — 2026-12-14
 
 ### Added

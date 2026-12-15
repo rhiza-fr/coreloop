@@ -100,6 +100,17 @@ async def test_ask_returns_the_final_text_and_accepts_a_string():
     assert agent.messages[0].content == "question"
 
 
+@pytest.mark.asyncio
+async def test_ask_returns_empty_when_the_run_ends_without_a_reply():
+    agent = Agent(
+        model="t",
+        cache_dir=None,
+        hooks=[Script(_text("old"), _call("missing", "{}")), MaxTurnsHook(1)],
+    )
+    assert await agent.ask("first") == "old"
+    assert await agent.ask([*agent.messages, Message(role="user", content="next")]) == ""
+
+
 class Answer(BaseModel):
     value: int
 
@@ -149,6 +160,9 @@ async def test_as_tool_runs_a_linked_child_and_rolls_up_usage(monkeypatch):
     assert [s.depth for s in starts] == [0, 1]
     assert starts[1].parent_run_id == parent.run_id
     assert starts[1].parent_call_id == "call_r"
+    # every event, not only RunStart, says which level of the tree it came from
+    assert {e.depth for e in events if e.run_id == parent.run_id} == {0}
+    assert {e.depth for e in events if e.run_id == starts[1].run_id} == {1}
     assert parent.last_run is not None
     assert parent.last_run.usage.total_tokens == 33  # two parent calls + one child call
 

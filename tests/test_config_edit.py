@@ -152,7 +152,7 @@ def test_agent_endpoint_is_settable():
 
 
 def test_first_edit_starts_from_the_bundled_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """With no ~/.coreloop.toml yet, `core config set` copies the config core reads
+    """With no ~/.coreloop/config.toml yet, `core config set` copies the config core reads
     (the bundled one) and edits that, instead of writing a one-profile stub."""
     from coreloop import profiles
 
@@ -161,19 +161,22 @@ def test_first_edit_starts_from_the_bundled_config(tmp_path: Path, monkeypatch: 
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.delenv("CORELOOP_CONFIG", raising=False)
+    monkeypatch.delenv("CORELOOP_HOME", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(profiles, "_CONFIG_PATH", bundled)
     profiles._load_config.cache_clear()
 
     result = CliRunner().invoke(app, ["config", "set", "qq", "model", "foo"])
     assert result.exit_code == 0, result.output
-    text = (home / ".coreloop.toml").read_text(encoding="utf-8")
+    created = home / ".coreloop" / "config.toml"
+    text = created.read_text(encoding="utf-8")
     data = tomllib.loads(text)
     assert data["profiles"]["default"]["model"] == "m"
     assert data["profiles"]["qq"] == {"model": "foo"}
     assert "# my comment" in text
     # Core now reads the edited file, not the bundled one.
-    assert profiles.config_path() == home / ".coreloop.toml"
+    assert profiles.config_path() == created
+    assert not (home / ".coreloop.toml").exists()
     assert profiles.resolve_profile("qq").model == "foo"
     assert tomllib.loads(bundled.read_text(encoding="utf-8")) == tomllib.loads(CONFIG)
 
@@ -184,3 +187,21 @@ def test_config_show_defaults_to_the_default_profile(config: Path):
     _config.save(doc)
     shown = CliRunner().invoke(app, ["config", "show"])
     assert "[profiles.work]" in shown.output
+
+
+def test_an_older_home_config_is_still_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """~/.coreloop.toml (coreloop 0.5) is read and edited while ~/.coreloop/config.toml
+    does not exist; once that one exists, it wins."""
+    from coreloop import profiles
+
+    monkeypatch.delenv("CORELOOP_CONFIG", raising=False)
+    monkeypatch.delenv("CORELOOP_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    legacy = tmp_path / ".coreloop.toml"
+    legacy.write_text(CONFIG, encoding="utf-8")
+    assert profiles.user_config_file() == legacy
+    assert _config.config_file() == legacy
+    new = tmp_path / ".coreloop" / "config.toml"
+    new.parent.mkdir()
+    new.write_text(CONFIG, encoding="utf-8")
+    assert profiles.user_config_file() == new

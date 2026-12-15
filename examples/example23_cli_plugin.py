@@ -12,7 +12,7 @@ Load it into core (tools are opt-in: name them in --tools):
 then try "remind me to buy milk and call Sam", "I called Sam", and /todos.
 /help lists /todos with the first line of its docstring.
 
-Or put it in a profile in ~/.coreloop.toml:
+Or put it in a profile in ~/.coreloop/config.toml:
 
     [profiles.todo]
     plugins = ["examples/example23_cli_plugin.py"]

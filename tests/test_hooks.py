@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from coreloop import Agent, AgentHooks, MaxTurnsHook, Message, ToolDecision
+from coreloop.hooks import HookChain, find_hook
 from coreloop.tool_registry import ToolInfo
 from coreloop.types import FunctionCall, ToolCall
 
@@ -312,3 +313,41 @@ async def test_on_after_llm_default_returns_none():
     agent = _agent(hooks)
     result = await hooks.on_after_llm(agent, _text_msg("hi"))
     assert result is None
+
+
+# -- add_hook / find_hook ------------------------------------------------------
+
+
+class _Marker(AgentHooks):
+    pass
+
+
+class _Absent(AgentHooks):
+    pass
+
+
+def test_add_hook_replaces_the_default_then_chains():
+    agent = Agent(model="t", cache_dir=None)
+    first, second = _Marker(), MaxTurnsHook(3)
+    agent.add_hook(first)
+    assert agent.hooks is first
+    agent.add_hook(second)
+    assert isinstance(agent.hooks, HookChain) and agent.hooks.hooks == [first, second]
+
+
+def test_add_hook_appends_to_an_existing_chain():
+    limit = MaxTurnsHook(3)
+    agent = Agent(model="t", cache_dir=None, hooks=[limit])
+    chain = agent.hooks
+    assert isinstance(chain, HookChain)
+    marker = _Marker()
+    agent.add_hook(marker)
+    assert agent.hooks is chain and chain.hooks == [limit, marker]
+
+
+def test_find_hook_looks_inside_nested_chains_in_order():
+    inner, outer = _Marker(), _Marker()
+    hooks = HookChain([MaxTurnsHook(1), HookChain([inner]), outer])
+    assert find_hook(hooks, _Marker) is inner
+    assert find_hook(hooks, _Absent) is None
+    assert find_hook(None, _Marker) is None

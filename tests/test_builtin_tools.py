@@ -176,3 +176,31 @@ def test_resolve_safe_absolute_outside(sandbox):
     """An absolute path outside root raises ValueError."""
     with pytest.raises(ValueError, match="path traversal denied"):
         _resolve_safe("/outside/secret.txt", sandbox)
+
+
+# -- extra roots ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_extra_roots_read_only_and_writable(tmp_path: Path):
+    root, ro, rw = tmp_path / "root", tmp_path / "ro", tmp_path / "rw"
+    for d in (root, ro, rw):
+        d.mkdir()
+    (ro / "ref.txt").write_text("needle in ro\n", encoding="utf-8")
+    (root / "ref.txt").write_text("project\n", encoding="utf-8")
+    single = tmp_path / "single.toml"
+    single.write_text("a = 1\n", encoding="utf-8")
+    tools = {t.name: t.fn for t in make_tools(root, read_roots=[ro], write_roots=[rw, single])}
+
+    assert await tools["read"](str(ro / "ref.txt")) == "needle in ro\n"
+    assert await tools["read"]("ref.txt") == "project\n"  # relative: the main root
+    assert "ref.txt" in await tools["ls"](str(ro))
+    found = await tools["grep"]("needle", str(ro))
+    assert (ro / "ref.txt").as_posix() in found
+    denied = await tools["write"](str(ro / "new.txt"), "x")
+    assert "outside the allowed roots" in denied and not (ro / "new.txt").exists()
+    assert "Wrote" in await tools["write"](str(rw / "sub" / "new.txt"), "x")
+    assert "Replaced" in await tools["edit"](str(single), "a = 1", "a = 2")
+    # A file root admits only that file, not its siblings.
+    assert "outside" in await tools["write"](str(tmp_path / "other.toml"), "x")
+    assert "outside" in await tools["read"](str(tmp_path / "elsewhere.txt"))

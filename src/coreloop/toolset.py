@@ -17,7 +17,7 @@ from .tool_registry import ToolInfo, get_tool
 
 FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python"}
+BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user"}
 
 # make_tools() keyword -> [config] key. Only keys present in the profile are passed,
 # so the factory defaults apply otherwise.
@@ -42,6 +42,8 @@ _TOOL_RULES = {
     "edit": "Use edit for small changes to long files. old_text must match the file exactly, "
     "including indentation, and appear exactly once.",
     "bash": "Use bash to run code and tests and check your work.",
+    "ask_user": "When you cannot go on without the user's decision, ask with ask_user. "
+    "Otherwise do not stop to ask.",
 }
 # Tools that can change files, and tools that can read them.
 _CHANGING_TOOLS = frozenset({"edit", "write", "bash", "python"})
@@ -67,6 +69,8 @@ def build_tools(
     profile: dict[str, Any] | None = None,
     *,
     searxng_url: str | None = None,
+    read_roots: Sequence[str | Path] = (),
+    write_roots: Sequence[str | Path] = (),
 ) -> list[ToolInfo]:
     """Resolve tool names and ``ToolInfo`` objects into a list of tools.
 
@@ -74,7 +78,8 @@ def build_tools(
     Names resolve to built-in tools (file tools and bash scoped to *root*), then to
     globally registered ``@tool`` functions. *profile* is a merged profile from
     ``load_profile()``; its ``[config.tool.*]`` settings configure the built-ins.
-    Later entries win on name collisions. Raises ``ValueError`` for an unknown name
+    Later entries win on name collisions. *read_roots* and *write_roots* give the file
+    tools more places (see ``make_tools``). Raises ``ValueError`` for an unknown name
     and ``ImportError`` when web tools are asked for without the ``[web]`` extra.
     """
     items: list[str | ToolInfo] = (
@@ -86,12 +91,18 @@ def build_tools(
     if names & FILE_TOOL_NAMES:
         from .tools import make_tools
 
-        built |= {t.name: t for t in make_tools(root, **_settings(profile, _FILE_SETTINGS))}
+        settings = _settings(profile, _FILE_SETTINGS)
+        files = make_tools(root, read_roots=read_roots, write_roots=write_roots, **settings)
+        built |= {t.name: t for t in files}
     if "bash" in names:
         from .tools.bash import make_bash_tool
 
         workdir = str(Path(root).resolve()) if root else "."
         built["bash"] = make_bash_tool(workdir, **_settings(profile, _BASH_SETTINGS))
+    if "ask_user" in names:
+        from .tools.ask import make_ask_tool
+
+        built["ask_user"] = make_ask_tool()
     if "python" in names:
         from .tools.code import make_code_tool
 
@@ -143,6 +154,10 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
             "If CLAUDE.md or AGENTS.md exists in the project, read it: it describes the "
             "project's commands and conventions."
         )
+    rules.append(
+        "A question to the user must make sense on its own: name the file, option or "
+        "decision it is about, since the user may not have followed your work."
+    )
     rules.append("When the task is done, reply with a short summary.")
     body = "\n".join(f"- {rule}" for rule in rules)
     return (

@@ -3,6 +3,7 @@
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from coreloop.web_tools import make_web_tools
@@ -22,6 +23,13 @@ def _mock_client(*, json=None, text=None, headers=None, raise_for_status=None):
     client.__aexit__ = AsyncMock(return_value=None)
     client.get = AsyncMock(return_value=response)
     return client
+
+
+def _fetch_client(body: str | bytes, status: int = 200):
+    """Return an AsyncClient factory whose requests all answer *body*."""
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(status, content=body))
+    return lambda **kw: real(transport=transport, **kw)
 
 
 # -- ImportError when html_to_markdown is absent --------------------------------
@@ -99,7 +107,7 @@ async def test_web_search_appends_config_hint_for_searxng_error():
     tool = next(t for t in make_web_tools(searxng_url=None) if t.name == "web_search")
     with patch.dict("os.environ", {"SEARXNG_URL": ""}):
         result = await tool.fn(query="test")
-    assert "coreloop.toml" in result
+    assert ".coreloop/config.toml" in result
 
 
 # -- web_fetch ------------------------------------------------------------------
@@ -107,8 +115,7 @@ async def test_web_search_appends_config_hint_for_searxng_error():
 
 @pytest.mark.asyncio
 async def test_web_fetch_returns_content():
-    client = _mock_client(text="<h1>Hello world</h1>")
-    with patch("coreloop.web_tools.httpx.AsyncClient", return_value=client):
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<h1>Hello world</h1>")):
         tool = next(t for t in make_web_tools() if t.name == "web_fetch")
         result = await tool.fn(url="https://example.com")
     assert "Hello world" in result
@@ -116,8 +123,7 @@ async def test_web_fetch_returns_content():
 
 @pytest.mark.asyncio
 async def test_web_fetch_respects_max_chars():
-    client = _mock_client(text="<p>" + "x" * 500 + "</p>")
-    with patch("coreloop.web_tools.httpx.AsyncClient", return_value=client):
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
         tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
         result = await tool.fn(url="https://example.com")
     assert len(result) == 100
@@ -130,3 +136,27 @@ async def test_web_fetch_returns_error_on_exception():
         result = await tool.fn(url="https://example.com")
     assert result.startswith("Error:")
     assert "timeout" in result
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_caps_a_body_without_content_length():
+    async def endless():
+        while True:
+            yield b"x" * 65536
+
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=endless()))
+    with patch(
+        "coreloop.web_tools.httpx.AsyncClient", lambda **kw: real(transport=transport, **kw)
+    ):
+        tool = next(t for t in make_web_tools(max_chars=2_000_000) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", extract_mode="raw")
+    assert len(result) == 1_000_000
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_reports_http_errors():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("gone", status=404)):
+        tool = next(t for t in make_web_tools() if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com")
+    assert result.startswith("Error:") and "404" in result

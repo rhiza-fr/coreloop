@@ -34,4 +34,4 @@ jobs:
       - uses: actions/checkout@v7
       - run: uv lock --upgrade
       - run: uv sync --all-extras
-      - run: uv run pytest
+      - run: uv run pytest -m "not slow and not scenario"

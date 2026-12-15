@@ -36,7 +36,7 @@ from .events import (
     TurnEnd,
     TurnStart,
 )
-from .hooks import AgentHooks, _safe_hook, as_hooks
+from .hooks import AgentHooks, HookChain, _safe_hook, as_hooks
 from .tool_registry import RunContext, ToolInfo
 from .toolset import build_tools
 from .types import Message, ToolCall, ToolResult, Usage
@@ -220,7 +220,7 @@ class Agent:
         profile's ``tools``) with its ``[config.tool.*]`` settings, and, when the
         profile sets no ``system`` and there are tools, uses ``default_system()``.
         config_path overrides the default config file location
-        ($CORELOOP_CONFIG, else ~/.coreloop.toml, else the bundled default).
+        ($CORELOOP_CONFIG, else ~/.coreloop/config.toml, else the bundled default).
         """
         import dataclasses
 
@@ -478,7 +478,6 @@ class Agent:
             RunStart(
                 run_id=self._run_id,
                 model=self.model,
-                depth=self.depth,
                 parent_run_id=self._parent.run_id if self._parent is not None else None,
                 parent_call_id=self._parent_call_id,
             )
@@ -530,7 +529,8 @@ class Agent:
     ) -> str | T:
         """Run the full loop on *prompt* and return the answer.
 
-        Without *schema*: the text of the last assistant message ("" if none).
+        Without *schema*: the text of the run's final assistant reply ("" if the run
+        ended without one: on tool calls, the turn limit or a stop).
         With *schema*: one extra LLM call, constrained to the schema, turns the
         conversation into a validated instance (its usage is added to
         ``last_run.usage``). Validation errors propagate.
@@ -538,14 +538,8 @@ class Agent:
         async for _ in self.events(prompt, usage=usage):
             pass
         if schema is None:
-            return next(
-                (
-                    m.content
-                    for m in reversed(self._messages)
-                    if m.role == "assistant" and m.content
-                ),
-                "",
-            )
+            last = self._messages[-1] if self._messages else None
+            return (last.content or "") if last and last.role == "assistant" else ""
         from .complete import complete  # complete imports this module
 
         extra = Usage()
@@ -566,6 +560,20 @@ class Agent:
             if dst is not None:
                 _add_usage(dst, extra)
         return result
+
+    def add_hook(self, hook: AgentHooks) -> None:
+        """Add *hook* after the agent's other hooks; it applies from the next hook call.
+
+        For plugins and front ends that extend an agent they did not build (from a
+        lifespan, a command or a tool). Find a hook again with
+        ``coreloop.hooks.find_hook(agent.hooks, Kind)``.
+        """
+        if isinstance(self.hooks, HookChain):
+            self.hooks.hooks.append(hook)
+        elif type(self.hooks) is AgentHooks:  # the no-op default
+            self.hooks = hook
+        else:
+            self.hooks = HookChain([self.hooks, hook])
 
     def fork(self, **overrides: Any) -> "Agent":
         """A child agent with this agent's settings and an empty history.
@@ -678,7 +686,9 @@ class Agent:
     # -- loop helpers ----------------------------------------------
 
     def _emit[E: Event](self, event: E) -> E:
-        """Send *event* to the trace sink (failures are logged, never raised)."""
+        """Tag *event* with this agent's depth and send it to the trace sink (failures
+        are logged, never raised)."""
+        event.depth = self.depth
         if self.trace is not None:
             try:
                 self.trace(event)

@@ -2,7 +2,8 @@
 
 ``Agent.events()`` yields these; ``Agent.run()`` is the same stream reduced to
 messages. Every event carries the ``run_id`` (set by ``Agent.start()``), the
-``turn`` index (0 before the first turn) and a timestamp.
+``turn`` index (0 before the first turn), the agent's ``depth`` (0 for the top
+agent, 1 for its subagents, ...) and a timestamp.
 
     RunStart  -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
 
@@ -24,16 +25,16 @@ from .types import Message, ToolCall, Usage
 class _Event(BaseModel):
     run_id: str
     turn: int = 0
+    depth: int = 0
     time: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class RunStart(_Event):
     """A run began. For a subagent, *parent_run_id* and *parent_call_id* name the
-    run and tool call that started it, and *depth* is its nesting level (0 = top)."""
+    run and tool call that started it."""
 
     kind: Literal["run_start"] = "run_start"
     model: str
-    depth: int = 0
     parent_run_id: str | None = None
     parent_call_id: str | None = None
 

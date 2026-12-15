@@ -1,10 +1,9 @@
-"""Edit ``~/.coreloop.toml`` in place: profiles and keys, keeping comments and layout.
+"""Edit the config file (``~/.coreloop/config.toml``) in place: profiles and keys, keeping comments and layout.
 
 Used by ``core config`` and the REPL's ``/profile`` and ``/config`` commands, and by
 the ``/self`` skill's ``coreloop_config`` tool.
 """
 
-import os
 import re
 import tomllib
 from pathlib import Path
@@ -21,10 +20,9 @@ _NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def config_file() -> Path:
-    """The file to edit: ``$CORELOOP_CONFIG``, else ``~/.coreloop.toml``."""
-    if env := os.environ.get("CORELOOP_CONFIG"):
-        return Path(env)
-    return Path.home() / ".coreloop.toml"
+    """The file to edit: ``$CORELOOP_CONFIG``, else ``~/.coreloop/config.toml`` (or an
+    older ``~/.coreloop.toml`` while that one does not exist)."""
+    return profiles.user_config_file()
 
 
 def ensure_file() -> Path:

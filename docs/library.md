@@ -21,7 +21,7 @@ The `core` CLI is built from these pieces; see [cli.md](cli.md). Built-in tools 
 - [Quick start](#quick-start)
 - [`Agent`](#agent) · [Driving the loop yourself](#driving-the-loop-yourself)
 - [Custom tools](#custom-tools)
-- [Hooks](#hooks)
+- [Hooks](#hooks) · [Permissions](#permissions)
 - [Events and tracing](#events-and-tracing)
 - [Subagents](#subagents)
 - [Structured output](#structured-output)
@@ -53,7 +53,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Or load settings from a named profile in `~/.coreloop.toml` (see [Profiles](#profiles-and-agentconfig)):
+Or load settings from a named profile in `~/.coreloop/config.toml` (see [Profiles](#profiles-and-agentconfig)):
 
 ```python
 agent = Agent.from_profile("openai")
@@ -105,7 +105,7 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | Method / property | Description |
 |---|---|
 | `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects; `messages` may be a prompt string |
-| `ask(prompt, *, schema=None)` | Run the loop and return the final text, or a validated `schema` instance |
+| `ask(prompt, *, schema=None)` | Run the loop and return the final text (`""` if the run ended without a reply), or a validated `schema` instance |
 | `fork(**overrides)` | Child agent with the same settings, empty history, linked to this one |
 | `as_tool(name, description, *, schema=None, max_depth=3)` | This agent as a tool; each call runs a fresh fork |
 | `events(messages, *, usage=None)` | Same loop, yielding typed events (see [Events and tracing](#events-and-tracing)) |
@@ -117,6 +117,7 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | `run_usage` | Live token usage of the current run |
 | `tools` | Mutable `dict[str, ToolInfo]` of the tools offered to the LLM |
 | `add_tools(*tools)` | Add tools by name or `ToolInfo` |
+| `add_hook(hook)` | Add a hook after the agent's other hooks (see [Hooks](#hooks)) |
 | `abort()` | Cancel immediately; `on_after_agent` is not called. Tool calls cut off get an error result, so the history can be continued |
 | `reset()` | Clear history and stop flag |
 | `stopped` | `True` after `stop()` or `abort()` |
@@ -299,17 +300,63 @@ API; use it to tag messages (`pinned`, `source`) for such policies.
 `MaxTurnsHook(n)` calls `agent.stop("max_turns")` after `n` turns; the counter resets on each
 `run()`, so it enforces a per-run limit, not a lifetime one.
 
+`agent.add_hook(hook)` adds a hook to an agent that already exists, after its other hooks;
+plugins use it from a [lifespan](cli.md#plugins-your-own-tools-and-commands), a command or a tool.
+`find_hook(agent.hooks, Kind)` (from `coreloop.hooks`) returns the first hook of that type,
+looking inside chains, or `None`.
+
+### Permissions
+
+`Permissions` is a hook that allows, asks about or denies each tool call by tool name and
+path:
+
+```python
+from coreloop import Agent, Permissions
+from coreloop.permissions import Decision, Request
+
+
+async def asker(request: Request) -> Decision:
+    answer = input(f"Allow {request.tool} {request.path or ''}? [y/a/n] ")
+    return Decision(answer in ("y", "a"), always=answer == "a")
+
+
+perms = Permissions(
+    allow=["edit:docs/*"],
+    ask=["edit", "write", "bash"],
+    deny=["*:~/.ssh/*"],
+    asker=asker,
+)
+agent = Agent(model="qwen3.5:9b", tools=["read", "edit", "write", "bash"], hooks=perms)
+```
+
+A rule is a tool name (`*` and `?` work as in file names), optionally followed by `:` and
+a path glob. The path of a call is its `path` argument (`workdir` for `bash`), resolved
+against the agent's root; a relative or `~` path in a rule is expanded the same way, and `*`
+also matches `/`. A rule with a path never matches a call without one.
+
+Any matching `deny` rule denies the call. Otherwise the most specific matching `allow` or
+`ask` rule decides (an exact path beats a glob, a glob beats a bare tool name; on a tie,
+`ask` wins), and with no match, `default` (`"allow"`) does. To ask, the hook awaits
+`asker(Request)`; the `Decision` allows the call, allows it for the rest of the session
+(`always=True` adds an exact `allow` rule), or denies it with a `reason` that the model
+reads. With no asker, a call that needs asking is denied. `perms.add("ask", rule)` adds a
+rule later; `Permissions.of(agent)` finds the hook in an agent's hooks.
+
+Rules decide what to ask about; they are not a sandbox. `bash` and `python` can reach any
+file whatever their path argument says.
+
 ## Events and tracing
 
 `agent.events(messages)` runs the same loop as `run()` and yields typed events, all
-tagged with `run_id`, `turn` and `time`:
+tagged with `run_id`, `turn`, `depth` (0 for the top agent, 1 for its subagents, ...) and
+`time`:
 
 ```
 RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
 ```
 
 `ToolStart` arrives before the tool runs; `LLMEnd.message` and `TurnEnd.assistant` are the
-message stored in history (after `on_after_llm`), so `run()` yields hook replacements; `RunStart` carries `depth`, `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
+message stored in history (after `on_after_llm`), so `run()` yields hook replacements; `RunStart` carries `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
 `"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
 the run's summed `usage`, and `error`. `step()` emits the turn events only.
 
@@ -341,8 +388,8 @@ answer = await lead.ask("Which is bigger, Paris or Tokyo?")
 ```
 
 - The child is linked to the calling agent: its usage is added to the caller's run,
-  `stop()`/`abort()` on the caller reach it, and its `RunStart` carries `depth`,
-  `parent_run_id` and `parent_call_id`. A child without its own trace sink writes to the
+  `stop()`/`abort()` on the caller reach it, its events carry its `depth`, and its
+  `RunStart` carries `parent_run_id` and `parent_call_id`. A child without its own trace sink writes to the
   caller's, so one JSONL file holds the whole tree.
 - With `schema`, the tool result's `data` is the validated instance and `content` its JSON.
 - Calls deeper than `max_depth` (default 3) return an error result instead of running.
@@ -353,6 +400,77 @@ answer = await lead.ask("Which is bigger, Paris or Tokyo?")
 `ask(prompt, schema=Model)` runs the full tool loop, then makes one extra LLM call
 constrained to the schema and returns a validated instance; that call's usage is added to
 `last_run.usage` but is not part of the traced `RunEnd`.
+
+### Subagents in plugins
+
+**Watching the tree.** The trace sink already receives the events of the agent and of every
+child that has no sink of its own, each tagged with `depth` and `run_id`. To watch without
+replacing a `--trace` file, wrap the sink the agent has:
+
+```python
+def watch(agent, on_event):
+    """Send every event of *agent* and its subagents to *on_event* too."""
+    old = agent.trace
+
+    def sink(event):
+        on_event(event)
+        if old is not None:
+            old(event)
+
+    agent.trace = sink
+```
+
+`fork()` copies the sink when it is called, so wrap before forking; `as_tool()` children pick
+up the caller's sink at each call.
+
+**An inbox.** To send a running subagent a message, queue it and add it to the history from
+`on_before_turn`, which runs before each LLM call:
+
+```python
+import asyncio
+
+from coreloop import AgentHooks, Message
+
+
+class Inbox(AgentHooks):
+    def __init__(self):
+        self.queue: asyncio.Queue[str] = asyncio.Queue()
+
+    async def on_before_turn(self, agent):
+        while not self.queue.empty():
+            agent.append(Message(role="user", content=self.queue.get_nowait()))
+
+
+inbox = Inbox()
+child = lead.fork(hooks=inbox)
+task = asyncio.create_task(child.ask("Survey the tests"))
+inbox.queue.put_nowait("Skip tests/fixtures.")
+```
+
+**Background children.** A forked child is linked: `stop()`/`abort()` on the parent reach it
+while it runs, also when the parent is between runs. Nothing ends it when the session
+ends, so in `core` a plugin cancels its tasks from a [lifespan](cli.md#plugins-your-own-tools-and-commands):
+
+```python
+from contextlib import asynccontextmanager
+
+from coreloop.cli import lifespans
+
+background: set[asyncio.Task] = set()
+
+
+@asynccontextmanager
+async def stop_background(agent, profile):
+    try:
+        yield
+    finally:
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+
+
+lifespans.append(stop_background)
+```
 
 ## Structured output
 
@@ -388,6 +506,10 @@ record = await complete(agent.messages, model="qwen3:8b", schema=Triage)
 It is deliberately not an `Agent` parameter: constrained decoding and tool-calling cannot
 coexist in one turn, so the loop stays unconstrained and `complete()` is the terminal
 extraction step.
+
+`complete(agent.messages, tools=list(agent.tools.values()), ...)` describes the agent's tools
+to the model without running them. The request then starts like the agent's own, so a server
+with a prompt cache (llama.cpp) processes only what you added.
 
 ## Images
 
@@ -439,7 +561,7 @@ answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", con
 
 ## Profiles and `AgentConfig`
 
-`Agent.from_profile("openai")` reads the same `~/.coreloop.toml` profiles as `core`; the
+`Agent.from_profile("openai")` reads the same `~/.coreloop/config.toml` profiles as `core`; the
 file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. An unknown key logs a warning on `coreloop.profiles` and is ignored. The shipped

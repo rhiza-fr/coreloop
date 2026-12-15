@@ -1,6 +1,7 @@
 """Execution modes: one-shot (-p PROMPT) and interactive REPL."""
 
 import inspect
+import json
 import os
 import re
 import shutil
@@ -22,11 +23,14 @@ from rich.text import Text
 
 from ..agent import Agent
 from ..hooks import MaxTurnsHook
+from ..permissions import Decision, Permissions, Request
 from ..profiles import get_config
 from ..tool_registry import list_tools
+from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
 from ..types import Message, load_messages, save_messages
 from . import _herdr
+from ._theme import ACCENT, DIM, ERROR, KEY, MARKDOWN, WARN
 
 
 class Prompt(str):
@@ -40,8 +44,8 @@ Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
 """A REPL slash command: called with the agent and the text after the command name;
 returns text to print, a ``Prompt`` to send to the model, or None."""
 
-_console = Console()
-_COMMAND_STYLE = "magenta"
+_console = Console(theme=MARKDOWN)
+_COMMAND_STYLE = KEY
 _HTTP_ERROR_BODY_PREVIEW = 500
 
 _HTTP_HINTS: dict[int, str] = {
@@ -226,11 +230,11 @@ _ALIASES = {"/clear": "/new"}
 _COMMAND_LIKE = re.compile(r"/[A-Za-z][\w-]*")
 
 
-_KEY_STYLE = "#b08050"  # greyed orange, as in the status line
-_NAME_STYLE = "bright_magenta"
-_VALUE_STYLE = "cyan"
-_HINT_STYLE = "bright_black"
-_WARN_STYLE = "yellow"
+_KEY_STYLE = KEY
+_NAME_STYLE = f"bold {ACCENT}"
+_VALUE_STYLE = ""
+_HINT_STYLE = DIM
+_WARN_STYLE = WARN
 _WARN_PREFIXES = ("Not a directory:", "Unknown command:", "No saved session:")
 # "/help  List..." or "  read: ..."
 _NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
@@ -362,8 +366,11 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         arg = str(Path(arg).expanduser())
         # The default system prompt names the root; regenerate it, but keep a custom one.
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+        from ._skills import self_roots
+
         scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash"}]
-        agent.tools.update({t.name: t for t in build_tools(scoped, arg, profile)})
+        built = build_tools(scoped, arg, profile, **self_roots(agent))
+        agent.tools.update({t.name: t for t in built})
         agent.root = arg
         if was_default:
             agent.system = default_system(list(agent.tools.values()), arg)
@@ -395,6 +402,10 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             )
         return "\n".join(lines)
 
+    def context(agent: Agent, _arg: str) -> str:
+        """Show what fills the context: prompt, tools, messages by kind, the largest ones."""
+        return context_report(agent)
+
     def system(agent: Agent, _arg: str) -> str:
         """Show the system prompt."""
         return agent.system or "No system prompt."
@@ -406,6 +417,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         "/root": root,
         "/think": think,
         "/usage": usage,
+        "/context": context,
         "/system": system,
     }
 
@@ -439,6 +451,52 @@ def fmt_tokens(n: int) -> str:
     return f"{k:.1f}k"
 
 
+def context_report(agent: Agent) -> str:
+    """Where the context goes: the system prompt, the tool schemas and each kind of
+    message, and the three largest messages. Shares are estimated from sizes (4
+    characters a token), scaled to the total the server last reported."""
+    from ._tui import args_summary
+
+    calls = {tc.id: tc for m in agent.messages for tc in m.tool_calls or []}
+    schemas = [
+        {"name": t.name, "description": t.description, "parameters": t.parameters}
+        for t in agent.tools.values()
+    ]
+    kinds = {"system": "system prompt", "user": "your messages", "assistant": "replies"}
+    names = ["system prompt", "tool schemas", "your messages", "replies", "tool results"]
+    parts = dict.fromkeys(names, 0)
+    parts["tool schemas"] = len(json.dumps(schemas)) if schemas else 0
+    sizes: list[tuple[int, str]] = []
+    for m in agent.messages:
+        size = len(m.content or "") + sum(
+            len(tc.function.name) + len(tc.function.arguments) for tc in m.tool_calls or []
+        )
+        if m.role == "tool":
+            call = calls.get(m.tool_call_id or "")
+            args = args_summary(call.function.arguments, 50) if call else ""
+            label = f"{m.name or 'tool'}({args})"
+        else:
+            first = (m.content or "").strip().splitlines()[:1]
+            label = f"{kinds.get(m.role, m.role)}: {first[0][:50] if first else '(tool calls)'}"
+        parts[kinds.get(m.role, "tool results")] += size
+        sizes.append((size, label))
+    used = next((m.usage.total_tokens for m in reversed(agent.messages) if m.usage), 0)
+    chars = sum(parts.values())
+    scale = used / chars if used and chars else 1 / 4
+    window = agent.served_context_window
+    total = used or round(chars / 4)
+    head = f"Context: {total:,} tokens" if used else f"Context: about {total:,} tokens"
+    if window:
+        head += f" of {window:,} ({100 * total / window:.0f}%)"
+    lines = [head]
+    lines += [f"  {name:<14}{round(n * scale):>9,}" for name, n in parts.items()]
+    if largest := sorted(sizes, reverse=True)[:3]:
+        lines.append("Largest:")
+        lines += [f"  {round(n * scale):>9,}  {label}" for n, label in largest]
+    lines.append("Shares are estimated from message sizes.")
+    return "\n".join(lines)
+
+
 def _context_label(agent: Agent) -> str:
     """'[1.2k/64k] ' context-usage badge for the prompt, or '' when nothing is known.
 
@@ -462,7 +520,7 @@ def _prompt_session(**kwargs: Any) -> PromptSession[str]:
     def _newline(event: Any) -> None:
         event.current_buffer.insert_text("\n")
 
-    return PromptSession(key_bindings=keys, lexer=SimpleLexer("ansigreen"), **kwargs)
+    return PromptSession(key_bindings=keys, lexer=SimpleLexer("class:editor"), **kwargs)
 
 
 class _Repl:
@@ -491,6 +549,7 @@ class _Repl:
         self.autosave = bool(get_config("ui.core.autosave", profile, True))
         # The file save_session() writes: the resumed or named one, else a new one.
         self.session_path: Path | None = None
+        self.resumed = False  # set by /resume; the terminal UI then shows a recap
         self._probed: tuple[str, str] | None = None
         from ._skills import skill_commands
 
@@ -527,7 +586,7 @@ class _Repl:
         try:
             self.save_session()
         except OSError as exc:
-            out(Text(f"  Session not saved: {exc}", style="red"))
+            out(Text(f"  Session not saved: {exc}", style=ERROR))
 
     def _resume(self, agent: Agent, arg: str) -> str:
         """Continue a saved session: /resume <number|name|path>; no argument lists them."""
@@ -547,6 +606,7 @@ class _Repl:
         agent.start(messages)
         agent.system = agent.system  # replaces the saved system prompt with the current one
         self.session_path = path
+        self.resumed = True
         return f"Resumed {len(messages)} messages from {path}"
 
     def _rename(self, _agent: Agent, arg: str) -> str:
@@ -624,7 +684,7 @@ class _Repl:
         except Exception as exc:  # noqa: BLE001 (a broken command must not end the session)
             # KeyError's str() adds quotes around the message.
             detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
-            out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style="red"))
+            out(Text(f"Error in {name}: {type(exc).__name__}: {detail}", style=ERROR))
             return "handled"
         if isinstance(result, Prompt):
             return result
@@ -634,7 +694,7 @@ class _Repl:
         failed = bool(result) and result.startswith(_WARN_PREFIXES)
         changed = key == "/new" or (arg and key in ("/model", "/root", "/profile") and not failed)
         if status_line and changed:
-            out(Text.assemble(_default_header(self.agent), style="cyan"))
+            out(Text.assemble(_default_header(self.agent), style=ACCENT))
         return "handled"
 
 
@@ -650,6 +710,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
     from ..profiles import load_profile, profile_names, resolve_profile
     from ..toolset import load_plugins
     from . import _config
+    from ._skills import self_roots
 
     def profile(agent: Agent, arg: str) -> str:
         """Show the profiles, or switch to one: /profile <name>."""
@@ -664,7 +725,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         raw = load_profile(arg)
         load_plugins(raw.get("plugins") or [])
         # Build the new profile's tools before changing anything, so a bad name fails cleanly.
-        new_tools = build_tools(cfg.tools or [], agent.root, raw)
+        new_tools = build_tools(cfg.tools or [], agent.root, raw, **self_roots(agent))
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
         # Replace the tools a profile gives (built-ins and the old profile's list); keep
         # the ones the session added (MCP servers, /self tools, plugins loaded since).
@@ -808,36 +869,63 @@ async def repl(
             await _plain_repl(state)
     finally:
         if (path := state.save_session()) is not None:
-            _console.print(
-                state.resume_hint(path), style="bright_black", highlight=False, soft_wrap=True
-            )
+            _console.print(state.resume_hint(path), style=DIM, highlight=False, soft_wrap=True)
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    """ "#61afef" as the (r, g, b) tuple click.style takes."""
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
 async def _plain_repl(state: _Repl) -> None:
     """The REPL for piped stdin (and tests): one line per message, plain output."""
     agent = state.agent
-    _console.print(state.header or _default_header(agent), style="cyan", highlight=False)
+    _console.print(state.header or _default_header(agent), style=ACCENT, highlight=False)
     names = "  ".join(["/quit", *state.commands()])
-    _console.print(f"Commands: {names}\n", style="bright_black", soft_wrap=True)
+    _console.print(f"Commands: {names}\n", style=DIM, soft_wrap=True)
 
     def out(renderable: Any) -> None:
         _console.print(renderable, highlight=False)
 
+    async def ask_permission(request: Request) -> Decision:
+        target = f" {request.path}" if request.path else ""
+        _console.print(f"  {request.tool}{target}: {json.dumps(request.args)[:300]}", style=WARN)
+        try:
+            text = typer.prompt("Allow? y yes, a always, n no, or type a reply", default="n")
+        except (EOFError, KeyboardInterrupt, typer.Abort):
+            return Decision(False)
+        key = text.strip().lower()
+        if key in ("y", "a", "n"):
+            return Decision(key != "n", always=key == "a")
+        return Decision(False, reason=text.strip())
+
+    async def ask_user(question: str, options: list[str]) -> str | None:
+        _console.print(f"? {question}", style=WARN)
+        for i, option in enumerate(options, 1):
+            _console.print(f"  {i} {option}", highlight=False)
+        try:
+            text = typer.prompt("Answer (a number or your own words)").strip()
+        except (EOFError, KeyboardInterrupt, typer.Abort):
+            return None
+        if text.isdigit() and 1 <= int(text) <= len(options):
+            return options[int(text) - 1]
+        return text or None
+
+    perms = Permissions.of(agent)
+    if perms is not None and perms.asker is None:
+        perms.asker = ask_permission
     _herdr.report("idle")
     try:
         while True:
+            if (tool := AskUser.of(agent)) is not None and tool.asker is None:
+                tool.asker = ask_user
             await state.discover()
             try:
-                # reset=False leaves green on, so the typed text is green too.
-                label = _context_label(agent) + typer.style(
-                    "You", fg="green", bold=True, reset=False
-                )
+                label = _context_label(agent) + typer.style("You", fg=_rgb(ACCENT), bold=True)
                 user_input = typer.prompt(label)
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 typer.echo()
                 break
-            finally:
-                typer.echo(typer.style(""), nl=False)
 
             result = await state.command(user_input, out, status_line=True)
             if result == "quit":
@@ -858,27 +946,29 @@ async def _plain_repl(state: _Repl) -> None:
                             for tc in msg.tool_calls:
                                 _console.print(
                                     f"  tool: {tc.function.name}({tc.function.arguments})",
-                                    style="yellow",
+                                    style="bold",
                                 )
                         elif msg.content and not msg.partial:
                             _console.print(f"  {msg.content}", markup=False)
                     elif msg.role == "tool":
                         display = (msg.content or "")[: state.preview_chars]
-                        _console.print(
-                            f"  [{msg.name}] {display}", style="bright_black", markup=False
-                        )
+                        _console.print(f"  [{msg.name}] {display}", style=DIM, markup=False)
             # On an error the conversation is kept, as in the terminal UI.
             except httpx.HTTPStatusError as exc:
                 print_http_error(exc)
             except (httpx.TimeoutException, TimeoutError) as exc:
-                _console.print(timeout_message(exc, agent), style="red", markup=False)
+                _console.print(timeout_message(exc, agent), style=ERROR, markup=False)
             except httpx.RequestError as exc:
-                _console.print(f"Error: request failed: {exc}", style="red")
+                _console.print(f"Error: request failed: {exc}", style=ERROR)
             else:
                 if note := end_note(agent):
-                    _console.print(f"  {note}", style="yellow", markup=False)
+                    _console.print(f"  {note}", style=WARN, markup=False)
             state.save_turn(out)
             typer.echo()
             _herdr.report("idle")
     finally:
+        if perms is not None and perms.asker == ask_permission:
+            perms.asker = None
+        if (tool := AskUser.of(agent)) is not None and tool.asker == ask_user:
+            tool.asker = None
         _herdr.release()

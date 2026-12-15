@@ -5,8 +5,9 @@ Guidance for Claude Code in this repository. User docs: `README.md`, `docs/cli.m
 ## Commands
 
 ```bash
-uv run pytest                      # tests (quick: skips the REPL scenarios)
-uv run pytest -m scenario          # REPL scenarios (~1 min); run after changing cli/
+uv run pytest                      # tests (quick: skips the REPL scenarios and MCP; parallel, -n0 for pdb)
+uv run pytest -m scenario          # REPL scenarios (~45 s); run after changing cli/
+uv run pytest -m mcp               # MCP against a real server (~1 min); run after changing mcp.py
 uv run ty check                    # types (mcp import errors without the [mcp] extra are expected)
 uv run core --profile qq           # REPL against the local llama.cpp model
 uv run core -p "prompt" --tools read,ls,grep --root . --trace run.jsonl --profile qq
@@ -20,7 +21,7 @@ uv run core -p "prompt" --tools read,ls,grep --root . --trace run.jsonl --profil
 
 - Use `--profile qq` (llama.cpp on `localhost:8080`). Avoid Ollama with big models: llama.cpp already uses most of the GPU.
 - Never send repository files to third-party providers (DeepSeek, OpenAI, ...).
-- Run REPL experiments in a scratch directory with `CORELOOP_CONFIG` and `CORELOOP_HOME` pointing there, so a model with write tools or `/self` does not change the repo or `~/.coreloop.toml`.
+- Run REPL experiments in a scratch directory with `CORELOOP_CONFIG` and `CORELOOP_HOME` pointing there, so a model with write tools or `/self` does not change the repo or `~/.coreloop/config.toml`.
 - Drive the TUI in a herdr pane (`herdr pane run/send-text/send-keys/read`); from Git Bash set `MSYS_NO_PATHCONV=1` or `/` is rewritten to a Windows path.
 
 ## Architecture
@@ -29,15 +30,16 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 
 - `types.py`: Pydantic `Message` and friends, mirroring the OpenAI chat format. `reasoning`, `meta`, and tool `is_error`/`data` are never sent to the API.
 - `config.py`: `AgentConfig`, the serialisable bundle of `Agent` parameters (hooks excluded).
-- `profiles.py`: loads `.coreloop.toml` (`$CORELOOP_CONFIG` > `~/.coreloop.toml` > bundled `src/coreloop/.coreloop.toml`); `[profiles.default]` is the base, named profiles merge on top, `[config]` is the settings tree, `{{VAR}}` reads the environment.
+- `profiles.py`: loads `.coreloop.toml` (`$CORELOOP_CONFIG` > `$CORELOOP_HOME/config.toml` (default `~/.coreloop`) > legacy `~/.coreloop.toml` > bundled `src/coreloop/.coreloop.toml`); `[profiles.default]` is the base, named profiles merge on top, `[config]` is the settings tree, `{{VAR}}` reads the environment.
 - `_api_client.py`: raw `httpx` SSE client (`stream_chat`), tool-call delta stitching, retries, `list_models`, `discover_context_window`.
 - `tool_registry.py`: `@tool`, `ToolInfo`, `RunContext`; schemas from type annotations, descriptions from numpy docstrings.
-- `tools/`: built-ins (`read`, `ls`, `edit`, `write`, `grep`, `bash`, `python` code mode). Closures capture the root and enforce it. Built-ins report failures with `_fail()` (a `ToolError`); output that merely starts with "Error" is not flagged. `bash` on Windows is Git Bash, never WSL `System32\bash.exe`. Code mode is not a sandbox.
+- `tools/`: built-ins (`read`, `ls`, `edit`, `write`, `grep`, `bash`, `python` code mode, `ask_user` whose `AskUser.asker` the front end sets). Closures capture the root and enforce it. Built-ins report failures with `_fail()` (a `ToolError`); output that merely starts with "Error" is not flagged. `bash` on Windows is Git Bash, never WSL `System32\bash.exe`. Code mode is not a sandbox.
 - `web_tools.py` (`[web]` extra), `mcp.py` (`[mcp]` extra): optional tool sources.
 - `toolset.py`: `build_tools()` is the one place names become `ToolInfo`; also `default_system()`, `load_plugins()`.
 - `_tool_execution.py`: `exec_tool()` runs hooks, validates arguments, injects `RunContext`, applies the timeout; always returns a `ToolResult`.
 - `agent.py`: `Agent`, the loop. `events()` is `start()` plus `step()` until done; `run()` reduces events to messages. Also `fork`/`as_tool` subagents, `stop`/`abort`, `from_config`/`from_profile`.
 - `events.py`: typed run events and `JsonlTrace`.
+- `permissions.py`: `Permissions`, the hook that allows, asks or denies tool calls by `tool[:path-glob]` rules; the front end supplies the `asker`. Not a sandbox.
 - `hooks.py`: `AgentHooks`, `HookChain`, `MaxTurnsHook`. Hook exceptions are swallowed except `HookError` and `critical` hooks; a failing `on_before_tool` denies (fail-closed).
 - `complete.py` / `structured.py`: one-shot `complete()` with optional validated schema output.
 - `_cache.py`: opt-in disk cache keyed by a SHA-256 of the request.

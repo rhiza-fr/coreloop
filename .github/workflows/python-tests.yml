@@ -35,6 +35,9 @@ jobs:
       - name: Run REPL scenario tests
         run: uv run pytest -m scenario
 
+      - name: Run MCP tests
+        run: uv run pytest -m mcp
+
   upgrade-test:
     name: Dependency Upgrade Test
     runs-on: ubuntu-latest
@@ -58,4 +61,4 @@ jobs:
         run: uv sync --all-extras
 
       - name: Run tests with upgraded dependencies
-        run: uv run pytest
+        run: uv run pytest -m "not slow and not scenario"

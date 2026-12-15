@@ -2,6 +2,7 @@
 
 import asyncio
 import itertools
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..tool_registry import ToolInfo
@@ -9,9 +10,13 @@ from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe_strict
 
 
 def make_read_tool(
-    root: str, *, max_lines: int = 100, max_bytes: int = 10 * 1024 * 1024
+    root: str,
+    *,
+    max_lines: int = 100,
+    max_bytes: int = 10 * 1024 * 1024,
+    extra_roots: Sequence[Path] = (),
 ) -> ToolInfo:
-    """Build a read tool scoped to *root* with configurable line and byte limits."""
+    """Build a read tool scoped to *root* (and *extra_roots*) with line and byte limits."""
     root_path = Path(root).resolve()
 
     async def read(path: str, offset: int = 1, limit: int = max_lines) -> str:
@@ -30,7 +35,7 @@ def make_read_tool(
             Maximum number of lines to return.
         """
         try:
-            safe = _resolve_safe_strict(path, root_path)
+            safe = _resolve_safe_strict(path, root_path, extra_roots)
         except ValueError as exc:
             return _fail(f"Error: {exc}")
 

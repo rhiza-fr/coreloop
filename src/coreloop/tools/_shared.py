@@ -1,6 +1,7 @@
 """Shared helpers for built-in file tools: path resolution and ToolInfo construction."""
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..tool_registry import ToolInfo, _context_param, _infer_parameters, parse_docstring
@@ -9,8 +10,12 @@ from ..types import ToolError
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
-def _resolve_safe(requested: str, root: "Path | str") -> str:
-    """Resolve *requested* relative to *root* and raise ValueError on path traversal."""
+def _resolve_safe(requested: str, root: "Path | str", extra_roots: "Sequence[Path]" = ()) -> str:
+    """Resolve *requested* relative to *root* and raise ValueError on path traversal.
+
+    The path may also be inside one of *extra_roots* (resolved directories, or single
+    files), given absolute; relative paths always resolve against *root*.
+    """
     if not isinstance(requested, str):
         # ValueError, not TypeError: callers catch ValueError for every path failure.
         raise ValueError(  # noqa: TRY004
@@ -28,19 +33,23 @@ def _resolve_safe(requested: str, root: "Path | str") -> str:
     except OSError as exc:
         raise ValueError(f"cannot resolve path {requested!r}: {exc}") from exc
 
-    try:
-        resolved.relative_to(root_path)
-    except ValueError:
+    if any(resolved.is_relative_to(r) for r in (root_path, *extra_roots)):
+        return str(resolved)
+    if extra_roots:
+        where = ", ".join(str(r) for r in (root_path, *extra_roots))
         raise ValueError(
-            f"path traversal denied: {requested!r} resolves outside allowed root {root_path}"
-        ) from None
+            f"path traversal denied: {requested!r} is outside the allowed roots {where}"
+        )
+    raise ValueError(
+        f"path traversal denied: {requested!r} resolves outside allowed root {root_path}"
+    )
 
-    return str(resolved)
 
-
-def _resolve_safe_strict(requested: str, root: "Path | str") -> str:
+def _resolve_safe_strict(
+    requested: str, root: "Path | str", extra_roots: "Sequence[Path]" = ()
+) -> str:
     """Like _resolve_safe, but also raises ValueError if the resolved path does not exist."""
-    resolved = _resolve_safe(requested, root)
+    resolved = _resolve_safe(requested, root, extra_roots)
     if not os.path.exists(resolved):
         raise ValueError(f"path does not exist: {requested!r}")
     return resolved

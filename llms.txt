@@ -10,7 +10,7 @@
 ## Docs
 
 - [README](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/README.md): what coreloop is, quick starts for the CLI and the library
-- [CLI](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/cli.md): `core` options, `~/.coreloop.toml` profiles, REPL commands, plugins (tools, slash commands, lifespans), building your own CLI
+- [CLI](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/cli.md): `core` options, `~/.coreloop/config.toml` profiles, REPL commands, plugins (tools, slash commands, lifespans), building your own CLI
 - [Library](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/library.md): `Agent`, custom tools, hooks, events and tracing, subagents, structured output, `Message`, profiles and `AgentConfig`, logging, caching, retries
 - [Tools](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/tools.md): built-in tools and limits, code mode, MCP servers
 
@@ -19,7 +19,7 @@
 ```bash
 core --model qwen3.5:9b                                  # interactive REPL
 core -p "summarise this repo" --tools read,ls,grep --root .   # one-shot, prints the final answer
-core --profile openai -p "hello"                         # profile from ~/.coreloop.toml
+core --profile openai -p "hello"                         # profile from ~/.coreloop/config.toml
 core --tools read,ls,grep,python --root .                # code mode
 core -p "..." --json                                     # every message as JSONL
 core -p "..." --trace run.jsonl                          # run events as JSONL
@@ -29,7 +29,7 @@ core --resume 1                                          # continue the newest s
 core update                                              # upgrade via uv tool / pipx / pip
 ```
 
-REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/copy`, `/self` (the model edits coreloop's config, plugins and skills, with approval). `@path` attaches a file, `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
+REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/recap` (goal, done, open question, next step; shown by itself after runs with tools on a local endpoint unless `[config.ui.core] auto_recap = false`, Tab takes the suggestion; also after `/resume`), `/context` (what fills the context, and the largest messages), `/copy`, `/self` (the model edits coreloop's config, plugins and skills with the file tools, each change approved; invalid TOML or a literal key is undone). `@path` attaches a file (`@"a b.txt"` for spaces; the REPL lists each with its token cost, and says why a file mention was not attached), `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
 
 ## Calling `core` from an LLM or script
 
@@ -45,10 +45,10 @@ git diff | core -p - --session-id bug1 --profile work    # prompt from stdin: lo
 - Only the conversation is saved (`~/.coreloop/sessions/NAME.jsonl`): pass `--profile`, `--tools` and `--root` on every call. Without `--session-id` or `--resume`, `-p` saves nothing.
 - stdout is only the final answer; session notes, warnings and errors go to stderr. `--json` prints this turn's messages, tool calls and results included, as JSONL instead.
 - Exit code 1: an error, or no final answer. The turn is still saved, so after `--max-turns N` runs out, send `-p "continue"` to the same session.
-- Tools run without approval. Limit them with `--tools` (`--tools ""` for none); `--root` does not confine `bash` or `python`.
+- Tools run without approval unless `[config.permissions]` lists `ask`/`deny` rules (`"edit"`, `"edit:docs/*"`, `"*:~/.ssh/*"`); the REPL asks in a card, `-p` declines. Limit tools with `--tools` (`--tools ""` for none); `--root` does not confine `bash` or `python`.
 - Do not run two turns of one session at once: the last to finish overwrites the other.
 
-Inspect and configure profiles (`~/.coreloop.toml`, or the file in `$CORELOOP_CONFIG`; comments are kept):
+Inspect and configure profiles (`~/.coreloop/config.toml`, or the file in `$CORELOOP_CONFIG`; comments are kept):
 
 ```bash
 core config                                   # config file, default profile, every profile's model and endpoint
@@ -101,7 +101,7 @@ Agent(
 
 - `run(messages)`: async generator of `Message`; `partial=True` for streaming chunks.
 - `ask(prompt, schema=None)`: final text, or a validated pydantic instance (one extra constrained call).
-- `events(messages)`: same loop as typed events `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`.
+- `events(messages)`: same loop as typed events `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`; each carries `run_id`, `turn`, `depth` (0 = top agent).
 - `last_run`: final `RunEnd` (`reason`: `done`, `max_turns`, `stopped` or any `stop()` reason, `aborted`, `cancelled`, `error`; `usage`; `error`). `run_usage`: live usage.
 - `stop(reason)`: finish the turn, then exit. `abort()`: cancel now (`on_after_agent` not called). `reset()`: clear history.
 - Drive it yourself: `start(messages)`, then `turn = await step()` until `turn.done`; or `call_llm()` then `exec_tools(msg.tool_calls)`; `append(*messages)` between steps.
@@ -112,7 +112,7 @@ Agent(
 
 ## Built-in tools
 
-`read`, `ls`, `edit` (exact unique replacement), `write` (whole file, atomic), `grep` (ripgrep), `bash` (Git Bash on Windows; blocklist is a speed bump, not a sandbox), `python` (code mode: one script where the agent's other tools are functions; only printed output returns; not a sandbox), `web_search` (SearXNG), `web_fetch` (markdown). Constructors: `make_tools(root)`, `make_bash_tool(root, dangerous_patterns=)`, `make_web_tools(max_chars=)`, `make_code_tool(tools=)`.
+`read`, `ls`, `edit` (exact unique replacement), `write` (whole file, atomic), `grep` (ripgrep), `bash` (Git Bash on Windows; blocklist is a speed bump, not a sandbox), `python` (code mode: one script where the agent's other tools are functions; only printed output returns; not a sandbox), `ask_user` (asks the user, up to 9 options; `make_ask_tool(asker)`, the REPL shows a card; without an asker the model is told to decide), `web_search` (SearXNG), `web_fetch` (markdown). Constructors: `make_tools(root, read_roots=, write_roots=)` (extra places by absolute path; read roots for read/ls/grep only; also `build_tools(..., read_roots=, write_roots=)`), `make_bash_tool(root, dangerous_patterns=)`, `make_web_tools(max_chars=)`, `make_code_tool(tools=)`.
 
 ## Custom tools
 
@@ -150,7 +150,9 @@ class Policy(AgentHooks):
 agent = Agent(model="qwen3.5:9b", hooks=[Policy(), MaxTurnsHook(10)])
 ```
 
-Per turn: `on_before_turn`, `on_before_llm` (return a Message to skip the call), `prepare_messages` (return the list to send; history unchanged: the memory seam), `on_stream_chunk`, `on_after_llm` (replace the message), `on_before_tool`, `on_after_tool` (replace the result), `on_after_turn`. `on_before_agent`/`on_after_agent` bracket `run()`. Exceptions are logged and swallowed, except: `on_before_tool` fails closed (denies), `critical = True` hooks re-raise as `HookError`, a raised `HookError` ends the run.
+Per turn: `on_before_turn`, `on_before_llm` (return a Message to skip the call), `prepare_messages` (return the list to send; history unchanged: the memory seam), `on_stream_chunk`, `on_after_llm` (replace the message), `on_before_tool`, `on_after_tool` (replace the result), `on_after_turn`. `on_before_agent`/`on_after_agent` bracket `run()`. `agent.add_hook(hook)` appends a hook to an existing agent; `coreloop.hooks.find_hook(agent.hooks, Kind)` finds one, also inside chains. Exceptions are logged and swallowed, except: `on_before_tool` fails closed (denies), `critical = True` hooks re-raise as `HookError`, a raised `HookError` ends the run.
+
+`Permissions(allow=[...], ask=[...], deny=[...], default="allow", asker=)` (a hook, `from coreloop import Permissions`) allows, asks or denies each tool call by rule `tool[:path-glob]`; deny wins, then the most specific of allow/ask (exact path > glob > bare name, ask on a tie). `asker(Request) -> Decision(allow, always=False, reason="")` from `coreloop.permissions`; no asker: asks are denied. `Permissions.of(agent)`, `perms.add(mode, rule)`.
 
 ## Structured output
 
@@ -166,7 +168,7 @@ result = await complete("Kettle broke again.", model="qwen3.5:9b", schema=Triage
 record = await complete(agent.messages, model="qwen3.5:9b", schema=Triage)   # loop, then extract
 ```
 
-`complete()` is one call, no tools, no loop; it caches in `~/.cache/coreloop-llm-cache` by default (`cache_dir=None` disables).
+`complete()` is one call, no loop (`tools=` only describes tools, to reuse a server's prompt cache of `agent.messages`); it caches in `~/.cache/coreloop-llm-cache` by default (`cache_dir=None` disables).
 
 ## MCP
 
@@ -181,7 +183,7 @@ In `core`: `[config.mcp.servers.<name>]` with `command`/`args`/`env`/`cwd` (stdi
 
 ## Other
 
-- Profiles: `~/.coreloop.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment; `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
+- Profiles: `~/.coreloop/config.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment; `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
 - `AgentConfig`: dataclass of the constructor fields except hooks and backend; `dataclasses.replace(cfg, model=...)`.
 - `await agent.discover_context_window()`: sets `agent.served_context_window` from llama.cpp `/props` or Ollama `/api/show` (None if the server does not say).
 - `Message`: `role`, `content`, `attachments` (`ImagePart.from_path/from_url`), `tool_calls`, `tool_call_id`, `name`, `reasoning` (not sent back), `partial`, `usage`, `model`, `duration`, `meta` (never sent), `is_error`/`data` (tool messages, never sent).

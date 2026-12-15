@@ -87,6 +87,32 @@ async def read_tool(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[
     yield end()
 
 
+def asks_user(question: str, options: list[str]) -> Script:
+    """First run: gets the ask_user tool and says "ready". Later runs ask *question*
+    with *options* and reply "You chose <answer>"."""
+
+    async def script(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+        from coreloop.tools.ask import make_ask_tool
+
+        if "ask_user" not in agent.tools:
+            agent.tools["ask_user"] = make_ask_tool()
+            yield LLMEnd(run_id="r", message=Message(role="assistant", content="ready"))
+            yield end()
+            return
+        args = {"question": question, "options": options}
+        call = ToolCall(id="q1", function=FunctionCall(name="ask_user", arguments=json.dumps(args)))
+        yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+        yield ToolStart(run_id="r", call=call)
+        answer = await agent.tools["ask_user"].fn(**args)
+        yield ToolEnd(
+            run_id="r", call=call, result=Message(role="tool", name="ask_user", content=answer)
+        )
+        yield LLMEnd(run_id="r", message=Message(role="assistant", content=f"You chose {answer}"))
+        yield end()
+
+    return script
+
+
 def _call(i: int, name: str = "read") -> ToolCall:
     args = json.dumps({"path": f"f{i}"})
     return ToolCall(id=f"c{i}", function=FunctionCall(name=name, arguments=args))
@@ -136,6 +162,23 @@ def file_in_root(mp: pytest.MonkeyPatch, root: Path) -> None:
     (root / "a.txt").write_text("alpha", encoding="utf-8")
 
 
+def files_to_mention(mp: pytest.MonkeyPatch, root: Path) -> None:
+    (root / "a.txt").write_text("alpha", encoding="utf-8")
+    (root / "my notes.txt").write_text("beta", encoding="utf-8")
+    (root / "sub").mkdir()
+
+
+async def reads_big_file(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Calls read once; the result is 2,400 characters (about 600 tokens)."""
+    call = _call(1)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+    yield ToolStart(run_id="r", call=call)
+    result = Message(role="tool", name="read", tool_call_id=call.id, content="x" * 2400)
+    yield ToolEnd(run_id="r", call=call, result=result)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="done"))
+    yield end()
+
+
 def clipboard(mp: pytest.MonkeyPatch, root: Path) -> list[str]:
     copied: list[str] = []
     mp.setattr(_tui, "copy_os", copied.append)
@@ -149,6 +192,49 @@ def summariser(mp: pytest.MonkeyPatch, root: Path) -> None:
         return Message(role="assistant", content="the summary")
 
     mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
+
+
+def recapper(mp: pytest.MonkeyPatch, root: Path) -> None:
+    import importlib
+
+    async def complete(*_a: Any, **_k: Any) -> Message:
+        text = "Goal: greet people\nDone: said hello\nDecided: none\nQuestion: Shall we?\nNext: go"
+        return Message(role="assistant", content=text)
+
+    mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
+
+
+def auto_recap(
+    next_message: str = "run the tests",
+    delay: float = 0.05,
+    seconds: float = 0.0,
+    goal: str = "fix the parser",
+) -> Setup:
+    """The recap panel comes after *delay*; its model call takes *seconds*. The
+    session's data is the list of calls made."""
+
+    def setup(mp: pytest.MonkeyPatch, root: Path) -> list[str]:
+        import importlib
+
+        calls: list[str] = []
+
+        async def complete(*_a: Any, **_k: Any) -> Message:
+            calls.append("started")
+            await asyncio.sleep(seconds)
+            calls.append("finished")
+            text = f"Goal: {goal}\nDone: read a\nQuestion: none\nNext: {next_message}"
+            return Message(role="assistant", content=text)
+
+        mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
+        mp.setattr(_tui, "RECAP_DELAY", delay)
+        return calls
+
+    return setup
+
+
+def live(s: Any) -> str:
+    """The text between the conversation and the editor."""
+    return "".join(text for _, text, *_ in s.tui._live())
 
 
 def failing(exc: BaseException) -> Script:
@@ -261,6 +347,102 @@ SCENARIOS = [
         + [See("Shift+Tab")],
     ),
     Scenario(
+        "after work with tools a recap appears, and tab takes its suggestion",
+        ("Tab",),
+        [
+            "go" + ENTER,
+            See("done"),
+            Check("panel", lambda s: "fix the parser" in live(s)),
+            Check("suggestion", lambda s: "run the tests" in s.tui._placeholder()),
+            Check("history unchanged", lambda s: "parser" not in str(s.agent.messages)),
+            TAB,
+            Check("in the editor", lambda s: s.tui.buffer.text == "run the tests"),
+            Check("not sent", lambda s: s.sent() == ["go"]),
+            Check("panel still there", lambda s: "fix the parser" in live(s)),
+            ENTER,
+            Sent("run the tests"),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "the next message or command clears the recap and its suggestion",
+        (),
+        [
+            "go" + ENTER,
+            Check("panel", lambda s: "fix the parser" in live(s)),
+            "/usage" + ENTER,
+            See("Context:"),
+            Check("cleared", lambda s: live(s) == "" and "tests" not in s.tui._placeholder()),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "typing cancels a recap being written",
+        (),
+        [
+            "go" + ENTER,
+            Check("started", lambda s: s.data == ["started"]),
+            "x",
+            0.6,
+            Check("stopped", lambda s: s.data == ["started"] and live(s) == ""),
+            CTRL_C,
+        ],
+        script=read_tool,
+        setup=auto_recap(seconds=0.4),
+    ),
+    Scenario(
+        "typing before the recap starts means there is none",
+        (),
+        ["go" + ENTER, See("done"), "x", 0.6, Check("no call", lambda s: s.data == []), CTRL_C],
+        script=read_tool,
+        setup=auto_recap(delay=0.4),
+    ),
+    Scenario(
+        "esc hides the recap",
+        ("Esc",),
+        [
+            "go" + ENTER,
+            Check("panel", lambda s: "fix the parser" in live(s)),
+            ESC,
+            Check("hidden", lambda s: live(s) == "" and "tests" not in s.tui._placeholder()),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "a recap without a goal shows no panel and no suggestion",
+        (),
+        [
+            "go" + ENTER,
+            See("done"),
+            Check("asked", lambda s: s.data == ["started", "finished"]),
+            Check("no panel", lambda s: live(s) == "" and "tests" not in s.tui._placeholder()),
+        ],
+        script=read_tool,
+        setup=auto_recap(goal="none, no task given yet"),
+    ),
+    Scenario(
+        "a reply without tool calls gets no recap",
+        (),
+        ["hi" + ENTER, See("Hello there"), 0.3, Check("no call", lambda s: s.data == [])],
+        setup=auto_recap(),
+    ),
+    Scenario(
+        "a remote endpoint gets no automatic recap",
+        (),
+        [
+            Check("remote", lambda s: setattr(s.agent, "base_url", "https://api.x.com/v1") is None),
+            "go" + ENTER,
+            See("done"),
+            0.3,
+            Check("no call", lambda s: s.data == []),
+        ],
+        script=read_tool,
+        setup=auto_recap(),
+    ),
+    Scenario(
         "up and down walk the input history",
         ("Up / Down",),
         [
@@ -358,6 +540,46 @@ SCENARIOS = [
         ("@path",),
         ["see @a.txt" + ENTER, Sent('<file path="a.txt">\nalpha\n</file>')],
         setup=file_in_root,
+    ),
+    Scenario(
+        "@path says what it attached and which file mentions it could not attach",
+        ("@path",),
+        [
+            'see @a.txt @"my notes.txt" @gone.py @sub @alice' + ENTER,
+            See("attached a.txt (~1 token)"),
+            See("attached my notes.txt (~1 token)"),
+            See("not attached: gone.py (no such file under the root)"),
+            See("not attached: sub (a directory)"),
+            Hidden("not attached: alice"),
+            Check("both sent", lambda s: s.sent() and 'path="my notes.txt"' in s.sent()[-1]),
+        ],
+        setup=files_to_mention,
+    ),
+    Scenario(
+        "the end line says how much the run added to the context",
+        (),
+        ["hi" + ENTER, See("Hello there"), See("+0.1k ctx")],
+    ),
+    Scenario(
+        "a tool result that fills much of the context is flagged",
+        (),
+        ["go" + ENTER, See("done"), See("~600 tokens, 60% of the context window")],
+        script=reads_big_file,
+    ),
+    Scenario(
+        "resuming a session shows a recap of it",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            0.2,
+            Check("no recap after a reply without tools", lambda s: s.data == []),
+            "/new" + ENTER,
+            "/resume 1" + ENTER,
+            See("Resumed 2 messages"),
+            Check("panel", lambda s: "fix the parser" in live(s)),
+        ],
+        setup=auto_recap(),
     ),
     # commands
     Scenario(
@@ -482,9 +704,46 @@ SCENARIOS = [
         setup=summariser,
     ),
     Scenario(
+        "/recap says where the conversation stands and leaves it unchanged",
+        ("/recap",),
+        [
+            "/recap" + ENTER,
+            See("Nothing to recap."),
+            "hi" + ENTER,
+            See("Hello there"),
+            "/recap" + ENTER,
+            See("greet people"),
+            See("said hello"),
+            Hidden("Shall we?"),  # not in the last reply
+            Check("history unchanged", lambda s: len(s.agent.messages) == 2),
+        ],
+        setup=recapper,
+    ),
+    Scenario(
+        "esc stops /recap",
+        (),
+        ["hi" + ENTER, See("Hello there"), "/recap" + ENTER, 0.2, ESC, See("Recap interrupted")],
+        setup=slow_summariser,
+    ),
+    Scenario(
         "/usage shows context use",
         ("/usage",),
         ["hi" + ENTER, See("Hello"), "/usage" + ENTER, See("Context: 100 tokens of 1,000")],
+        modes=ALL,
+    ),
+    Scenario(
+        "/context shows what fills the context, and the largest messages",
+        ("/context",),
+        [
+            "go" + ENTER,
+            See("done"),
+            "/context" + ENTER,
+            See("tool results"),
+            See("your messages"),
+            See("Largest:"),
+            See("read(path=f1)"),
+        ],
+        script=reads_big_file,
         modes=ALL,
     ),
     Scenario(
@@ -685,20 +944,85 @@ SCENARIOS = [
         (),
         [
             "/demo" + ENTER,
-            Check("asking", lambda s: s.tui._confirm is not None),
+            Check("asking", lambda s: s.tui._question is not None),
             ENTER,
             "x",
-            Check("still asking", lambda s: s.tui._confirm is not None),
+            Check("still asking", lambda s: s.tui._question is not None),
             "n",
             See("/demo not run"),
             Check("no tool added", lambda s: "read" not in s.agent.tools),
             "/demo" + ENTER,
-            Check("asking again", lambda s: s.tui._confirm is not None),
+            Check("asking again", lambda s: s.tui._question is not None),
             "y",
             Sent('<skill name="demo"'),
             Check("tool added", lambda s: "read" in s.agent.tools),
         ],
         setup=project_skill,
+    ),
+    Scenario(
+        "the model asks in a card: a number picks an option",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            Check("asking", lambda s: "b.py" in str(s.tui._question)),
+            "2",
+            See("Which file should I change?"),
+            See("You chose b.py"),
+        ],
+        script=asks_user("Which file should I change?", ["a.py", "b.py"]),
+    ),
+    Scenario(
+        "piped stdin: the model's question lists its options; a number picks one",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            See("2 b.py"),
+            "2" + ENTER,
+            See("You chose b.py"),
+        ],
+        script=asks_user("Which file should I change?", ["a.py", "b.py"]),
+        modes=("plain",),
+    ),
+    Scenario(
+        "the model asks in a card: Tab types a reply; without options the reply is open",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            Check("asking", lambda s: s.tui._question is not None),
+            TAB,
+            "neither" + ENTER,
+            See("You chose neither"),
+            "go" + ENTER,
+            Check("asking", lambda s: s.tui._question is not None),
+            ESC,
+            0.6,
+            See("You chose The user dismissed the question"),
+        ],
+        script=asks_user("Which file should I change?", ["a.py", "b.py"]),
+    ),
+    Scenario(
+        "a question without options takes a typed answer at once",
+        (),
+        [
+            "hi" + ENTER,
+            See("ready"),
+            "go" + ENTER,
+            Check("replying", lambda s: s.tui._question is not None and s.tui._question.replying),
+            "Rome" + ENTER,
+            See("You chose Rome"),
+            "go" + ENTER,
+            Check("replying", lambda s: s.tui._question is not None and s.tui._question.replying),
+            ESC,
+            0.6,
+            See("You chose The user dismissed the question"),
+        ],
+        script=asks_user("Which city?", []),
     ),
     # sessions
     Scenario(
