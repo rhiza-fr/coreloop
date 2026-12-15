@@ -63,19 +63,20 @@ from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
+from rich.padding import Padding
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
 from .. import __version__
-from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
+from ..events import Event, LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
 from ..permissions import Decision, Permissions, Request
 from ..profiles import home_dir
 from ..tools.ask import AskUser
 from ..types import Message, ToolCall, Usage
 from . import _herdr
 from ._recap import RECAP_PROMPT, is_local, recap_rows
-from ._run import Prompt, fmt_tokens
+from ._run import Prompt, Subagents, fmt_tokens, watch_subagents
 from ._theme import ACCENT, DIM, ERROR, FAINT, KEY, MARKDOWN, OK, THINK, WARN
 from ._theme import STYLE as _STYLE
 
@@ -495,6 +496,9 @@ class ReplUI:
         self._run_started = 0.0
         self._ctx_before = 0  # context_used() when the run started
         self._tools: dict[str, tuple[ToolCall, float]] = {}
+        # Subagents' running calls: (call, start time, depth), and who is who.
+        self._sub_tools: dict[str, tuple[ToolCall, float, int]] = {}
+        self.subagents = Subagents()
         self._stream = Message(role="assistant")
         self._stream_started = 0.0
         self._live_cache: tuple[tuple[Any, ...], StyleAndTextTuples] | None = None
@@ -853,6 +857,10 @@ class ReplUI:
                 out.append(("class:live.tool", f"  \u25cc {call.function.name}"))
                 out.append(("class:live.dim", f"({args_summary(call.function.arguments, 70)})"))
                 out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
+            for call, started, depth in self._sub_tools.values():
+                out.append(("class:live.tool", f"{'  ' * (depth + 1)}\u25cc {call.function.name}"))
+                out.append(("class:live.dim", f"({args_summary(call.function.arguments, 60)})"))
+                out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
             frame = SPINNER[int(now * 10) % len(SPINNER)]
             out.append(("class:live.spinner", f"{frame} "))
             phase = (
@@ -1056,8 +1064,9 @@ class ReplUI:
         """The ``Permissions`` asker: show what the call would do, then ask in a card."""
         self.print(permission_preview(request))
         target = f" {short_path(request.path)}" if request.path else ""
+        by = f" (for {name})" if (name := self.subagents.owner(request.call)) else ""
         choices = [("y", "yes"), ("a", "always, this session"), ("n", "no")]
-        answer = await self.ask(f"Allow {request.tool}{target}?", choices, reply=True)
+        answer = await self.ask(f"Allow {request.tool}{target}{by}?", choices, reply=True)
         if answer is None:
             return Decision(False)
         if answer.key == "reply":
@@ -1163,6 +1172,7 @@ class ReplUI:
         perms = Permissions.of(self.agent)
         if perms is not None and perms.asker is None:
             perms.asker = self.ask_permission
+        unwatch = watch_subagents(self.agent, self._on_subagent)
         try:
             while True:
                 self._attach_askers()
@@ -1187,6 +1197,7 @@ class ReplUI:
             if self.app.is_running:
                 self.app.exit()
             await asyncio.gather(app_task, return_exceptions=True)
+            unwatch()
             if perms is not None and perms.asker == self.ask_permission:
                 perms.asker = None
             if (tool := AskUser.of(self.agent)) is not None and tool.asker == self.ask_user:
@@ -1290,6 +1301,7 @@ class ReplUI:
         finally:
             self.running = False
             self._tools.clear()
+            self._sub_tools.clear()
             self._stream = Message(role="assistant")
             self._run_task = None
             self.repl.save_turn(self.print)
@@ -1400,6 +1412,7 @@ class ReplUI:
                 self._commit_reply(ev.message)
             elif isinstance(ev, ToolStart):
                 self._tools[ev.call.id] = (ev.call, time.monotonic())
+                self.subagents.note(ev.call)
                 self.app.invalidate()
             elif isinstance(ev, ToolEnd):
                 _, started = self._tools.pop(ev.call.id, (ev.call, time.monotonic()))
@@ -1426,6 +1439,36 @@ class ReplUI:
         if msg.content and msg.content.strip():
             self._last_reply = msg.content
             self.print(Markdown(msg.content))
+
+    def _on_subagent(self, ev: Event) -> None:
+        """A subagent's event (through the trace sink): its task, then its tool calls,
+        indented by depth under the call that started it."""
+        self.subagents.track(ev)
+        pad = 2 * ev.depth
+        if isinstance(ev, RunStart):
+            head = Text(no_wrap=True, overflow="ellipsis")
+            head.append(" " * (pad - 2) + "\u25b8 ", style=ACCENT)
+            head.append(self.subagents.name(ev), style="bold")
+            head.append(f" {self.subagents.task(ev)}", style=DIM)
+            self.print(head)
+        elif isinstance(ev, ToolStart):
+            self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
+            self.app.invalidate()
+        elif isinstance(ev, ToolEnd):
+            call, started, _ = self._sub_tools.pop(ev.call.id, (ev.call, time.monotonic(), 0))
+            result, seconds = ev.result, time.monotonic() - started
+            preview = self.repl.preview_chars
+
+            def item() -> RenderableType:
+                shown = tool_item(
+                    call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
+                )
+                return Padding(shown, (0, 0, 0, pad))
+
+            self.print(item)
+        elif isinstance(ev, RunEnd) and ev.reason != "done":
+            note = f"{self.subagents.name(ev)} ended: {ev.reason}"
+            self.print(Text(" " * pad + note, style=WARN))
 
     def _commit_tool(self, call: ToolCall, result: Message, seconds: float) -> None:
         preview = self.repl.preview_chars

@@ -393,7 +393,15 @@ answer = await lead.ask("Which is bigger, Paris or Tokyo?")
   caller's, so one JSONL file holds the whole tree.
 - With `schema`, the tool result's `data` is the validated instance and `content` its JSON.
 - Calls deeper than `max_depth` (default 3) return an error result instead of running.
-- The caller's `tool_timeout` bounds each child.
+- The caller's `tool_timeout` bounds each child, unless the tool sets its own:
+  `ToolInfo.timeout` (seconds) overrides the agent's for that tool.
+- `hooks=fn(caller)` builds each child's hooks; a child has none otherwise, so pass the
+  caller's permissions on: `hooks=lambda caller: Permissions.of(caller)`.
+- `prepare=fn(task, caller)` returns the messages the child starts with instead of the bare
+  task: files, a template, or part of the caller's history.
+- `coreloop.agent.delegate(child, task, ctx, ...)` is what each call does, for a tool that
+  builds its child itself (another profile, tools chosen per call). The
+  `[config.agents.*]` subagents ([tools.md](tools.md#subagents)) are built this way.
 - `fork(**overrides)` copies model, endpoint, key, system prompt, tools, root, timeouts,
   `llm_extra_body`, backend, cache and trace sink, but not hooks (they hold per-run state).
 

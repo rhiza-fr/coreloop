@@ -22,13 +22,14 @@ from rich.console import Console
 from rich.text import Text
 
 from ..agent import Agent
+from ..events import Event, RunStart, ToolEnd, ToolStart
 from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
 from ..profiles import get_config
 from ..tool_registry import list_tools
 from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
-from ..types import Message, load_messages, save_messages
+from ..types import Message, ToolCall, load_messages, save_messages
 from . import _herdr
 from ._theme import ACCENT, DIM, ERROR, KEY, MARKDOWN, WARN
 
@@ -43,6 +44,69 @@ class Prompt(str):
 Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
 """A REPL slash command: called with the agent and the text after the command name;
 returns text to print, a ``Prompt`` to send to the model, or None."""
+
+
+def watch_subagents(agent: Agent, on_event: Callable[[Event], None]) -> Callable[[], None]:
+    """Also send the events of *agent*'s subagents (depth above 0) to *on_event*.
+
+    Subagents write to their caller's trace sink, so this wraps the sink (an existing
+    ``--trace`` file keeps getting every event). Returns the function that undoes it.
+    """
+    old = getattr(agent, "trace", None)
+
+    def sink(event: Event) -> None:
+        if old is not None:
+            old(event)
+        if event.depth > 0:
+            on_event(event)
+
+    agent.trace = sink
+
+    def restore() -> None:
+        if agent.trace is sink:
+            agent.trace = old
+
+    return restore
+
+
+class Subagents:
+    """Who is who among the subagents of a run, from their events: ``track()`` each
+    event (and ``note()`` the top agent's calls), then ``name()`` says which subagent
+    an event or tool call belongs to."""
+
+    def __init__(self) -> None:
+        self.calls: dict[str, ToolCall] = {}  # every call seen, by id
+        self.runs: dict[str, str] = {}  # subagent run id -> its tool name
+        self.owners: dict[str, str] = {}  # a subagent's call id -> the subagent's name
+
+    def note(self, call: ToolCall) -> None:
+        self.calls[call.id] = call
+
+    def track(self, event: Event) -> None:
+        if isinstance(event, RunStart):
+            parent = self.calls.get(event.parent_call_id or "")
+            self.runs[event.run_id] = parent.function.name if parent else "subagent"
+        elif isinstance(event, ToolStart):
+            self.note(event.call)
+            self.owners[event.call.id] = self.name(event)
+
+    def name(self, event: Event) -> str:
+        return self.runs.get(event.run_id, "subagent")
+
+    def owner(self, call: ToolCall | None) -> str | None:
+        """The subagent making *call*, or None for the top agent's own calls."""
+        return self.owners.get(call.id) if call is not None else None
+
+    def task(self, event: RunStart) -> str:
+        """The first line of the task the subagent of *event* was given."""
+        parent = self.calls.get(event.parent_call_id or "")
+        try:
+            task = json.loads(parent.function.arguments).get("task", "") if parent else ""
+        except (ValueError, AttributeError):
+            task = ""
+        lines = str(task).strip().splitlines()
+        return lines[0] if lines else ""
+
 
 _console = Console(theme=MARKDOWN)
 _COMMAND_STYLE = KEY
@@ -889,7 +953,10 @@ async def _plain_repl(state: _Repl) -> None:
 
     async def ask_permission(request: Request) -> Decision:
         target = f" {request.path}" if request.path else ""
-        _console.print(f"  {request.tool}{target}: {json.dumps(request.args)[:300]}", style=WARN)
+        by = f" (for {name})" if (name := subagents.owner(request.call)) else ""
+        _console.print(
+            f"  {request.tool}{target}{by}: {json.dumps(request.args)[:300]}", style=WARN
+        )
         try:
             text = typer.prompt("Allow? y yes, a always, n no, or type a reply", default="n")
         except (EOFError, KeyboardInterrupt, typer.Abort):
@@ -911,9 +978,28 @@ async def _plain_repl(state: _Repl) -> None:
             return options[int(text) - 1]
         return text or None
 
+    subagents = Subagents()
+
+    def on_subagent(event: Event) -> None:
+        subagents.track(event)
+        indent = "  " * event.depth
+        name = subagents.name(event)
+        if isinstance(event, RunStart):
+            _console.print(f"{indent}{name}: {subagents.task(event)}", style=DIM, markup=False)
+        elif isinstance(event, ToolStart):
+            call = event.call
+            text = f"{indent}tool: {call.function.name}({call.function.arguments})"
+            _console.print(text, style="bold", markup=False)
+        elif isinstance(event, ToolEnd):
+            display = (event.result.content or "")[: state.preview_chars]
+            _console.print(
+                f"{indent}[{event.call.function.name}] {display}", style=DIM, markup=False
+            )
+
     perms = Permissions.of(agent)
     if perms is not None and perms.asker is None:
         perms.asker = ask_permission
+    unwatch = watch_subagents(agent, on_subagent)
     _herdr.report("idle")
     try:
         while True:
@@ -944,6 +1030,7 @@ async def _plain_repl(state: _Repl) -> None:
                     if msg.role == "assistant":
                         if msg.tool_calls:
                             for tc in msg.tool_calls:
+                                subagents.note(tc)
                                 _console.print(
                                     f"  tool: {tc.function.name}({tc.function.arguments})",
                                     style="bold",
@@ -967,6 +1054,7 @@ async def _plain_repl(state: _Repl) -> None:
             typer.echo()
             _herdr.report("idle")
     finally:
+        unwatch()
         if perms is not None and perms.asker == ask_permission:
             perms.asker = None
         if (tool := AskUser.of(agent)) is not None and tool.asker == ask_user:

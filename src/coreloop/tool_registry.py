@@ -53,6 +53,8 @@ class ToolInfo:
     """Name of the parameter that receives the RunContext, if any."""
     parallel_safe: bool = True
     """False: never run at the same time as another unsafe call of the same agent."""
+    timeout: float | None = None
+    """Seconds one call may take; None: the agent's ``tool_timeout``."""
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Invoke the wrapped tool function.

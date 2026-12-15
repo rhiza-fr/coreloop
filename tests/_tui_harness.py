@@ -70,6 +70,7 @@ class FakeAgent:
         self.turn = 1
         self.last_run: RunEnd | None = None
         self.system = None
+        self.trace: Callable[[Any], None] | None = None  # subagents' events go here
         self.received: list[list[Message]] = []
         self.aborted = asyncio.Event()
         self._messages: list[Message] = []

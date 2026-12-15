@@ -115,11 +115,12 @@ async def exec_tool(tc: ToolCall, agent: "Agent") -> tuple[ToolCall, ToolResult,
     logger.debug("Tool call: %s(%s)", name, json.dumps(args, ensure_ascii=False) if args else "")
     ctx = RunContext(agent=agent, call=tc, run_id=agent.run_id, turn=agent.turn)
     t0 = time.perf_counter()
+    timeout = info.timeout if info.timeout is not None else agent.tool_timeout
     if info.parallel_safe:
-        result = await run_tool(info, args, agent.tool_timeout, ctx)
+        result = await run_tool(info, args, timeout, ctx)
     else:
         async with agent._serial_lock:
-            result = await run_tool(info, args, agent.tool_timeout, ctx)
+            result = await run_tool(info, args, timeout, ctx)
     duration = time.perf_counter() - t0
     logger.debug("Tool '%s' completed in %.2fs", name, duration)
 

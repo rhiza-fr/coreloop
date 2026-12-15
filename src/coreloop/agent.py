@@ -80,6 +80,46 @@ def _resolve_tools(
     return {t.name: t for t in build_tools(tools, root)}
 
 
+async def delegate(
+    child: "Agent",
+    task: str,
+    ctx: RunContext,
+    *,
+    schema: type[BaseModel] | None = None,
+    max_depth: int = 3,
+    hooks: "Callable[[Agent], AgentHooks | Sequence[AgentHooks | None] | None] | None" = None,
+    prepare: "Callable[[str, Agent], list[Message]] | None" = None,
+) -> ToolResult:
+    """Run *child* on *task* as a subagent of the agent calling the tool (``ctx``).
+
+    What ``Agent.as_tool()`` tools do on each call, for tools that build their child
+    themselves: links *child* to the caller and its call, gives it the caller's trace
+    sink when it has none, sets ``hooks(caller)``, starts it on ``prepare(task,
+    caller)`` (default: the task alone), adds its usage to the caller's run, and
+    returns its answer. Past *max_depth* levels it returns an error result instead.
+    """
+    parent = ctx.agent
+    if parent.depth >= max_depth:
+        return ToolResult(
+            content=f"Error: subagent depth limit ({max_depth}) reached; do this task yourself.",
+            is_error=True,
+        )
+    child._link(parent, ctx.call.id)
+    if child.trace is None:  # keep the subagent tree in the caller's trace
+        child.trace = parent.trace
+    if hooks is not None:
+        child.hooks = as_hooks(hooks(parent))
+    prompt: str | list[Message] = prepare(task, parent) if prepare is not None else task
+    answer = await child.ask(prompt, schema=schema)
+    end = child.last_run
+    if end is not None:
+        _add_usage(ctx.usage, end.usage)
+    failed = end is None or end.reason in ("error", "cancelled", "aborted")
+    if isinstance(answer, BaseModel):
+        return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
+    return ToolResult(content=answer or "(no answer)", is_error=failed)
+
+
 @dataclass
 class Turn:
     """One LLM call plus the tool calls it triggered, as returned by ``Agent.step()``."""
@@ -596,6 +636,8 @@ class Agent:
         *,
         schema: type[BaseModel] | None = None,
         max_depth: int = 3,
+        hooks: "Callable[[Agent], AgentHooks | Sequence[AgentHooks | None] | None] | None" = None,
+        prepare: "Callable[[str, Agent], list[Message]] | None" = None,
     ) -> ToolInfo:
         """Expose this agent as a tool that runs a fresh copy of it per call.
 
@@ -606,29 +648,25 @@ class Agent:
         validated instance. Without its own trace sink, the child writes to the
         caller's. Calls deeper than *max_depth* levels return an error result
         instead of running. The caller's ``tool_timeout`` bounds the child.
+
+        *hooks(caller)* builds each child's hooks (hooks hold per-run state, so
+        they are not shared between calls); pass the caller's ``Permissions``
+        on here to apply its rules to the child. *prepare(task, caller)* returns
+        the messages the child starts with instead of the bare task, to give it
+        context (files, a template, part of the caller's history).
         """
         template = self
 
         async def run_subagent(task: str, ctx: RunContext) -> ToolResult:
-            parent = ctx.agent
-            if parent.depth >= max_depth:
-                return ToolResult(
-                    content=f"Error: subagent depth limit ({max_depth}) reached; "
-                    "do this task yourself.",
-                    is_error=True,
-                )
-            sub = template._spawn()
-            sub._link(parent, ctx.call.id)
-            if sub.trace is None:  # keep the subagent tree in the caller's trace
-                sub.trace = parent.trace
-            answer = await sub.ask(task, schema=schema)
-            end = sub.last_run
-            if end is not None:
-                _add_usage(ctx.usage, end.usage)
-            failed = end is None or end.reason in ("error", "cancelled", "aborted")
-            if isinstance(answer, BaseModel):
-                return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
-            return ToolResult(content=answer or "(no answer)", is_error=failed)
+            return await delegate(
+                template._spawn(),
+                task,
+                ctx,
+                schema=schema,
+                max_depth=max_depth,
+                hooks=hooks,
+                prepare=prepare,
+            )
 
         return ToolInfo(
             name=name,

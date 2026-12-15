@@ -83,6 +83,49 @@ agent's `root`.
 > and write files, start processes and use the network directly; only calls to the
 > agent's tools pass through hooks. Enable it only where you would enable `bash`.
 
+## Subagents
+
+A `[config.agents.<name>]` table declares a subagent. Listing its name in a profile's
+`tools` (or `--tools`) gives the model a tool of that name that hands a task to a fresh
+agent and returns its final reply:
+
+```toml
+[profiles.default]
+tools = ["read", "ls", "grep", "edit", "write", "bash", "explore"]
+
+[config.agents.explore]
+description = "Search the code base read-only and answer with file:line findings"
+profile = "qq"                     # model, endpoint and key (default: the caller's)
+tools = ["read", "ls", "grep"]     # default: that profile's tools, else the caller's
+system = "..."                     # default: that profile's, else a prompt for these tools
+context = ["docs/cli.md"]          # files under the root, sent with the task
+permissions = { deny = ["bash"] }  # default: the caller's rules
+max_turns = 20                     # default: no limit
+timeout = 1800                     # seconds per call (default: the caller's tool_timeout)
+```
+
+Only `description` is required; another key is an error. Each call builds a new agent
+from the table, so calls share nothing, and parallel calls run side by side. The child:
+
+- works in the caller's root and starts with an empty history: the task (after the
+  `context` files) is all it knows of the conversation, so the tool tells the model to
+  write a task that stands on its own;
+- gets a line in its system prompt saying it is a subagent whose final reply is all the
+  caller sees (unless `system` is set);
+- uses the caller's `Permissions` hook, the same object, so an "always" answer holds for
+  both. With its own `permissions` table its rules replace the caller's, except that
+  the caller's `deny` rules still apply and its questions go to the same asker;
+- writes its events to the caller's trace sink, tagged with `depth`, which is how
+  `core` shows its work and how a `--trace` file holds the whole tree;
+- adds its token usage to the caller's run; Esc (`abort()`) stops it too.
+
+A subagent may list another subagent in its `tools`, down to three levels; deeper
+calls get an error result. Profiles can override a table like any other
+`[config]` key (`[profiles.work.config.agents.explore]`).
+
+In code, `Agent.as_tool()` does the same for an agent you build
+([library.md](library.md#subagents)).
+
 ## MCP servers
 
 With the `[mcp]` extra, tools of [MCP](https://modelcontextprotocol.io) servers become

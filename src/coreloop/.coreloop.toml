@@ -130,6 +130,17 @@ max_chars = 20000
 # url     = "https://example.com/mcp"
 # headers = { Authorization = "Bearer {{DOCS_TOKEN}}" }
 
+# Subagents: name one in a profile's tools to give the model a tool that hands it a
+# task (see docs/tools.md#subagents). Only description is required.
+# [config.agents.explore]
+# description = "Search the code base read-only and answer with file:line findings"
+# profile     = "default"              # model and endpoint (default: the caller's)
+# tools       = ["read", "ls", "grep"] # default: the profile's tools, else the caller's
+# context     = ["README.md"]          # files under the root, sent with the task
+# permissions = { deny = ["bash"] }    # default: the caller's rules
+# max_turns   = 20
+# timeout     = 1800                   # seconds per call
+
 [config.ui.core]
 # Turns per run before core stops it; 0 means no limit. core reports when a run hits it.
 max_turns            = 0

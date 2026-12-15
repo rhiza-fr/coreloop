@@ -240,5 +240,175 @@ async def test_idle_children_are_not_stopped():
     assert await child.ask("go") == "ok"
 
 
+# -- as_tool hooks and prepare ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_as_tool_builds_hooks_per_call_and_prepares_the_history(monkeypatch):
+    seen: list[list[Message]] = []
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text("parent done")
+        if last.content == "go":
+            return _call("research", '{"task": "find x"}')
+        seen.append(messages)
+        return _text("x is 3")
+
+    _fake_llm(monkeypatch, reply)
+    made: list[tuple[Agent, AgentHooks]] = []
+
+    def hooks(caller: Agent) -> AgentHooks:
+        made.append((caller, AgentHooks()))
+        return made[-1][1]
+
+    def prepare(task: str, caller: Agent) -> list[Message]:
+        return [Message(role="user", content="background"), Message(role="user", content=task)]
+
+    researcher = Agent(model="t", cache_dir=None)
+    tool = researcher.as_tool("research", "Research", hooks=hooks, prepare=prepare)
+    parent = Agent(model="t", cache_dir=None, tools=[tool])
+    await parent.ask("go")
+    assert [caller for caller, _ in made] == [parent]
+    (child_request,) = seen
+    assert [m.content for m in child_request if m.role == "user"] == ["background", "find x"]
+
+
+# -- [config.agents] subagents ------------------------------------------------------
+
+
+def _profile(**agents: dict[str, Any]) -> dict[str, Any]:
+    return {"config": {"agents": agents}}
+
+
+def test_build_tools_resolves_a_config_agent():
+    from coreloop.toolset import build_tools
+
+    (tool,) = build_tools("explore", profile=_profile(explore={"description": "Look around"}))
+    assert tool.name == "explore" and tool.description == "Look around"
+    assert tool.parameters["required"] == ["task"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "error"),
+    [
+        ({}, "needs a description"),
+        ({"description": "d", "tool": ["read"]}, "unknown keys tool"),
+        ("explore", "must be a table"),
+    ],
+)
+def test_a_bad_config_agent_is_an_error(spec: Any, error: str):
+    from coreloop.toolset import build_tools
+
+    with pytest.raises((ValueError, TypeError), match=error):
+        build_tools("explore", profile=_profile(explore=spec))
+
+
+@pytest.mark.asyncio
+async def test_config_agent_runs_with_its_tools_context_and_the_callers_trace(
+    monkeypatch, tmp_path
+):
+    from coreloop.toolset import build_tools
+
+    (tmp_path / "notes.md").write_text("the notes", encoding="utf-8")
+    requests: list[list[Message]] = []
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text("parent done")
+        if last.content == "go":
+            return _call("explore", '{"task": "find x"}', call_id="call_e")
+        requests.append(messages)
+        return _text("x is in notes.md")
+
+    _fake_llm(monkeypatch, reply)
+    spec = {"description": "Look around", "tools": ["read", "ls"], "context": ["notes.md"]}
+    tools = build_tools(["read", "explore"], tmp_path, _profile(explore=spec))
+    events: list[Event] = []
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools, trace=events.append)
+    await parent.ask("go")
+
+    (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+    assert tool_msg.content == "x is in notes.md" and not tool_msg.is_error
+    (child,) = requests
+    assert child[0].role == "system" and "subagent" in (child[0].content or "")
+    assert "- ls:" in (child[0].content or "")  # a default prompt for the child's own tools
+    task = child[1].content or ""  # the list is the child's history, so it grew since
+    assert '<file path="notes.md">\nthe notes\n</file>' in task and task.endswith("Task: find x")
+    starts = [e for e in events if isinstance(e, RunStart)]
+    assert [(s.depth, s.parent_call_id) for s in starts] == [(0, None), (1, "call_e")]
+
+
+@pytest.mark.asyncio
+async def test_config_agent_inherits_permissions_or_keeps_the_callers_denies(monkeypatch, tmp_path):
+    from coreloop.permissions import Decision, Permissions, Request
+    from coreloop.toolset import build_tools
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text(f"result: {last.content}")
+        if last.content == "go":
+            return _call("sub", '{"task": "read it"}')
+        return _call("read", '{"path": "a.txt"}')
+
+    _fake_llm(monkeypatch, reply)
+    asked: list[str] = []
+
+    async def asker(request: Request) -> Decision:
+        asked.append(request.tool)
+        return Decision(False)
+
+    async def child_result(spec: dict[str, Any], perms: Permissions) -> str:
+        tools = build_tools(["sub"], tmp_path, _profile(sub=spec))
+        parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools, hooks=perms)
+        await parent.ask("go")
+        (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+        return tool_msg.content or ""
+
+    base = {"description": "d", "tools": ["read"]}
+    # no permissions of its own: the caller's rules, and its asker
+    out = await child_result(base, Permissions(ask=["read"], asker=asker))
+    assert asked == ["read"] and "the user declined" in out
+    # its own rules replace the caller's ask, but the caller's deny stays
+    out = await child_result(
+        {**base, "permissions": {"allow": ["read"]}}, Permissions(deny=["read"], asker=asker)
+    )
+    assert "permission rules deny" in out and asked == ["read"]
+    out = await child_result(
+        {**base, "permissions": {"allow": ["read"]}}, Permissions(ask=["read"], asker=asker)
+    )
+    assert "alpha" in out and asked == ["read"]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_timeout_overrides_the_agents():
+    async def slow() -> str:
+        await asyncio.sleep(0.3)
+        return "finished"
+
+    tool = ToolInfo(
+        name="slow",
+        description="",
+        parameters={"type": "object", "properties": {}},
+        fn=slow,
+        timeout=2.0,
+    )
+    agent = Agent(
+        model="t",
+        cache_dir=None,
+        tools=[tool],
+        tool_timeout=0.1,
+        hooks=[Script(_call("slow", "{}")), MaxTurnsHook(1)],
+    )
+    await agent.ask("go")
+    (tool_msg,) = [m for m in agent.messages if m.role == "tool"]
+    assert tool_msg.content == "finished"
+
+
 def test_tool_result_is_reexported():
     assert ToolResult(content="x").is_error is False

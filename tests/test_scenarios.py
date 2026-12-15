@@ -16,7 +16,7 @@ import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -50,8 +50,8 @@ from _tui_harness import (
 )
 
 from coreloop.cli import _tui
-from coreloop.events import LLMDelta, LLMEnd, ToolEnd, ToolStart
-from coreloop.types import FunctionCall, Message, ToolCall
+from coreloop.events import LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
+from coreloop.types import FunctionCall, Message, ToolCall, Usage
 
 DOCS = Path(__file__).parent.parent / "docs" / "cli.md"
 
@@ -177,6 +177,52 @@ async def reads_big_file(agent: FakeAgent, messages: list[Message]) -> AsyncIter
     yield ToolEnd(run_id="r", call=call, result=result)
     yield LLMEnd(run_id="r", message=Message(role="assistant", content="done"))
     yield end()
+
+
+async def delegates(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Calls the explore subagent, which reads notes.md (asking permission first);
+    the subagent's events reach the UI through the trace sink, as a real one's do."""
+    from coreloop.permissions import Permissions, Request
+
+    args = json.dumps({"task": "find the notes\nin detail"})
+    call = ToolCall(id="e1", function=FunctionCall(name="explore", arguments=args))
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+    yield ToolStart(run_id="r", call=call)
+    assert agent.trace is not None
+    agent.trace(RunStart(run_id="s1", depth=1, model="m1", parent_call_id="e1"))
+    inner = _call(7)
+    agent.trace(ToolStart(run_id="s1", depth=1, call=inner))
+    perms = Permissions.of(cast("Any", agent))
+    allowed = True
+    if perms is not None and perms.asker is not None:
+        decision = await perms.asker(Request("read", {"path": "f7"}, None, inner))
+        allowed = decision.allow
+    result = Message(role="tool", name="read", content="the notes body" if allowed else "denied")
+    agent.trace(ToolEnd(run_id="s1", depth=1, call=inner, result=result))
+    agent.trace(RunEnd(run_id="s1", depth=1, reason="done", usage=Usage()))
+    found = Message(role="tool", name="explore", content="notes are in f7")
+    yield ToolEnd(run_id="r", call=call, result=found)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
+    yield end()
+
+
+def card(s: Any) -> str:
+    """The question on the card shown now, or ""."""
+    q = s.tui._question
+    return q.text if q is not None else ""
+
+
+def asks_permission(mp: pytest.MonkeyPatch, root: Path) -> None:
+    """The agent gets a Permissions hook that asks before read."""
+    from coreloop.permissions import Permissions
+
+    real = FakeAgent.__init__
+
+    def init(self: FakeAgent, *a: Any, **k: Any) -> None:
+        real(self, *a, **k)
+        self.hooks = Permissions(ask=["read"])
+
+    mp.setattr(FakeAgent, "__init__", init)
 
 
 def clipboard(mp: pytest.MonkeyPatch, root: Path) -> list[str]:
@@ -1084,6 +1130,38 @@ SCENARIOS = [
             Check("still one file", lambda s: len(sessions(s)) == 1),
         ],
         modes=ALL,
+    ),
+    Scenario(
+        "a subagent's task and tool calls show under the call that started it",
+        (),
+        [
+            "go" + ENTER,
+            See("explore find the notes"),
+            See("  \u25cf read(path=f7)"),
+            See("the notes body"),
+            See("all done"),
+        ],
+        script=delegates,
+    ),
+    Scenario(
+        "piped: a subagent's tool calls are printed indented",
+        (),
+        ["go" + ENTER, See("explore: find the notes"), See("  tool: read("), See("all done")],
+        script=delegates,
+        modes=("plain",),
+    ),
+    Scenario(
+        "a subagent's permission card names the subagent",
+        (),
+        [
+            "go" + ENTER,
+            Check("the card names the subagent", lambda s: "(for explore)" in card(s)),
+            "y",
+            See("the notes body"),
+            See("all done"),
+        ],
+        script=delegates,
+        setup=asks_permission,
     ),
 ]
 

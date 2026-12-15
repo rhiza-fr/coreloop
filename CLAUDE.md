@@ -35,9 +35,10 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 - `tool_registry.py`: `@tool`, `ToolInfo`, `RunContext`; schemas from type annotations, descriptions from numpy docstrings.
 - `tools/`: built-ins (`read`, `ls`, `edit`, `write`, `grep`, `bash`, `python` code mode, `ask_user` whose `AskUser.asker` the front end sets). Closures capture the root and enforce it. Built-ins report failures with `_fail()` (a `ToolError`); output that merely starts with "Error" is not flagged. `bash` on Windows is Git Bash, never WSL `System32\bash.exe`. Code mode is not a sandbox.
 - `web_tools.py` (`[web]` extra), `mcp.py` (`[mcp]` extra): optional tool sources.
-- `toolset.py`: `build_tools()` is the one place names become `ToolInfo`; also `default_system()`, `load_plugins()`.
+- `toolset.py`: `build_tools()` is the one place names become `ToolInfo` (built-ins, then the profile's `[config.agents.*]` subagents, then `@tool`); also `default_system()`, `load_plugins()`.
+- `subagents.py`: `[config.agents.<name>]` tables as tools; each call builds a child (own profile, tools, system, context files, permissions: the caller's by default, its deny rules always) and runs it through `agent.delegate()`.
 - `_tool_execution.py`: `exec_tool()` runs hooks, validates arguments, injects `RunContext`, applies the timeout; always returns a `ToolResult`.
-- `agent.py`: `Agent`, the loop. `events()` is `start()` plus `step()` until done; `run()` reduces events to messages. Also `fork`/`as_tool` subagents, `stop`/`abort`, `from_config`/`from_profile`.
+- `agent.py`: `Agent`, the loop. `events()` is `start()` plus `step()` until done; `run()` reduces events to messages. Also `fork`/`as_tool` subagents (`delegate()` links, hooks, prepares and runs one child), `stop`/`abort`, `from_config`/`from_profile`.
 - `events.py`: typed run events and `JsonlTrace`.
 - `permissions.py`: `Permissions`, the hook that allows, asks or denies tool calls by `tool[:path-glob]` rules; the front end supplies the `asker`. Not a sandbox.
 - `hooks.py`: `AgentHooks`, `HookChain`, `MaxTurnsHook`. Hook exceptions are swallowed except `HookError` and `critical` hooks; a failing `on_before_tool` denies (fail-closed).

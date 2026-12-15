@@ -76,7 +76,8 @@ def build_tools(
 
     *tools* is a comma-separated string or a list mixing names and ``ToolInfo``.
     Names resolve to built-in tools (file tools and bash scoped to *root*), then to
-    globally registered ``@tool`` functions. *profile* is a merged profile from
+    the profile's subagents (``[config.agents.<name>]``, see ``coreloop.subagents``),
+    then to globally registered ``@tool`` functions. *profile* is a merged profile from
     ``load_profile()``; its ``[config.tool.*]`` settings configure the built-ins.
     Later entries win on name collisions. *read_roots* and *write_roots* give the file
     tools more places (see ``make_tools``). Raises ``ValueError`` for an unknown name
@@ -119,17 +120,23 @@ def build_tools(
         max_chars = get_config("tool.web_fetch.max_chars", profile)
         built |= {t.name: t for t in make_web_tools(searxng_url=url, max_chars=max_chars)}
 
+    agents = (get_config("agents", profile) or {}) if profile is not None else {}
     resolved: dict[str, ToolInfo] = {}
     for item in items:
         if isinstance(item, ToolInfo):
             resolved[item.name] = item
         elif item in built:
             resolved[item] = built[item]
+        elif item in agents:
+            from .subagents import make_subagent_tool
+
+            resolved[item] = make_subagent_tool(item, agents[item], profile)
         elif (info := get_tool(item)) is not None:
             resolved[item] = info
         else:
             msg = (
                 f"Unknown tool {item!r}. Built-ins: {', '.join(sorted(BUILTIN_TOOL_NAMES))}; "
+                "a [config.agents.<name>] subagent; "
                 "or register one with @tool (and load its module with plugins)."
             )
             raise ValueError(msg)
