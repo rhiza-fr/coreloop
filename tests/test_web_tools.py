@@ -126,7 +126,34 @@ async def test_web_fetch_respects_max_chars():
     with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
         tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
         result = await tool.fn(url="https://example.com")
-    assert len(result) == 100
+    assert result.startswith("x" * 100)
+    assert "more characters" in result
+    assert "offset=100" in result
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_offset_pages_through_a_long_page():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", offset=500)
+    assert result == "\n"  # past the text: just the conversion's trailing newline, no tail marker
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_limit_below_max_chars():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", offset=10, limit=20)
+    assert result.startswith("x" * 20)
+    assert "offset=30" in result
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_limit_is_clamped_to_max_chars():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", limit=1_000_000)
+    assert result.startswith("x" * 100)
 
 
 @pytest.mark.asyncio

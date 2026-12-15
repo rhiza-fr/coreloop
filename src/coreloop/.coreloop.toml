@@ -116,8 +116,8 @@ max_chars = 20000
 # [config.tool.web_search]
 # url = "http://localhost:8888"
 
-# [config.tool.web_fetch]
-# max_chars = 100000  # lower it for small-context models
+[config.tool.web_fetch]
+max_chars = 20000  # lowered from the 100000 default to keep fetches light on context
 
 # MCP servers ([mcp] extra): core adds their tools as <server>__<tool>.
 # [config.mcp]

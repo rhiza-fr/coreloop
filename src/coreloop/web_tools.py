@@ -116,8 +116,10 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
     async def web_fetch(
         url: str,
         extract_mode: Literal["markdown", "raw", "metadata"] = "markdown",
+        offset: int = 0,
+        limit: int | None = None,
     ) -> str:
-        """Use this to read a specific web page when you already have its URL. Long pages are cut off.
+        """Use this to read a specific web page when you already have its URL. Long pages are cut off at max_chars; use offset to page through the rest.
 
         Parameters
         ----------
@@ -125,6 +127,10 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             HTTP/HTTPS URL to fetch.
         extract_mode:
             How to extract content: ``markdown`` (default), ``raw`` (HTML), or ``metadata``.
+        offset:
+            Character offset to start returning content from, for paging through long pages.
+        limit:
+            Maximum number of characters to return. Defaults to the configured max_chars.
         """
         try:
             async with (
@@ -145,10 +151,19 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         except Exception as exc:  # noqa: BLE001 -- any fetch failure becomes a tool error string
             return _fail(f"Error: {exc}")
 
+        cap = limit if limit is not None else (max_chars or _MAX_MARKDOWN_CHARS)
         if extract_mode == "raw":
-            return page_html[: max_chars or _MAX_RAW_CHARS]
-        if extract_mode == "metadata":
+            text, default_cap = page_html, max_chars or _MAX_RAW_CHARS
+        elif extract_mode == "metadata":
             return _metadata(page_html)
-        return (_convert(page_html).content or "")[: max_chars or _MAX_MARKDOWN_CHARS]
+        else:
+            text, default_cap = _convert(page_html).content or "", max_chars or _MAX_MARKDOWN_CHARS
+        if cap > default_cap:  # a limit above the configured max is clamped
+            cap = default_cap
+        start = max(0, offset)
+        page = text[start : start + cap]
+        if len(text) > start + len(page):
+            page += f"\n\n[... {len(text) - start - len(page)} more characters; call again with offset={start + len(page)}]"
+        return page
 
     return [_make_tool_info(web_search), _make_tool_info(web_fetch)]
