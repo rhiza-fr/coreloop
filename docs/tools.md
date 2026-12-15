@@ -42,7 +42,7 @@ docker run -d -p 8080:8080 searxng/searxng
 | Tool | Description |
 |------|-------------|
 | `web_search` | Search via SearXNG; returns titles, URLs, snippets; supports `max_results`, `domain_filter`, `recency` |
-| `web_fetch` | Fetch a URL; `extract_mode`: `markdown` (default), `raw`, `metadata`. Output is capped at 100 000 chars (raw: 50 000); `make_web_tools(max_chars=...)` or `[config.tool.web_fetch] max_chars` lowers it for small-context models |
+| `web_fetch` | Fetch a URL; `extract_mode`: `markdown` (default), `raw`, `metadata`. Reads at most 1 MB of the page; output is capped at 100 000 chars (raw: 50 000); `make_web_tools(max_chars=...)` or `[config.tool.web_fetch] max_chars` lowers it for small-context models |
 
 To build the tools yourself, for example with other limits:
 

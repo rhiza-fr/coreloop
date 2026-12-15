@@ -50,6 +50,15 @@
 - **`/compact`** sends the session's tools too, so llama.cpp reuses its cached prompt instead
   of processing the whole conversation again.
 
+### Fixed
+
+- **`Agent.ask()`** returns `""` when the run ends without a reply (on tool calls, the turn
+  limit or a stop); it used to return an earlier turn's answer.
+- **`web_fetch`** reads at most 1 MB of a page, also when the server sends no
+  `Content-Length`; a larger page is cut instead of refused.
+- **`@path` completion** skips `node_modules`, `.venv` and similar directories even when
+  they are not gitignored.
+
 ## [0.5.0] — 2026-12-14
 
 ### Added

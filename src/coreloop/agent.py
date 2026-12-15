@@ -530,7 +530,8 @@ class Agent:
     ) -> str | T:
         """Run the full loop on *prompt* and return the answer.
 
-        Without *schema*: the text of the last assistant message ("" if none).
+        Without *schema*: the text of the run's final assistant reply ("" if the run
+        ended without one: on tool calls, the turn limit or a stop).
         With *schema*: one extra LLM call, constrained to the schema, turns the
         conversation into a validated instance (its usage is added to
         ``last_run.usage``). Validation errors propagate.
@@ -538,14 +539,8 @@ class Agent:
         async for _ in self.events(prompt, usage=usage):
             pass
         if schema is None:
-            return next(
-                (
-                    m.content
-                    for m in reversed(self._messages)
-                    if m.role == "assistant" and m.content
-                ),
-                "",
-            )
+            last = self._messages[-1] if self._messages else None
+            return (last.content or "") if last and last.role == "assistant" else ""
         from .complete import complete  # complete imports this module
 
         extra = Usage()

@@ -105,7 +105,7 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | Method / property | Description |
 |---|---|
 | `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects; `messages` may be a prompt string |
-| `ask(prompt, *, schema=None)` | Run the loop and return the final text, or a validated `schema` instance |
+| `ask(prompt, *, schema=None)` | Run the loop and return the final text (`""` if the run ended without a reply), or a validated `schema` instance |
 | `fork(**overrides)` | Child agent with the same settings, empty history, linked to this one |
 | `as_tool(name, description, *, schema=None, max_depth=3)` | This agent as a tool; each call runs a fresh fork |
 | `events(messages, *, usage=None)` | Same loop, yielding typed events (see [Events and tracing](#events-and-tracing)) |

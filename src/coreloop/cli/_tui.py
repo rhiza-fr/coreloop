@@ -293,7 +293,7 @@ def list_files(root: Path) -> list[str]:
     if rg:
         try:
             out = subprocess.run(
-                [rg, "--files", "--hidden", "--glob", "!.git"],
+                [rg, "--files", "--hidden", *(f"--glob=!{d}" for d in sorted(_SKIP_DIRS))],
                 check=False,
                 cwd=root,
                 capture_output=True,

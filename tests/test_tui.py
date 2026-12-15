@@ -3,6 +3,7 @@
 What the keys and commands do from the user's side is in test_scenarios.py."""
 
 import asyncio
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -382,3 +383,11 @@ async def test_a_permission_card_shows_the_change_and_maps_the_answer(tmp_path: 
     ]
     text = _text(ui)
     assert "-x = 1" in text and "+x = 2" in text
+
+
+@pytest.mark.skipif(shutil.which("rg") is None, reason="needs ripgrep")
+def test_list_files_skips_heavy_dirs_even_when_not_gitignored(tmp_path: Path):
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "dep.js").write_text("", encoding="utf-8")
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    assert _tui.list_files(tmp_path) == ["app.py"]

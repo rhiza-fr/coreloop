@@ -100,6 +100,17 @@ async def test_ask_returns_the_final_text_and_accepts_a_string():
     assert agent.messages[0].content == "question"
 
 
+@pytest.mark.asyncio
+async def test_ask_returns_empty_when_the_run_ends_without_a_reply():
+    agent = Agent(
+        model="t",
+        cache_dir=None,
+        hooks=[Script(_text("old"), _call("missing", "{}")), MaxTurnsHook(1)],
+    )
+    assert await agent.ask("first") == "old"
+    assert await agent.ask([*agent.messages, Message(role="user", content="next")]) == ""
+
+
 class Answer(BaseModel):
     value: int
 

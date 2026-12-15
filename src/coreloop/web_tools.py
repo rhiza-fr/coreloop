@@ -127,16 +127,21 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             How to extract content: ``markdown`` (default), ``raw`` (HTML), or ``metadata``.
         """
         try:
-            async with httpx.AsyncClient(
-                timeout=_DEFAULT_TIMEOUT,
-                follow_redirects=True,
-                headers={"User-Agent": "coreloop/web (https://github.com/rhiza-fr/coreloop)"},
-            ) as client:
-                r = await client.get(url)
+            async with (
+                httpx.AsyncClient(
+                    timeout=_DEFAULT_TIMEOUT,
+                    follow_redirects=True,
+                    headers={"User-Agent": "coreloop/web (https://github.com/rhiza-fr/coreloop)"},
+                ) as client,
+                client.stream("GET", url) as r,
+            ):
                 r.raise_for_status()
-                if (cl := r.headers.get("content-length")) and int(cl) > _MAX_CONTENT_BYTES:
-                    return _fail(f"Error: Content too large ({cl} bytes)")
-                page_html = r.text
+                body = bytearray()
+                async for chunk in r.aiter_bytes():
+                    body += chunk
+                    if len(body) >= _MAX_CONTENT_BYTES:  # also without content-length
+                        break
+                page_html = body[:_MAX_CONTENT_BYTES].decode(r.encoding or "utf-8", "replace")
         except Exception as exc:  # noqa: BLE001 -- any fetch failure becomes a tool error string
             return _fail(f"Error: {exc}")
 
