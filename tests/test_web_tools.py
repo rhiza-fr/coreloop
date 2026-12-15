@@ -99,7 +99,7 @@ async def test_web_search_appends_config_hint_for_searxng_error():
     tool = next(t for t in make_web_tools(searxng_url=None) if t.name == "web_search")
     with patch.dict("os.environ", {"SEARXNG_URL": ""}):
         result = await tool.fn(query="test")
-    assert "coreloop.toml" in result
+    assert ".coreloop/config.toml" in result
 
 
 # -- web_fetch ------------------------------------------------------------------

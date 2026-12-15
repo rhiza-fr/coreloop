@@ -66,6 +66,7 @@ from rich.text import Text
 
 from .. import __version__
 from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
+from ..profiles import home_dir
 from ..types import Message, ToolCall, Usage
 from . import _herdr
 from ._recap import RECAP_PROMPT, is_local, recap_rows
@@ -103,11 +104,6 @@ _FILE_CACHE_SECONDS = 15.0
 RECAP_DELAY = 3.0  # idle seconds after a run before the recap panel is written
 _MAX_FILES = 20_000
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache"}
-
-
-def home_dir() -> Path:
-    """``~/.coreloop``: input history, saved sessions, user skills and plugins."""
-    return Path(os.environ.get("CORELOOP_HOME") or Path.home() / ".coreloop")
 
 
 # -- rendering ------------------------------------------------------------------

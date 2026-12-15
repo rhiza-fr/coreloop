@@ -55,7 +55,7 @@ bash = make_bash_tool("/my/project")
 agent = Agent(model="qwen3.5:9b", tools=[*file_tools, bash])
 ```
 
-In `core`, the same limits come from `[config.tool.<name>]` in `~/.coreloop.toml`.
+In `core`, the same limits come from `[config.tool.<name>]` in `~/.coreloop/config.toml`.
 
 ## Code mode
 

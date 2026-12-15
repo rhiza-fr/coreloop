@@ -21,6 +21,9 @@
 
 ### Changed
 
+- **The config moved to `~/.coreloop/config.toml`**, next to sessions, plugins and skills,
+  so `CORELOOP_HOME` moves all of coreloop's files. An existing `~/.coreloop.toml` is still
+  used until `~/.coreloop/config.toml` exists; move it when you no longer run an older `core`.
 - **`@path` says what it did.** Each attached file is listed with its rough token cost and
   says when it was cut at 200 KB; a file mention that cannot be attached says why. Names
   with spaces work as `@"my notes.txt"`, and completion quotes them (they used to be

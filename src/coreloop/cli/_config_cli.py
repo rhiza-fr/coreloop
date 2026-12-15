@@ -1,4 +1,4 @@
-"""``core config``: view and edit profiles in ``~/.coreloop.toml`` from the shell."""
+"""``core config``: view and edit profiles in ``~/.coreloop/config.toml`` from the shell."""
 
 import asyncio
 import sys

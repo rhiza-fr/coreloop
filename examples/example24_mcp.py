@@ -26,7 +26,7 @@ SERVERS = {"time": {"command": "uvx", "args": ["mcp-server-time"]}}
 async def main() -> None:
     async with connect(SERVERS) as tools:
         print("tools:", ", ".join(t.name for t in tools))
-        # The default profile in ~/.coreloop.toml supplies the model and base_url.
+        # The default profile in ~/.coreloop/config.toml supplies the model and base_url.
         agent = Agent.from_profile(
             "default", tools=tools, system="Answer briefly, using the tools for facts."
         )

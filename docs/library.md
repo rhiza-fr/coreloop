@@ -53,7 +53,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Or load settings from a named profile in `~/.coreloop.toml` (see [Profiles](#profiles-and-agentconfig)):
+Or load settings from a named profile in `~/.coreloop/config.toml` (see [Profiles](#profiles-and-agentconfig)):
 
 ```python
 agent = Agent.from_profile("openai")
@@ -443,7 +443,7 @@ answer = await agent.ask(load_messages("chat.jsonl") + [Message(role="user", con
 
 ## Profiles and `AgentConfig`
 
-`Agent.from_profile("openai")` reads the same `~/.coreloop.toml` profiles as `core`; the
+`Agent.from_profile("openai")` reads the same `~/.coreloop/config.toml` profiles as `core`; the
 file format is described in [cli.md](cli.md#profiles). `{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. An unknown key logs a warning on `coreloop.profiles` and is ignored. The shipped

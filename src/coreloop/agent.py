@@ -220,7 +220,7 @@ class Agent:
         profile's ``tools``) with its ``[config.tool.*]`` settings, and, when the
         profile sets no ``system`` and there are tools, uses ``default_system()``.
         config_path overrides the default config file location
-        ($CORELOOP_CONFIG, else ~/.coreloop.toml, else the bundled default).
+        ($CORELOOP_CONFIG, else ~/.coreloop/config.toml, else the bundled default).
         """
         import dataclasses
 

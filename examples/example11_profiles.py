@@ -1,11 +1,11 @@
-"""Example showing profiles -- named configurations from ~/.coreloop.toml.
+"""Example showing profiles -- named configurations from ~/.coreloop/config.toml.
 
-Profiles let you define agent configurations in ~/.coreloop.toml and load them
+Profiles let you define agent configurations in ~/.coreloop/config.toml and load them
 by name at runtime. Every profile inherits from [profiles.default]; named
 profiles override only the keys they specify. String values support
 {{ENV_VAR}} interpolation.
 
-Example ~/.coreloop.toml:
+Example ~/.coreloop/config.toml:
 
     [profiles.default]
     model = "qwen3.5:9b"

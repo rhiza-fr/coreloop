@@ -16,12 +16,15 @@ pip install "coreloop[mcp]"     # adds MCP servers as tools
 
 ## First run
 
-On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop.toml`. Edit that
+On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop/config.toml`. Edit that
 file to set your default model, tools and provider credentials. The default profile
 talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-only file
 tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
 tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more. With
-`$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop.toml`.
+`$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop/config.toml`.
+coreloop 0.5 and earlier kept the config in `~/.coreloop.toml`; `core` keeps using that
+file until `~/.coreloop/config.toml` exists, so move it there when you no longer run an
+older `core`.
 
 ```bash
 # Interactive REPL using the default profile (Ollama)
@@ -80,7 +83,7 @@ that profile only.
 | `-s, --system` | — | System prompt |
 | `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
 | **Model** | | |
-| `--profile` | `default_profile`, else `default` | Named profile from `~/.coreloop.toml` |
+| `--profile` | `default_profile`, else `default` | Named profile from `~/.coreloop/config.toml` |
 | `-m, --model` | profile value | Model name — overrides profile (`CORELOOP_MODEL`) |
 | `--base-url` | profile value | API base URL — overrides profile (`CORELOOP_BASE_URL`) |
 | `--api-key` | profile value | API key — overrides profile (`CORELOOP_API_KEY`) |
@@ -245,11 +248,11 @@ write a literal API key: use a `{{VAR}}` reference.
 /self write a skill /commit that drafts a commit message from git diff --cached
 ```
 
-`CORELOOP_HOME` moves `~/.coreloop` (history, sessions, plugins, skills).
+`CORELOOP_HOME` moves `~/.coreloop` (config, history, sessions, plugins, skills).
 
 ## `core config`
 
-`core config` edits `~/.coreloop.toml` (or `$CORELOOP_CONFIG`) in place, keeping its
+`core config` edits `~/.coreloop/config.toml` (or `$CORELOOP_CONFIG`) in place, keeping its
 comments and layout:
 
 ```bash
@@ -267,7 +270,7 @@ core config edit                              # open in $VISUAL / $EDITOR
 ```
 
 `core config use NAME` writes a top-level `default_profile = "NAME"`; `--profile`
-overrides it. Before `~/.coreloop.toml` exists, the first edit creates it from the
+overrides it. Before `~/.coreloop/config.toml` exists, the first edit creates it from the
 bundled config, so the default profile and settings are kept.
 
 `core config edit` and `/config edit` open `$VISUAL` or `$EDITOR`. Without either,

@@ -37,12 +37,29 @@ def config_path() -> Path:
     return _CONFIG_PATH
 
 
-def _find_config_path() -> Path:
+def home_dir() -> Path:
+    """coreloop's own directory, ``$CORELOOP_HOME`` or ``~/.coreloop``: the config
+    (``config.toml``), saved sessions, input history, user plugins and skills."""
+    return Path(os.environ.get("CORELOOP_HOME") or Path.home() / ".coreloop")
+
+
+def user_config_file() -> Path:
+    """The user's config file: ``$CORELOOP_CONFIG``, else ``<home>/config.toml``.
+
+    A ``~/.coreloop.toml`` (where coreloop 0.5 and earlier keep it) is used instead
+    while ``<home>/config.toml`` does not exist. The file need not exist yet.
+    """
     if env := os.environ.get("CORELOOP_CONFIG"):
         return Path(env)
-    home_config = Path.home() / _CONFIG_FILENAME
-    if home_config.exists():
-        return home_config
+    new = home_dir() / "config.toml"
+    legacy = Path.home() / _CONFIG_FILENAME
+    return legacy if legacy.exists() and not new.exists() else new
+
+
+def _find_config_path() -> Path:
+    user = user_config_file()
+    if user.exists() or os.environ.get("CORELOOP_CONFIG"):
+        return user
     pkg_local = Path(__file__).resolve().parent / _CONFIG_FILENAME
     if pkg_local.exists():
         return pkg_local
@@ -60,7 +77,7 @@ _CONFIG_PATH = _find_config_path()
 def _load_config(path: Path | None = None) -> dict[str, Any]:
     p = path or _CONFIG_PATH
     if not p.exists():
-        msg = f"Config file not found at {p}. Create ~/{_CONFIG_FILENAME} or set CORELOOP_CONFIG."
+        msg = f"Config file not found at {p}. Create {user_config_file()} or set CORELOOP_CONFIG."
         raise FileNotFoundError(msg)
     return tomllib.loads(p.read_bytes().decode("utf-8"))
 

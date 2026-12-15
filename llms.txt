@@ -10,7 +10,7 @@
 ## Docs
 
 - [README](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/README.md): what coreloop is, quick starts for the CLI and the library
-- [CLI](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/cli.md): `core` options, `~/.coreloop.toml` profiles, REPL commands, plugins (tools, slash commands, lifespans), building your own CLI
+- [CLI](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/cli.md): `core` options, `~/.coreloop/config.toml` profiles, REPL commands, plugins (tools, slash commands, lifespans), building your own CLI
 - [Library](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/library.md): `Agent`, custom tools, hooks, events and tracing, subagents, structured output, `Message`, profiles and `AgentConfig`, logging, caching, retries
 - [Tools](https://raw.githubusercontent.com/rhiza-fr/coreloop/main/docs/tools.md): built-in tools and limits, code mode, MCP servers
 
@@ -19,7 +19,7 @@
 ```bash
 core --model qwen3.5:9b                                  # interactive REPL
 core -p "summarise this repo" --tools read,ls,grep --root .   # one-shot, prints the final answer
-core --profile openai -p "hello"                         # profile from ~/.coreloop.toml
+core --profile openai -p "hello"                         # profile from ~/.coreloop/config.toml
 core --tools read,ls,grep,python --root .                # code mode
 core -p "..." --json                                     # every message as JSONL
 core -p "..." --trace run.jsonl                          # run events as JSONL
@@ -48,7 +48,7 @@ git diff | core -p - --session-id bug1 --profile work    # prompt from stdin: lo
 - Tools run without approval. Limit them with `--tools` (`--tools ""` for none); `--root` does not confine `bash` or `python`.
 - Do not run two turns of one session at once: the last to finish overwrites the other.
 
-Inspect and configure profiles (`~/.coreloop.toml`, or the file in `$CORELOOP_CONFIG`; comments are kept):
+Inspect and configure profiles (`~/.coreloop/config.toml`, or the file in `$CORELOOP_CONFIG`; comments are kept):
 
 ```bash
 core config                                   # config file, default profile, every profile's model and endpoint
@@ -181,7 +181,7 @@ In `core`: `[config.mcp.servers.<name>]` with `command`/`args`/`env`/`cwd` (stdi
 
 ## Other
 
-- Profiles: `~/.coreloop.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment; `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
+- Profiles: `~/.coreloop/config.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment; `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
 - `AgentConfig`: dataclass of the constructor fields except hooks and backend; `dataclasses.replace(cfg, model=...)`.
 - `await agent.discover_context_window()`: sets `agent.served_context_window` from llama.cpp `/props` or Ollama `/api/show` (None if the server does not say).
 - `Message`: `role`, `content`, `attachments` (`ImagePart.from_path/from_url`), `tool_calls`, `tool_call_id`, `name`, `reasoning` (not sent back), `partial`, `usage`, `model`, `duration`, `meta` (never sent), `is_error`/`data` (tool messages, never sent).

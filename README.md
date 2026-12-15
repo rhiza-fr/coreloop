@@ -27,7 +27,7 @@ uv tool install "coreloop[all]"   # or: pip install "coreloop[all]" (CLI, web to
 
 core                                            # REPL with the default profile (Ollama, qwen3.5:9b, read-only file tools)
 core -p "Summarise this repo" --tools read,ls,grep --root .
-core --profile openai                           # a provider profile from ~/.coreloop.toml
+core --profile openai                           # a provider profile from ~/.coreloop/config.toml
 core config add local                           # add a profile; Tab-completes the endpoint's models
 core update                                     # upgrade, the way it was installed
 ```
@@ -38,7 +38,7 @@ bottom of the terminal while replies stream in above it: `/` opens a command men
 while the agent works are queued. `/self add a /time command` has the model extend
 coreloop itself with a plugin, a skill or a profile, each change approved by you.
 
-On first run `core` writes `~/.coreloop.toml`; edit it to pick your model, provider and
+On first run `core` writes `~/.coreloop/config.toml`; edit it to pick your model, provider and
 default tools (`read`, `ls` and `grep` to start; `--tools ""` runs with none).
 Everything else, including options, profiles, plugins and MCP servers, is in
 **[docs/cli.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md)**.
