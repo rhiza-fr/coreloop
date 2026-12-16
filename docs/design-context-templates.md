@@ -1,0 +1,180 @@
+# Context templates (design)
+
+Status: proposal, not implemented. Written 2026-12-16 on `feat/subagents`.
+
+A context template describes how an agent's conversation starts: the messages it begins
+with, the values filled into them, and the tool calls the harness makes on the agent's
+behalf before the first LLM call. The aim is to stop paying for turns in which a model
+fetches context that was predictable before it started.
+
+## Why
+
+An agent that starts with only a task spends its first turns gathering context. Each of
+those turns is a full LLM round trip that resends the whole conversation so far. When the
+context is predictable, the harness can gather it once and hand it over.
+
+Traces of the `pydev` profile (a lead with `worker`, `tester` and `reviewer` subagents,
+local Qwen4 35B-A3B, three small tasks in a test repository) show how much of a subagent's
+work is this gathering, counted as the turns before its first edit, or before its verdict
+for the reviewer:
+
+| Agent | Runs | Turns per run | Gathering turns | Share of its tokens |
+|---|---|---|---|---|
+| reviewer | 5 | 6.0 | 5.0 | 76% |
+| tester | 15 | 8.2 | 3.0 | 21% |
+| worker | 10 | 12.6 | 2.0 | 7% |
+
+The gathering calls were nearly the same in every run:
+
+- reviewer: load the `py-review` skill, `git status --short`, `git diff`, read new files;
+- tester: load the `py-tests` skill, read the changed source, `ls tests`, read the test file;
+- worker: read `AGENTS.md`, then the files the task names.
+
+`py-cq-agent`'s `cqa run` shows the effect: its task message is a cq issue that already
+contains the relevant source lines, so its system prompt can say "you can edit straight
+away" and "do not re-read the file". These are small samples; the first implementation
+step exists to measure the saving before the rest is built.
+
+Today a `[config.agents.<name>]` table can only add static files (`context = [...]`). It
+cannot run a command, load a skill or make a tool call before the agent starts.
+
+## Model
+
+A template compiles to a list of entries, rendered in order when the agent starts:
+
+- **text** for a user (or assistant) message, with placeholders filled in;
+- **calls**: tool calls the harness makes. Each call becomes an assistant message holding
+  the `tool_call`, followed by the tool's result, exactly as if the model had made it.
+  Consecutive calls share one assistant message, as parallel calls do.
+
+The result is an ordinary message history. The model can call the same tools again; the
+prepared results are only a head start. The existing `context` files are a special case:
+one `read` call per file.
+
+## Syntax
+
+Templates are Markdown, like skills: frontmatter for settings and parameters, the body for
+the messages. Short ones can also be written inline in a `[config.agents]` table.
+
+```markdown
+---
+params:
+  criteria: The numbered acceptance criteria
+  files: Files the change touched
+---
+Review the uncommitted change against these criteria:
+
+{{criteria}}
+
+Branch: {{!`git branch --show-current`}}
+
+<call tool="skill" name="py-review"/>
+<call tool="bash" command="git status --short"/>
+<call tool="bash" command="git diff"/>
+<call tool="read" path="{{files}}" each/>
+```
+
+### Placeholders
+
+| Form | Value |
+|---|---|
+| `{{key}}` | a template parameter |
+| `{{env:VAR}}` | an environment variable |
+| `{{coreloop:name}}` | coreloop's own values: `root`, `model`, `profile`, `home`, `config_path`, `version`, `tools` |
+| `{{!`command`}}` | the output of a shell command, inline |
+| `{{{{` | a literal `{{` |
+
+This replaces two existing syntaxes: `{{VAR}}` (environment) in profiles and
+`{coreloop:name}` in skills. Both keep working where they work today; new templates use the
+namespaced forms.
+
+### Messages and calls
+
+- Text outside any element is a user message. Text runs separated by calls become
+  separate messages.
+- `<message role="user">` and `<message role="assistant">` give fixed messages, for
+  example a few-shot exchange. The system prompt stays in the agent's settings (or the
+  frontmatter), not in the body.
+- `<call tool="NAME" arg="value" .../>` makes a tool call. Attributes become the JSON
+  arguments; a long argument can be the element's body. A call is never written as a
+  `role="tool"` message: a tool result must follow the assistant message that made the
+  call, so the template names the call and the harness writes both halves.
+
+## Semantics
+
+**When it runs.** At each start of the agent: each subagent call, each start of a
+profile's session, each load of a skill. Nothing is cached between starts.
+
+**Order of evaluation.** Parameters first, then inline commands, then calls, top to
+bottom. Calls with no text between them run in parallel and share one assistant message.
+
+**Parameters.** A template's `params` become the subagent tool's schema, so the lead passes
+`criteria` and `files` as structured arguments instead of prose in `task`. A template
+without `params` takes `task`, as subagents do today. A list parameter used in a call
+attribute with `each` makes one call per item; this is the only loop.
+
+**Shell injection.** Parameter values come from a model. A parameter inside `{{!`...`}}` is
+quoted as one shell argument, as coreloop's own `$` does, never spliced in as shell
+syntax. Call attributes reach the tool as JSON and never pass through a shell.
+
+**Execution path.** Inline commands and calls run through `exec_tool()` with the agent's
+hooks: permissions, validation, timeouts and output limits apply as they do for the
+model's own calls. An inline command runs as the `bash` tool would, even when the agent has
+no `bash` tool, so its permission rules (`deny`, `ask`) still apply.
+
+**Trust.** A template in the user's config or `~/.coreloop` is the user's and runs without
+asking, subject to permission rules. A template from a project's `.coreloop/` came with
+the repository: its commands and calls ask first, as a project skill does before adding
+tools. In `core -p`, a call that would ask is declined.
+
+**Failures.** By default a failed call or command inserts its error (and exit code) where
+its result would be, so the model sees why. `optional` drops the call and its result
+instead (for example `AGENTS.md` when there is none). `required` stops the start of the
+agent with an error result for the caller.
+
+**Size.** Each tool's own limits apply (`[config.tool.bash] max_chars` and so on), plus a
+total budget for the prepared part, past which results are cut with a note saying so.
+
+**Prompt cache.** A local server reuses the cached prefix of a prompt. Templates should put
+what is stable (fixed text, skills, files that rarely change) before what changes on every
+call (`git diff`, the task). The system prompt gets no inline commands.
+
+**Honesty of the history.** The assistant message that holds prepared calls was not
+written by the model. It carries generated call ids and no reasoning. Providers that sign
+the model's reasoning (Anthropic's thinking blocks, for example) accept tool calls without
+it; coreloop never invents reasoning.
+
+**Tracing.** Prepared calls emit `ToolStart`/`ToolEnd` with `prepared: true`, so traces,
+`/usage` and evaluations can tell them from the model's own calls, and the REPL can show
+them dimmed under the agent's task line.
+
+## Where templates apply
+
+1. `[config.agents.<name>]` subagents: a `template` key (a file) or inline `preload`.
+2. The `subagent` tool: a template name the model may pick, never a template the model
+   writes (it would run commands without review).
+3. Profiles: the top agent's starting history.
+4. Skills: a skill with calls gathers its context when it is loaded, before the model
+   sees it. Claude Code's `!`command`` in slash commands is the text-only form of this.
+
+## Plan
+
+Each step is measured on the `pydev` tasks against the previous one; stop where the
+saving does not hold.
+
+1. **`preload` in agent tables.** A list of calls, inline TOML, `{{task}}` only, results
+   as one synthetic assistant message. Measure the reviewer and the tester.
+2. **Parameters.** `params` become the subagent tool's schema; `{{key}}` and `each`.
+3. **Markdown templates** with inline commands, shared with skills; the namespaced
+   placeholders.
+4. **Profiles and skills** use the same templates.
+
+## Open questions
+
+- Inline TOML and Markdown files, or Markdown only?
+- Should `each` stay the only loop? Anything beyond it can be a `bash` command in
+  `{{!`...`}}`.
+- Should prepared results count against a subagent's `max_turns`? (Proposed: no; they
+  are not turns.)
+- Can a template call another subagent? (Proposed: no in step 1; it would start a child
+  before the parent's first turn.)

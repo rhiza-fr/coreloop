@@ -306,6 +306,26 @@ def test_a_bad_config_agent_is_an_error(spec: Any, error: str):
         build_tools("explore", profile=_profile(explore=spec))
 
 
+def test_a_profile_adds_and_overrides_config_agents(tmp_path):
+    from coreloop.profiles import get_config, load_profile
+    from coreloop.toolset import build_tools
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[profiles.default]\nmodel = "t"\n[profiles.work]\n'
+        '[config.agents.explore]\ndescription = "Look around"\nmax_turns = 5\n'
+        '[profiles.work.config.agents.explore]\ndescription = "Look around work"\n'
+        '[profiles.work.config.agents.audit]\ndescription = "Audit"\n',
+        encoding="utf-8",
+    )
+    work = load_profile("work", config)
+    explore, audit = build_tools(["explore", "audit"], profile=work)
+    assert (explore.description, audit.description) == ("Look around work", "Audit")
+    assert get_config("agents.explore.max_turns", work) == 5
+    with pytest.raises(ValueError):
+        build_tools("audit", profile=load_profile("default", config))
+
+
 def test_a_config_agent_may_not_take_a_built_in_name():
     from coreloop.toolset import build_tools
 

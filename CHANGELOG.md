@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Subagents.** A `[config.agents.<name>]` table declares a subagent; naming it in a
+  profile's `tools` gives the model a tool that hands it a task. The table sets its
+  profile (model), tools, system prompt, context files, permissions, turn limit and timeout;
+  each call starts a fresh agent in the same root, with the caller's permissions by default
+  and its deny rules always. A profile adds subagents of its own, or changes shared ones,
+  under `[profiles.<name>.config.agents]`. The built-in `subagent` tool lets the model
+  design a one-off child in the call, limited to its own tools and the config's profiles,
+  at most `[config.tool.subagent] max_parallel` (4) at once. `core` shows a subagent's
+  work indented under the call, and its permission cards name it; under `/self` a changed
+  table takes effect at once. See docs/tools.md#subagents.
 - **`/tools add` and `/tools remove`** change the session's tools without restarting
   (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
   removes the tools skills added during the conversation and keeps the profile's and the

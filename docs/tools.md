@@ -122,8 +122,30 @@ from the table, so calls share nothing, and parallel calls run side by side. The
 - adds its token usage to the caller's run; Esc (`abort()`) stops it too.
 
 A subagent may list another subagent in its `tools`, down to three levels; deeper
-calls get an error result. Profiles can override a table like any other
-`[config]` key (`[profiles.work.config.agents.explore]`).
+calls get an error result.
+
+### Subagents for one profile
+
+`[config.agents]` is part of the `[config]` tree, so a profile can add subagents of its
+own and change shared ones under `[profiles.<name>.config.agents]`. The profile's table is
+merged key by key over the shared one:
+
+```toml
+[profiles.work]
+tools = ["read", "ls", "grep", "explore", "audit"]
+
+[profiles.work.config.agents.explore]   # only for work: replaces description, keeps the rest
+description = "Search the work repo read-only and answer with file:line findings"
+
+[profiles.work.config.agents.audit]     # only work has this subagent
+description = "Check a change against the team's checklist"
+tools = ["read", "grep"]
+context = ["docs/checklist.md"]
+```
+
+A profile still has to name the subagent in its `tools`; another profile that names
+`audit` gets an error, as for any unknown tool. `/agents` lists the tables the current
+profile sees.
 
 In code, `Agent.as_tool()` does the same for an agent you build
 ([library.md](library.md#subagents)).

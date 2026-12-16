@@ -107,7 +107,7 @@ the final assembled message for each LLM turn has `partial=False`. Pass
 | `run(messages, *, usage=None)` | Run the agent loop, yielding `Message` objects; `messages` may be a prompt string |
 | `ask(prompt, *, schema=None)` | Run the loop and return the final text (`""` if the run ended without a reply), or a validated `schema` instance |
 | `fork(**overrides)` | Child agent with the same settings, empty history, linked to this one |
-| `as_tool(name, description, *, schema=None, max_depth=3)` | This agent as a tool; each call runs a fresh fork |
+| `as_tool(name, description, *, schema=None, max_depth=3, hooks=None, prepare=None)` | This agent as a tool; each call runs a fresh fork |
 | `events(messages, *, usage=None)` | Same loop, yielding typed events (see [Events and tracing](#events-and-tracing)) |
 | `stop(reason="stopped")` | Finish the current turn cleanly, then exit. Safe from a hook or tool. |
 | `stop_reason` | Reason given to `stop()` (`"aborted"` after `abort()`), else `None` |
@@ -402,6 +402,12 @@ answer = await lead.ask("Which is bigger, Paris or Tokyo?")
 - `coreloop.agent.delegate(child, task, ctx, ...)` is what each call does, for a tool that
   builds its child itself (another profile, tools chosen per call). The
   `[config.agents.*]` subagents ([tools.md](tools.md#subagents)) are built this way.
+- `build_tools()` turns a name from a profile's `[config.agents]` (merged with
+  `[profiles.<name>.config.agents]`) into its tool when you pass the profile:
+  `build_tools(["read", "explore"], root, load_profile("work"))`. Without
+  `build_tools()`, `coreloop.subagents.make_subagent_tool(name, spec, profile=None)` makes
+  one from a table, and `make_adhoc_subagent_tool(settings=None)` makes the built-in
+  `subagent` tool (*settings*, a merged profile, sets its `max_parallel`).
 - `fork(**overrides)` copies model, endpoint, key, system prompt, tools, root, timeouts,
   `llm_extra_body`, backend, cache and trace sink, but not hooks (they hold per-run state).
 

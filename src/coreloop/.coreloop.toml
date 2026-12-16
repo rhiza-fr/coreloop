@@ -131,7 +131,8 @@ max_chars = 20000  # lowered from the 100000 default to keep fetches light on co
 # headers = { Authorization = "Bearer {{DOCS_TOKEN}}" }
 
 # Subagents: name one in a profile's tools to give the model a tool that hands it a
-# task (see docs/tools.md#subagents). Only description is required.
+# task (see docs/tools.md#subagents). Only description is required. A profile adds its
+# own, or changes a shared one key by key, in [profiles.<name>.config.agents.<agent>].
 # [config.agents.explore]
 # description = "Search the code base read-only and answer with file:line findings"
 # profile     = "default"              # model and endpoint (default: the caller's)
