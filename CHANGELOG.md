@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`/tools add` and `/tools remove`** change the session's tools without restarting
+  (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
+  removes the tools skills added during the conversation and keeps the profile's and the
+  ones you added with `/tools add`.
 - **The model sees your skills.** A built-in `skill` tool (add `"skill"` to a profile's
   `tools`; the bundled default profile has it) lists the skills in its description; in the
   REPL loading one returns the text `/name` sends and adds the same tools after asking you,

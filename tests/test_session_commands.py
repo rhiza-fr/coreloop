@@ -124,6 +124,8 @@ async def test_profile_lists_and_loads_the_whole_profile(config: Path, tmp_path:
 
     await _cmd(repl, "/profile default")
     assert sorted(agent.tools) == ["bash", "ls", "read", "srv__search"]
+    await _cmd(repl, "/new")  # the profile's tools are the ones /new keeps
+    assert sorted(agent.tools) == ["bash", "ls", "read", "srv__search"]
 
 
 @pytest.mark.asyncio

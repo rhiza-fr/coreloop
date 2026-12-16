@@ -181,7 +181,7 @@ Typing `/` opens a menu of commands, each with its argument hint and description
 commands that change something show the current value first (the model, the root, the
 thinking effort, context use). Arguments complete too: `/model ` lists the models the
 endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
-`/think ` the efforts.
+`/think ` the efforts, `/tools ` `add` and `remove` and then the tool names.
 
 - `!cmd` runs a shell command in the root (Git Bash on Windows) and shows its output,
   which goes to the model with your next message; `!!cmd` only shows it.
@@ -200,11 +200,11 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/model [name]` | show the model and the endpoint's models, or switch |
 | `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts, extra body, system prompt, tools and plugins; history and root are kept, so are tools the session added (MCP, `/self`) and a `/think` effort the profile does not set |
 | `/think [effort]` | show or set `reasoning_effort` (`none`, `low`, `medium`, `high`) |
-| `/tools` | list the enabled tools, each with where it comes from, and the others `--tools` can enable |
+| `/tools [add, remove names]` | list the enabled tools, each with where it comes from, and the others you can enable; `/tools add bash,edit` and `/tools remove grep` change them for the rest of the session |
 | `/agents` | list the enabled subagents and the `[config.agents]` ones, with their settings and the file that defines them |
 | `/skills` | list the skills with their files, sources and the tools they add, and the ones not loaded (hidden by one of the same name, or named like a command) |
 | `/root [path]` | show or change the file-tool root |
-| `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
+| `/new` (`/clear`) | start a new conversation (the old one is autosaved), without the tools skills added |
 | `/resume [n, name or path]` | list saved sessions, or continue one (the current one is saved first) |
 | `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
@@ -253,7 +253,7 @@ A project's skill comes with the repository, so you may not have written it: whe
 one that would add tools, `core` asks you first. When the model loads any skill that
 would add tools, `core` always asks. Each tool a
 skill adds is shown as `+ grep (from /review)` or `+ grep (from skill review)` and stays
-for the rest of the session.
+until `/new`, which removes it; `/tools add grep` keeps it for the rest of the session.
 
 `skill` is a tool like any other: the model has it when it is in the profile's `tools`
 (or `--tools`). The bundled default profile has it; add `"skill"` to your own profiles.
@@ -271,7 +271,8 @@ key, is undone (use a `{{VAR}}` reference); `read` shows literal keys as `***`. 
 it writes is imported at once (its commands work straight away, its tools are enabled
 for the session) and added to `[profiles.default] plugins`; a skill it writes is a
 command at once. `coreloop_config` shows the config with secrets hidden and picks the
-default profile. `/root` and `/profile` keep this access for the rest of the session.
+default profile. `/root`, `/profile` and `/new` keep this access for the rest of the session;
+`/new` removes `coreloop_config` and the file tools `/self` added.
 
 ```text
 /self add a /time command that prints the local date and time
@@ -320,7 +321,8 @@ to update the checkout.
 ## Tools
 
 The bundled default profile enables `read`, `ls` and `grep`; `--tools ""` runs with none.
-Choose tools with `--tools` or a profile's `tools` key:
+Choose tools with `--tools` or a profile's `tools` key, and in the REPL with `/tools add` and
+`/tools remove`:
 
 ```bash
 core --tools read,ls,grep --root .              # read-only file access
@@ -497,7 +499,7 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
 
 `commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, `/think`, `/usage`,
 `/system`, and `/clear` as an alias of `/new`), and `repl()` adds `/resume` and
-`/rename`; map a name to None to remove one. A command may be async, the leading `/` is optional, and a command that raises prints the
+`/rename`, `/tools add` and `/tools remove`, and makes `/new` remove the tools skills added; map a name to None to remove one. A command may be async, the leading `/` is optional, and a command that raises prints the
 error without ending the REPL. A command that returns `Prompt("...")` (from `coreloop.cli`)
 sends that text to the model as if typed; skills are commands of this kind. Pass
 `repl(..., profile_name="default")` to add `/profile` and `/config`.

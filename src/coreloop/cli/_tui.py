@@ -16,6 +16,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import textwrap
 import time
 from collections.abc import Callable, Iterable
@@ -235,6 +236,8 @@ class ReplUI:
             ):
                 if sub.startswith(word):
                     yield Completion(sub, start_position=-len(word), display_meta=meta)
+        elif name == "/tools":
+            yield from self._tool_completions(word)
         elif name == "/resume" and "/" not in word and "\\" not in word:
             from ._run import _saved_sessions
 
@@ -244,6 +247,27 @@ class ReplUI:
         elif name in ("/root", "/resume"):
             completer = PathCompleter(expanduser=True, only_directories=name == "/root")
             yield from completer.get_completions(Document(word, len(word)), event)
+
+    def _tool_completions(self, word: str) -> Iterable[Completion]:
+        """``/tools add|remove``, then the names each can take, after a comma or space."""
+        from ._run import addable_tools
+
+        sub, space, rest = word.partition(" ")
+        if not space:
+            for s, meta in (("add", "enable tools"), ("remove", "disable tools")):
+                if s.startswith(sub):
+                    yield Completion(s, start_position=-len(word), display_meta=meta)
+            return
+        last = re.split(r"[,\s]+", rest)[-1]
+        if sub == "add":
+            names = addable_tools(self.agent, self.repl.profile)
+        elif sub == "remove":
+            names = list(self.agent.tools)
+        else:
+            return
+        for n in names:
+            if n.startswith(last):
+                yield Completion(n, start_position=-len(last))
 
     # -- layout and keys ------------------------------------------------------------
 

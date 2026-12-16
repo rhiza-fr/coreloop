@@ -8,10 +8,10 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import typer
@@ -323,7 +323,14 @@ _NAME_STYLE = f"bold {ACCENT}"
 _VALUE_STYLE = ""
 _HINT_STYLE = DIM
 _WARN_STYLE = WARN
-_WARN_PREFIXES = ("Not a directory:", "Unknown command:", "No saved session:")
+_WARN_PREFIXES = (
+    "Not a directory:",
+    "Unknown command:",
+    "No saved session:",
+    "Not added:",
+    "Not removed:",
+    "Usage:",
+)
 # "/help  List..." or "  read: ..."
 _NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
 _LABEL_ROW = re.compile(r"([A-Z][^:]{0,40}:)( .*)?")  # "Model: x" or "Enabled:"
@@ -442,10 +449,10 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         lines += [_row(t.name, t.description, tool_source(t)) for t in tools]
         available = sorted(BUILTIN_TOOL_NAMES - agent.tools.keys() - {"subagent"})
         if available:
-            lines.append(f"Available (enable with --tools): {', '.join(available)}")
+            lines.append(f"Available (enable with /tools add): {', '.join(available)}")
         registered = sorted({t.name for t in list_tools()} - agent.tools.keys())
         if registered:
-            lines.append(f"Registered (enable with --tools): {', '.join(registered)}")
+            lines.append(f"Registered (enable with /tools add): {', '.join(registered)}")
         lines.append("Agents: /agents  Skills: /skills")
         return "\n".join(lines)
 
@@ -553,7 +560,7 @@ def agents_report(agent: Agent, profile: dict[str, Any] | None) -> str:
         if source == "config" and isinstance(spec := defined.get(t.name), dict):
             lines += settings(spec)
     if "subagent" not in agent.tools:
-        lines.append("Available (enable with --tools): subagent, agents the model designs")
+        lines.append("Available (enable with /tools add): subagent, agents the model designs")
     if idle := [n for n in defined if n not in agent.tools]:
         lines.append("Defined, not enabled (add the name to a profile's tools):")
         for name in idle:
@@ -724,6 +731,11 @@ class _Repl:
         self._probed: tuple[str, str] | None = None
         from ._skills import skill_commands
 
+        # The tools /new returns to: the session's start, changed by /tools and /profile.
+        self.base_tools = set(agent.tools)
+        self._new_builtin = cast(Callable[[Agent, str], str], self.builtins["/new"])
+        self._list_tools = cast(Callable[[Agent, str], str], self.builtins["/tools"])
+        self.builtins.update({"/new": self._new, "/tools": self._tools})
         self.builtins.update({"/resume": self._resume, "/rename": self._rename})
         self.builtins.update({"/agents": self._agents, "/skills": self._skills})
         self.builtins.update(skill_commands(self))
@@ -759,6 +771,41 @@ class _Repl:
             self.save_session()
         except OSError as exc:
             out(Text(f"  Session not saved: {exc}", style=ERROR))
+
+    def _new(self, agent: Agent, arg: str) -> str:
+        """Start a new conversation (also /clear), without the tools skills added."""
+        result = self._new_builtin(agent, arg)
+        dropped = [n for n in agent.tools if n not in self.base_tools]
+        if not dropped:
+            return result
+        _change_tools(agent, remove=dropped)
+        return f"{result}\nRemoved the tools skills added: {', '.join(dropped)}"
+
+    def _tools(self, agent: Agent, arg: str) -> str:
+        """List the enabled tools, or change them: /tools [add|remove] <names>."""
+        sub, _, rest = arg.partition(" ")
+        names = [n for n in re.split(r"[,\s]+", rest) if n]
+        if not sub:
+            return self._list_tools(agent, arg)
+        if sub not in ("add", "remove") or not names:
+            return "Usage: /tools [add|remove] <names>, e.g. /tools add bash,edit"
+        if sub == "remove":
+            if missing := [n for n in names if n not in agent.tools]:
+                return f"Not removed: not enabled: {', '.join(missing)}"
+            _change_tools(agent, remove=names)
+            self.base_tools -= set(names)
+            return f"Tools removed: {', '.join(names)}"
+        if not (new := [n for n in names if n not in agent.tools]):
+            return f"Already enabled: {', '.join(names)}"
+        from ._skills import self_roots
+
+        try:
+            built = build_tools(new, agent.root, self.profile, **self_roots(agent))
+        except (ValueError, ImportError) as exc:
+            return f"Not added: {exc}"
+        _change_tools(agent, add=built)
+        self.base_tools |= {t.name for t in built}
+        return f"Tools added: {', '.join(t.name for t in built)}"
 
     def _agents(self, agent: Agent, _arg: str) -> str:
         """List the subagents: enabled, defined in [config.agents], and where."""
@@ -874,10 +921,35 @@ class _Repl:
             _command_output(result, out)
         # Commands that change the session show where it now stands.
         failed = bool(result) and result.startswith(_WARN_PREFIXES)
-        changed = key == "/new" or (arg and key in ("/model", "/root", "/profile") and not failed)
+        changed = key == "/new" or (
+            arg and key in ("/model", "/root", "/profile", "/tools") and not failed
+        )
         if status_line and changed:
             out(Text.assemble(_default_header(self.agent), style=ACCENT))
         return "handled"
+
+
+def addable_tools(agent: Agent, profile: dict[str, Any] | None) -> list[str]:
+    """The names ``/tools add`` can enable: built-ins, ``@tool`` functions and the
+    ``[config.agents]`` subagents that are not enabled yet."""
+    names = (
+        BUILTIN_TOOL_NAMES
+        | {t.name for t in list_tools()}
+        | set(get_config("agents", profile) or {})
+    )
+    return sorted(names - agent.tools.keys())
+
+
+def _change_tools(
+    agent: Agent, *, add: Sequence[ToolInfo] = (), remove: Sequence[str] = ()
+) -> None:
+    """Add and remove tools; a default system prompt is regenerated to match."""
+    was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+    for name in remove:
+        agent.tools.pop(name, None)
+    agent.tools.update({t.name: t for t in add})
+    if was_default:
+        agent.system = default_system(list(agent.tools.values()), agent.root)
 
 
 def _tool_names(tools: str | list[str] | None) -> list[str]:
@@ -915,6 +987,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         for name in [n for n in agent.tools if n in old]:
             del agent.tools[name]
         agent.tools.update({t.name: t for t in new_tools})
+        repl.base_tools = (repl.base_tools - old) | {t.name for t in new_tools}
         if cfg.system is not None:
             agent.system = cfg.system
         elif was_default:
@@ -1168,7 +1241,9 @@ async def _plain_repl(state: _Repl) -> None:
             except (httpx.TimeoutException, TimeoutError) as exc:
                 _console.print(timeout_message(exc, agent), style=ERROR, markup=False)
             except httpx.RequestError as exc:
-                _console.print(request_error_message(exc, agent.base_url), style=ERROR, markup=False)
+                _console.print(
+                    request_error_message(exc, agent.base_url), style=ERROR, markup=False
+                )
             else:
                 if note := end_note(agent):
                     _console.print(f"  {note}", style=WARN, markup=False)
