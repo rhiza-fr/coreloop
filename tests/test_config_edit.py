@@ -207,7 +207,9 @@ def test_an_older_home_config_is_still_used(tmp_path: Path, monkeypatch: pytest.
     assert profiles.user_config_file() == new
 
 
-def test_first_run_says_where_the_config_was_created(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_first_run_says_where_the_config_was_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     from coreloop import profiles
 
     bundled = tmp_path / "bundled.toml"

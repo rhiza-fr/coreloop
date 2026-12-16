@@ -104,7 +104,9 @@ class Permissions(AgentHooks):
 
     def __post_init__(self) -> None:
         # A bare string is one rule, not an iterable of one-letter rules.
-        deny, ask, allow = ([r] if isinstance(r, str) else r for r in (self.deny, self.ask, self.allow))
+        deny, ask, allow = (
+            [r] if isinstance(r, str) else r for r in (self.deny, self.ask, self.allow)
+        )
         self.rules = [("deny", r) for r in deny]
         self.rules += [("ask", r) for r in ask]
         self.rules += [("allow", r) for r in allow]

@@ -22,8 +22,8 @@ from ..tools.skill import (
     Skill,
     SkillLoader,
     discover_skills,
-    make_skill_tool,
     fill,
+    make_skill_tool,
     parse_skill,
     placeholders,
     scan_skills,
@@ -34,6 +34,7 @@ from ..types import ToolCall, ToolResult
 
 if TYPE_CHECKING:
     from ._run import Command, _Repl
+
 
 def render(skill: Skill, repl: "_Repl") -> str:
     """The skill's text with ``{coreloop:...}`` placeholders filled in."""

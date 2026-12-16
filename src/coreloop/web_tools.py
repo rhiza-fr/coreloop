@@ -158,8 +158,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             return _metadata(page_html)
         else:
             text, default_cap = _convert(page_html).content or "", max_chars or _MAX_MARKDOWN_CHARS
-        if cap > default_cap:  # a limit above the configured max is clamped
-            cap = default_cap
+        cap = min(cap, default_cap)  # a limit above the configured max is clamped
         start = max(0, offset)
         page = text[start : start + cap]
         if len(text) > start + len(page):

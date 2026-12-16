@@ -345,7 +345,6 @@ async def test_project_skill_still_asks_after_the_root_changes(home: Path, tmp_p
     assert ui.questions and "bash" not in repl.agent.tools
 
 
-
 def _with_skill(tmp_path: Path, ui: _UI | None) -> _run._Repl:
     from coreloop.toolset import build_tools
 
