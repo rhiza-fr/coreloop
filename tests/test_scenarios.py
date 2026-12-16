@@ -357,6 +357,42 @@ def project_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
     (skills / "demo.md").write_text(text, encoding="utf-8")
 
 
+def tools_agents_skills(mp: pytest.MonkeyPatch, root: Path) -> dict[str, Any]:
+    """A built-in tool, a plugin tool, the subagent tool and a user skill."""
+    import os
+
+    from coreloop import tool
+    from coreloop.toolset import build_tools
+
+    @tool
+    def shout(text: str) -> str:
+        """Shout."""
+        return text.upper()
+
+    from coreloop import profiles
+    from coreloop.subagents import make_subagent_tool
+
+    skills = Path(os.environ["CORELOOP_HOME"]) / "skills"
+    skills.mkdir(parents=True)
+    (skills / "greet.md").write_text("---\ndescription: Say hi\n---\nHi.\n", encoding="utf-8")
+    project = root / ".coreloop" / "skills"
+    project.mkdir(parents=True)
+    text = "---\ndescription: Say hi\ntools: grep\n---\nHi from here.\n"
+    (project / "greet.md").write_text(text, encoding="utf-8")
+    (project / "model.md").write_text("Pretend.\n", encoding="utf-8")
+    config = Path(os.environ["CORELOOP_CONFIG"])
+    agents = (
+        '\n[config.agents.explore]\ndescription = "Search read-only"\nprofile = "qq"\n'
+        'tools = ["read", "grep"]\nmax_turns = 5\n'
+        '\n[config.agents.review]\ndescription = "Review"\n'
+    )
+    config.write_text(config.read_text(encoding="utf-8") + agents, encoding="utf-8")
+    profiles._load_config.cache_clear()
+    explore = {"description": "Search read-only", "profile": "qq", "tools": ["read", "grep"]}
+    tools = build_tools(["read", "subagent", "shout", "skill"], root)
+    return {"tools": [*tools, make_subagent_tool("explore", {**explore, "max_turns": 5})]}
+
+
 def sessions(s: Any) -> list[Path]:
     from coreloop.cli._run import _saved_sessions
 
@@ -691,6 +727,53 @@ SCENARIOS = [
         "/tools lists enabled and available tools",
         ("/tools",),
         ["/tools" + ENTER, See("No tools enabled."), See("Available (enable with --tools)")],
+        modes=ALL,
+    ),
+    Scenario(
+        "/tools lists the tools with where each comes from, not agents or skills",
+        (),
+        [
+            "/tools" + ENTER,
+            See("Tools:\n  read: "),
+            See("(built-in)"),
+            See("  shout: Shout.  (plugin)"),
+            See("  skill: Load a skill"),
+            See("Agents: /agents  Skills: /skills"),
+            Hidden("  subagent: "),
+            Hidden("  greet: "),
+        ],
+        setup=tools_agents_skills,
+        modes=ALL,
+    ),
+    Scenario(
+        "/agents shows enabled and defined agents, their settings and where they are defined",
+        ("/agents",),
+        [
+            "/agents" + ENTER,
+            See("Enabled:\n  subagent: "),
+            Hidden("Available (enable with --tools): subagent"),
+            See("  explore: Search read-only  ([config.agents.explore])"),
+            See("    profile=qq  tools=read,grep  max_turns=5"),
+            See("Defined, not enabled (add the name to a profile's tools):\n  review: Review"),
+            See("Defined in "),
+            See("Change them with /self or by editing that file."),
+        ],
+        setup=tools_agents_skills,
+        modes=ALL,
+    ),
+    Scenario(
+        "/skills shows each skill's file, the tools it adds, and the skills not loaded",
+        ("/skills",),
+        [
+            "/skills" + ENTER,
+            See("Skills (you run one with /name; the model loads one with its skill tool):"),
+            See("  greet: Say hi  (project)"),
+            See("adds: grep"),
+            See("Hidden by one of the same name:\n  greet: "),
+            See("Not loaded:\n  model.md: named like the REPL command /model"),
+            See("Folders, later ones win:"),
+        ],
+        setup=tools_agents_skills,
         modes=ALL,
     ),
     Scenario(
@@ -1243,6 +1326,8 @@ async def test_scenario(
 ):
     data = scenario.setup(monkeypatch, tmp_path) if scenario.setup else None
     agent = FakeAgent(tmp_path, scenario.script)
+    if isinstance(data, dict) and "tools" in data:
+        agent.tools.update({t.name: t for t in data["tools"]})
     await play(agent, scenario.steps, mode=mode, capsys=capsys, monkeypatch=monkeypatch, data=data)
 
 

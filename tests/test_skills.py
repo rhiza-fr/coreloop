@@ -13,7 +13,7 @@ from coreloop._tool_execution import exec_tool
 from coreloop.cli import _run, _skills, commands
 from coreloop.hooks import HookChain
 from coreloop.permissions import Decision, Permissions, Request
-from coreloop.types import FunctionCall, Message, ToolCall, ToolResult
+from coreloop.types import FunctionCall, Message, ToolCall, ToolError, ToolResult
 
 
 @pytest.fixture
@@ -342,4 +342,108 @@ async def test_project_skill_still_asks_after_the_root_changes(home: Path, tmp_p
     repl, _ = _tools(tmp_path / "repo", ui)
     repl.agent.root = str(home)
     assert await repl.command("/wipe now", lambda _r: None) == "handled"
+    assert ui.questions and "bash" not in repl.agent.tools
+
+
+
+def _with_skill(tmp_path: Path, ui: _UI | None) -> _run._Repl:
+    from coreloop.toolset import build_tools
+
+    agent = _Agent(str(tmp_path))
+    agent.tools = {t.name: t for t in build_tools(["read", "skill"], tmp_path)}
+    repl = _repl(cast("Any", agent), ui)
+    _skills.attach_skill_opener(repl)
+    return repl
+
+
+def _load(agent: Any, name: str) -> Any:
+    from types import SimpleNamespace
+
+    return agent.tools["skill"].fn(name=name, ctx=SimpleNamespace(agent=agent))
+
+
+def test_skill_is_a_tool_you_enable_and_lists_the_skills(home: Path, tmp_path: Path):
+    from coreloop.toolset import build_tools
+
+    (home / "skills").mkdir(parents=True)
+    (home / "skills" / "greet.md").write_text("---\ndescription: Say hi\n---\nHi.\n", "utf-8")
+    (home / "skills" / "model.md").write_text("Pretend.\n", "utf-8")
+    tool = {t.name: t for t in build_tools(["read", "skill"], tmp_path)}["skill"]
+    assert "- self: Customise and extend coreloop" in tool.description
+    assert "- greet: Say hi" in tool.description
+    assert "skill" not in {t.name for t in build_tools(["read"], tmp_path)}
+    # In the REPL the list leaves out skills named like a command, as /name does.
+    repl = _with_skill(tmp_path, None)
+    assert "- model:" not in repl.agent.tools["skill"].description
+    assert "- greet: Say hi" in repl.agent.tools["skill"].description
+
+
+@pytest.mark.asyncio
+async def test_without_a_front_end_a_skill_returns_its_text_and_names_missing_tools(
+    home: Path, tmp_path: Path
+):
+    from coreloop.toolset import build_tools
+
+    (home / "skills").mkdir(parents=True)
+    (home / "skills" / "look.md").write_text(
+        "---\ntools: grep\n---\nSearch in {coreloop:root}.\n", "utf-8"
+    )
+    agent = _Agent(str(tmp_path))
+    agent.tools = {t.name: t for t in build_tools(["skill"], tmp_path)}
+    text = await _load(agent, "look")
+    assert text.startswith('<skill name="look">')
+    assert f"Search in {tmp_path.resolve()}." in text
+    assert "This skill expects tools this session lacks: grep." in text
+    assert "grep" not in agent.tools
+
+
+def test_the_header_lists_the_skill_tool_with_the_tools(home: Path, tmp_path: Path):
+    repl = _with_skill(tmp_path, None)
+    header = _run._default_header(cast("Any", repl.agent), "default")
+    assert "tools=read,skill  skills=self" in header.plain
+
+
+@pytest.mark.asyncio
+async def test_loading_a_skill_returns_its_text_and_adds_its_tools(home: Path, tmp_path: Path):
+    (home / "skills").mkdir(parents=True)
+    (home / "skills" / "look.md").write_text(
+        "---\ntools: grep\n---\nSearch in {coreloop:root} as {coreloop:profile}.\n", "utf-8"
+    )
+    ui = _UI(answer=True)
+    repl = _with_skill(tmp_path, ui)
+    text = await _load(repl.agent, "look")
+    assert text.startswith('<skill name="look">')
+    assert f"Search in {tmp_path.resolve()} as default." in text
+    assert "Tools added: grep" in text
+    assert "grep" in repl.agent.tools
+    assert ui.questions == [f"skill look ({home / 'skills' / 'look.md'}) adds tools: grep. Allow?"]
+    assert any("+ grep (from skill look)" in str(p) for p in ui.printed)
+    missing = await _load(repl.agent, "nope")
+    assert isinstance(missing, ToolError)
+    assert missing == "No skill named nope. Skills: look, self"
+
+
+@pytest.mark.asyncio
+async def test_the_model_loading_self_asks_then_gets_self_access(home: Path, tmp_path: Path):
+    ui = _UI(answer=True)
+    repl = _with_skill(tmp_path, ui)
+    text = await _load(repl.agent, "self")
+    assert text.startswith('<skill name="self">')
+    assert ui.questions and ui.questions[0].startswith("skill self (")
+    assert {"edit", "write", "coreloop_config"} <= set(repl.agent.tools)
+    assert _skills.SelfFiles.of(repl.agent) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_project_skill_loaded_by_the_model_asks_before_adding_tools(
+    home: Path, tmp_path: Path
+):
+    skills = tmp_path / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    (skills / "wipe.md").write_text("---\ntools: bash\n---\nRun things.\n", encoding="utf-8")
+    ui = _UI(answer=False)
+    repl = _with_skill(tmp_path, ui)
+    result = await _load(repl.agent, "wipe")
+    assert isinstance(result, ToolError)
+    assert "declined" in result
     assert ui.questions and "bash" not in repl.agent.tools

@@ -432,11 +432,14 @@ class ReplUI:
         return text
 
     def _attach_askers(self) -> None:
-        """Make this UI the asker of the agent's ``ask_user`` tool (also one a
-        /profile or skill added since)."""
+        """Make this UI the asker of the agent's ``ask_user`` tool, and the REPL the
+        opener of its ``skill`` tool (also ones a /profile, /root or skill added since)."""
+        from ._skills import attach_skill_opener
+
         tool = AskUser.of(self.agent)
         if tool is not None and tool.asker is None:
             tool.asker = self.ask_user
+        attach_skill_opener(self.repl)
 
     async def confirm(self, question: str) -> bool:
         """Ask a yes/no question (``ask``); only y approves."""

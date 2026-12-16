@@ -26,7 +26,7 @@ from ..events import Event, RunStart, ToolEnd, ToolStart
 from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
 from ..profiles import config_path, get_config
-from ..tool_registry import list_tools
+from ..tool_registry import ToolInfo, list_tools
 from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
 from ..types import Message, ToolCall, load_messages, save_messages
@@ -436,17 +436,17 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         return "\n".join(lines)
 
     def tools(agent: Agent, _arg: str) -> str:
-        """List enabled tools and those --tools can enable."""
-        lines = ["Enabled:" if agent.tools else "No tools enabled."]
-        for t in agent.tools.values():
-            summary = t.description.strip().split("\n", 1)[0]
-            lines.append(f"  {t.name}: {summary}")
-        available = sorted(BUILTIN_TOOL_NAMES - agent.tools.keys())
+        """List the enabled tools, each with where it comes from, and those --tools can enable."""
+        tools = [t for t in agent.tools.values() if not is_agent_tool(t)]
+        lines = ["Tools:"] if tools else ["No tools enabled."]
+        lines += [_row(t.name, t.description, tool_source(t)) for t in tools]
+        available = sorted(BUILTIN_TOOL_NAMES - agent.tools.keys() - {"subagent"})
         if available:
             lines.append(f"Available (enable with --tools): {', '.join(available)}")
         registered = sorted({t.name for t in list_tools()} - agent.tools.keys())
         if registered:
             lines.append(f"Registered (enable with --tools): {', '.join(registered)}")
+        lines.append("Agents: /agents  Skills: /skills")
         return "\n".join(lines)
 
     def root(agent: Agent, arg: str) -> str:
@@ -460,7 +460,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
         from ._skills import self_roots
 
-        scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash"}]
+        scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash", "skill"}]
         built = build_tools(scoped, arg, profile, **self_roots(agent))
         agent.tools.update({t.name: t for t in built})
         agent.root = arg
@@ -519,12 +519,91 @@ def _describe(cmds: Mapping[str, Command]) -> list[tuple[str, str]]:
     return [(name, (inspect.getdoc(fn) or "").split("\n", 1)[0]) for name, fn in cmds.items()]
 
 
+def _row(name: str, description: str, source: str) -> str:
+    """A listing line: name, the description's first line, and the source."""
+    return f"  {name}: {description.strip().split(chr(10), 1)[0]}  ({source})"
+
+
+def agents_report(agent: Agent, profile: dict[str, Any] | None) -> str:
+    """``/agents``: the enabled subagent tools, the ``[config.agents]`` tables (with their
+    settings) and the file that defines them."""
+    from ._skills import _config_file
+
+    defined: dict[str, Any] = get_config("agents", profile) or {}
+    enabled = [t for t in agent.tools.values() if is_agent_tool(t)]
+
+    def settings(spec: dict[str, Any]) -> list[str]:
+        parts = []
+        for key in ("profile", "tools", "context", "permissions", "max_turns", "timeout"):
+            if (value := spec.get(key)) is not None:
+                if isinstance(value, list):
+                    value = ",".join(map(str, value))
+                elif isinstance(value, dict):
+                    value = json.dumps(value)
+                parts.append(f"{key}={value}")
+        if spec.get("system"):
+            parts.append("system=set")
+        return [f"    {'  '.join(parts)}"] if parts else []
+
+    lines = ["Enabled:"] if enabled else ["No agents enabled."]
+    for t in enabled:
+        source = tool_source(t)
+        label = f"[config.agents.{t.name}]" if source == "config" else source
+        lines.append(_row(t.name, t.description, label))
+        if source == "config" and isinstance(spec := defined.get(t.name), dict):
+            lines += settings(spec)
+    if "subagent" not in agent.tools:
+        lines.append("Available (enable with --tools): subagent, agents the model designs")
+    if idle := [n for n in defined if n not in agent.tools]:
+        lines.append("Defined, not enabled (add the name to a profile's tools):")
+        for name in idle:
+            spec = defined[name] if isinstance(defined[name], dict) else {}
+            lines.append(_row(name, str(spec.get("description", "")), f"[config.agents.{name}]"))
+            lines += settings(spec)
+    if defined:
+        lines.append(f"Defined in {_config_file()}")
+        lines.append("Change them with /self or by editing that file.")
+    else:
+        lines.append("Define one with a [config.agents.<name>] table (see docs/tools.md).")
+    return "\n".join(lines)
+
+
+def tool_source(info: ToolInfo) -> str:
+    """Where a tool comes from, by the module that defines its function: "built-in",
+    "config" (a [config.agents] subagent), "Agent.as_tool", "mcp", "/self" or "plugin"."""
+    module = getattr(info.fn, "__module__", None) or ""
+    if module == "coreloop.subagents":
+        return "built-in" if info.name == "subagent" else "config"
+    if module == "coreloop.agent":
+        return "Agent.as_tool"
+    if module == "coreloop.mcp":
+        return "mcp"
+    if info.name == "coreloop_config":
+        return "/self"
+    return "built-in" if module.startswith("coreloop.") else "plugin"
+
+
+def is_agent_tool(info: ToolInfo) -> bool:
+    """Whether calling *info* runs a subagent."""
+    return getattr(info.fn, "__module__", None) in ("coreloop.subagents", "coreloop.agent")
+
+
 def _default_header(agent: Agent, profile: str | None = None) -> Text:
-    """The `[profile=...]  model=...  tools=...  root=...` status line, keys greyed orange."""
+    """The `[profile=...]  model=...  tools=...  agents=...  skills=...  root=...` status
+    line, keys greyed orange."""
+    from ._skills import listed_skills
+
     pairs = [("profile", profile)] if profile else []
     pairs.append(("model", agent.model))
+    tools = [t for t in agent.tools.values() if not is_agent_tool(t)]
+    agents = [t for t in agent.tools.values() if is_agent_tool(t)]
+    if tools:
+        pairs.append(("tools", ",".join(t.name for t in tools)))
+    if agents:
+        pairs.append(("agents", ",".join(t.name for t in agents)))
+    if skills := listed_skills(agent.root):
+        pairs.append(("skills", ",".join(s.name for s in skills)))
     if agent.tools:
-        pairs.append(("tools", ",".join(agent.tools)))
         pairs.append(("root", str(Path(agent.root or os.getcwd()).resolve())))
     header = Text()
     for key, value in pairs:
@@ -646,6 +725,7 @@ class _Repl:
         from ._skills import skill_commands
 
         self.builtins.update({"/resume": self._resume, "/rename": self._rename})
+        self.builtins.update({"/agents": self._agents, "/skills": self._skills})
         self.builtins.update(skill_commands(self))
         if profile_name is not None:
             self.builtins.update(_session_commands(self))
@@ -679,6 +759,16 @@ class _Repl:
             self.save_session()
         except OSError as exc:
             out(Text(f"  Session not saved: {exc}", style=ERROR))
+
+    def _agents(self, agent: Agent, _arg: str) -> str:
+        """List the subagents: enabled, defined in [config.agents], and where."""
+        return agents_report(agent, self.profile)
+
+    def _skills(self, agent: Agent, _arg: str) -> str:
+        """List the skills with their files and tools, and the ones not loaded."""
+        from ._skills import skills_report
+
+        return skills_report(agent)
 
     def _resume(self, agent: Agent, arg: str) -> str:
         """Continue a saved session: /resume <number|name|path>; no argument lists them."""
@@ -972,6 +1062,8 @@ def _rgb(color: str) -> tuple[int, int, int]:
 
 async def _plain_repl(state: _Repl) -> None:
     """The REPL for piped stdin (and tests): one line per message, plain output."""
+    from ._skills import attach_skill_opener
+
     agent = state.agent
     _console.print(state.header or _default_header(agent), style=ACCENT, highlight=False)
     names = "  ".join(["/quit", *state.commands()])
@@ -1034,6 +1126,7 @@ async def _plain_repl(state: _Repl) -> None:
         while True:
             if (tool := AskUser.of(agent)) is not None and tool.asker is None:
                 tool.asker = ask_user
+            attach_skill_opener(state)
             await state.discover()
             try:
                 label = _context_label(agent) + typer.style("You", fg=_rgb(ACCENT), bold=True)

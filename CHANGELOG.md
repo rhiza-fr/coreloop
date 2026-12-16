@@ -4,6 +4,15 @@
 
 ### Added
 
+- **The model sees your skills.** A built-in `skill` tool (add `"skill"` to a profile's
+  `tools`; the bundled default profile has it) lists the skills in its description; in the
+  REPL loading one returns the text `/name` sends and adds the same tools after asking you,
+  each shown as `+ grep (from skill review)`.
+- **Tools, agents and skills apart.** The header shows `tools=`, `agents=` and `skills=`,
+  each with its own command: `/tools` (with where each tool comes from: built-in, plugin,
+  mcp), `/agents` (enabled subagents, the `[config.agents]` tables with their settings, and
+  the file that defines them) and `/skills` (each skill's file, source and tools, the skills
+  hidden by one of the same name or named like a command, and the folders searched).
 - **`ask_user` tool.** The model asks you a question, with options when there are a few
   clear answers, and waits. In the REPL it appears in the question card: a number picks an
   option, Tab types your own answer. The default system prompt also asks for questions that

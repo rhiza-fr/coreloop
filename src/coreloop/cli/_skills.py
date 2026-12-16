@@ -1,16 +1,6 @@
-"""Skills: Markdown instructions that a slash command sends to the model.
+"""Skills in the REPL: ``/name`` commands, and the opener of the ``skill`` tool.
 
-A skill is ``<dir>/<name>/SKILL.md`` or ``<dir>/<name>.md``, searched in the bundled
-``coreloop/skills``, then ``~/.coreloop/skills``, then ``<root>/.coreloop/skills``
-(later ones win). Optional frontmatter::
-
-    ---
-    name: review
-    description: Review the uncommitted changes
-    tools: read, grep
-    ---
-
-``/review focus on errors`` sends the skill's text with the request to the model and
+Finding and parsing skills is ``coreloop.tools.skill``. ``/review focus on errors`` sends the skill's text with the request to the model and
 first adds the ``tools`` the skill names to the agent. The bundled ``self`` skill
 teaches the model how coreloop is configured and extended; it changes coreloop's files
 with the general file tools, which ``SelfFiles`` lets reach them.
@@ -19,99 +9,38 @@ with the general file tools, which ``SelfFiles`` lets reach them.
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from .. import __version__, tool_registry
+from .. import tool_registry
 from ..hooks import AgentHooks, find_hook
 from ..profiles import config_path
 from ..tool_registry import ToolInfo, list_tools
-from ..tools._shared import _make_tool_info
+from ..tools._shared import _fail, _make_tool_info
+from ..tools.skill import (
+    BUNDLED,
+    Skill,
+    SkillLoader,
+    discover_skills,
+    make_skill_tool,
+    fill,
+    parse_skill,
+    placeholders,
+    scan_skills,
+    skill_dirs,
+)
 from ..toolset import load_plugins
 from ..types import ToolCall, ToolResult
 
 if TYPE_CHECKING:
     from ._run import Command, _Repl
 
-BUNDLED = Path(__file__).resolve().parent.parent / "skills"
-_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
-_NAME = re.compile(r"[a-z][a-z0-9_-]{0,40}")
-
-
-@dataclass
-class Skill:
-    """A skill file: its name, one-line description, extra tools and instructions."""
-
-    name: str
-    description: str
-    path: Path
-    body: str
-    tools: list[str] = field(default_factory=list)
-
-
-def parse_skill(path: Path) -> Skill | None:
-    """Read a skill file; None if it cannot be read or its name is not a valid command."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    meta: dict[str, str] = {}
-    if m := _FRONTMATTER.match(text):
-        for line in m.group(1).splitlines():
-            key, sep, value = line.partition(":")
-            if sep:
-                meta[key.strip().lower()] = value.strip().strip("\"'")
-        text = text[m.end() :]
-    default = path.parent.name if path.name == "SKILL.md" else path.stem
-    name = meta.get("name", default).lower()
-    if not _NAME.fullmatch(name):
-        return None
-    description = meta.get("description") or next(
-        (ln.strip("# ").strip() for ln in text.splitlines() if ln.strip()), ""
-    )
-    tools = [t.strip() for t in meta.get("tools", "").strip("[]").split(",") if t.strip()]
-    return Skill(name, description, path, text.strip(), [t.strip("\"'") for t in tools])
-
-
-def skill_dirs(root: str | Path | None = None) -> list[Path]:
-    """Where skills are looked up, lowest precedence first."""
-    from ..profiles import home_dir
-
-    dirs = [BUNDLED, home_dir() / "skills"]
-    if root is not None:
-        dirs.append(Path(root) / ".coreloop" / "skills")
-    return dirs
-
-
-def discover_skills(dirs: list[Path]) -> dict[str, Skill]:
-    """Skills in *dirs* by name; a later directory replaces an earlier one's skill."""
-    found: dict[str, Skill] = {}
-    for d in dirs:
-        if not d.is_dir():
-            continue
-        paths = sorted(d.glob("*/SKILL.md")) + sorted(d.glob("*.md"))
-        for path in paths:
-            if (skill := parse_skill(path)) is not None:
-                found[skill.name] = skill
-    return found
-
-
 def render(skill: Skill, repl: "_Repl") -> str:
     """The skill's text with ``{coreloop:...}`` placeholders filled in."""
-    from ..profiles import home_dir
-
-    values = {
-        "version": __version__,
-        "config_path": str(_config_file()),
-        "home": str(home_dir()),
-        "root": str(Path(repl.agent.root or os.getcwd()).resolve()),
-        "package_dir": str(Path(__file__).resolve().parent.parent),
-        "profile": repl.profile_name or "default",
-        "model": repl.agent.model,
-        "tools": ", ".join(repl.agent.tools) or "none",
-    }
-    return re.sub(r"\{coreloop:(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), skill.body)
+    values = placeholders(repl.agent)
+    values["config_path"] = str(_config_file())
+    values["profile"] = repl.profile_name or "default"
+    return fill(skill, values)
 
 
 def _config_file() -> Path:
@@ -146,6 +75,8 @@ RESERVED = frozenset(
         "/retry",
         "/compact",
         "/recap",
+        "/agents",
+        "/skills",
     ]
 )
 
@@ -159,6 +90,65 @@ def is_project_skill(skill: Skill, root: str | Path | None) -> bool:
     return skill.path.resolve().is_relative_to(project)
 
 
+def listed_skills(root: str | Path | None) -> list[Skill]:
+    """The skills that are commands: all found, except those named like a REPL command."""
+    found = discover_skills(skill_dirs(root)).values()
+    return [s for s in found if "/" + s.name not in RESERVED]
+
+
+def skill_source(skill: Skill, root: str | Path | None) -> str:
+    """Where *skill* comes from: "bundled", "user" (~/.coreloop/skills) or "project"."""
+    if is_project_skill(skill, root):
+        return "project"
+    return "bundled" if skill.path.resolve().is_relative_to(BUNDLED) else "user"
+
+
+def skills_report(agent: Any) -> str:
+    """``/skills``: each skill with its file, source and the tools it adds; the files
+    not loaded and why; the folders searched."""
+    root = agent.root
+    dirs = skill_dirs(root)
+    scanned = scan_skills(dirs)
+    listed = listed_skills(root)
+    model = (
+        "the model loads one with its skill tool"
+        if "skill" in agent.tools
+        else "the model cannot load them: add skill to the profile's tools"
+    )
+    lines = [f"Skills (you run one with /name; {model}):"]
+    for s in listed:
+        adds = f"  adds: {', '.join(s.tools)}" if s.tools else ""
+        lines += [f"  {s.name}: {s.description}  ({skill_source(s, root)})", f"    {s.path}{adds}"]
+    winners = {s.path for s in discover_skills(dirs).values()}
+    hidden = [(p, s) for p, s in scanned if s is not None and p not in winners]
+    if hidden:
+        lines.append("Hidden by one of the same name:")
+        lines += [f"  {s.name}: {p}" for p, s in hidden]
+    skipped = [
+        (p, "named like the REPL command /" + s.name)
+        for p, s in scanned
+        if s is not None and p in winners and "/" + s.name in RESERVED
+    ]
+    skipped += [
+        (p, "not a usable skill: unreadable, or its name is not lower-case letters, digits, _, -")
+        for p, s in scanned
+        if s is None
+    ]
+    if skipped:
+        lines.append("Not loaded:")
+        lines += [f"  {_short(p)}: {why}" for p, why in skipped]
+    labels = ["bundled", "user", "project"]
+    lines.append("Folders, later ones win:")
+    lines += [f"  {label}: {d}" for label, d in zip(labels, dirs, strict=False)]
+    lines.append("Change them with /self or by editing the files.")
+    return "\n".join(lines)
+
+
+def _short(path: Path) -> str:
+    """A skill file as ``name.md`` or ``name/SKILL.md``."""
+    return f"{path.parent.name}/{path.name}" if path.name == "SKILL.md" else path.name
+
+
 def skill_commands(repl: "_Repl") -> "dict[str, Command]":
     """One command per skill (``/self``, ...), looked up when the REPL starts. A skill
     named like a REPL command is skipped."""
@@ -166,16 +156,11 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
 
     commands: dict[str, Command] = {}
     root = repl.agent.root  # /root can change it later; the skill's origin stays
-    for skill in discover_skills(skill_dirs(root)).values():
-        if "/" + skill.name in RESERVED:
-            continue
-
+    for skill in listed_skills(root):
         ask = is_project_skill(skill, root)
 
         async def run(agent: Any, arg: str, skill: Skill = skill, ask: bool = ask) -> Prompt | str:
-            if skill.name == "self" and not ask:
-                enable_self(repl)
-            if not await enable_tools(repl, skill, ask=ask):
+            if await open_skill(repl, skill, ask=ask, project=ask, by=f"/{skill.name}") is None:
                 return f"/{skill.name} not run: its tools were not allowed."
             request = arg or "No request given: introduce what you can do here in a few lines."
             return Prompt(
@@ -187,16 +172,72 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
     return commands
 
 
-async def enable_tools(repl: "_Repl", skill: Skill, *, ask: bool) -> bool:
+async def open_skill(
+    repl: "_Repl", skill: Skill, *, ask: bool, project: bool, by: str
+) -> list[str] | None:
+    """Prepare the session for *skill*, run by the user (*by* "/name") or loaded by the
+    model ("skill name"): the tools it names (after asking, with *ask*), each shown as
+    ``+ tool (from ...)``, then ``/self`` reach for the bundled or user ``self`` skill
+    (not a *project* one). Returns the tools added, or None if the user declined them."""
+    before = set(repl.agent.tools)
+    if not await enable_tools(repl, skill, ask=ask, by=by):
+        return None
+    if skill.name == "self" and not project:
+        enable_self(repl)  # after the tools, so it rebuilds them with its roots
+    added = [n for n in repl.agent.tools if n not in before]
+    for name in added:
+        _show(repl, f"+ {name} (from {by})")
+    return added
+
+
+def _show(repl: "_Repl", text: str) -> None:
+    from rich.text import Text
+
+    from ._run import _console
+    from ._theme import DIM
+
+    line = Text(text, style=DIM)
+    if repl.ui is not None:
+        repl.ui.print(line)
+    else:
+        _console.print(line, highlight=False)
+
+
+def attach_skill_opener(repl: "_Repl") -> None:
+    """Make the REPL the opener of the agent's ``skill`` tool (also one a /profile or
+    /root built since): loading a skill then does what ``/name`` does, except that adding
+    tools always asks the user, and the list leaves out skills named like a command."""
+    loader = SkillLoader.of(repl.agent)
+    if loader is None or loader.opener is not None:
+        return
+    loader.skills = {n: s for n, s in loader.skills.items() if "/" + n not in RESERVED}
+    repl.agent.tools["skill"].description = loader.description()
+    root = loader.root
+
+    async def opener(skill: Skill, agent: Any) -> str:
+        # The model chose this skill, so its tools always need the user's yes.
+        project = is_project_skill(skill, root)
+        added = await open_skill(repl, skill, ask=True, project=project, by=f"skill {skill.name}")
+        if added is None:
+            return _fail(f"Not loaded: the user declined the tools {skill.name} adds.")
+        note = f"\nTools added: {', '.join(added)}" if added else ""
+        return f'<skill name="{skill.name}">\n{render(skill, repl)}\n</skill>{note}'
+
+    loader.opener = opener
+
+
+async def enable_tools(repl: "_Repl", skill: Skill, *, ask: bool, by: str = "") -> bool:
     """Add the tools a skill needs to the agent (``coreloop_config``, or any tool
-    name ``build_tools`` knows; file tools keep the roots ``/self`` added). With *ask*, for a project's skill (from a
-    repository, so perhaps not written by the user), asks first; False if declined."""
+    name ``build_tools`` knows; file tools keep the roots ``/self`` added). With *ask*
+    (a project's skill, perhaps not written by the user, or any skill the model loads),
+    asks first; False if declined. *by* names who loads it in the question."""
     agent = repl.agent
     missing = [n for n in skill.tools if n not in agent.tools]
     if not missing:
         return True
     if ask:
-        question = f"/{skill.name} ({skill.path}) adds tools: {', '.join(missing)}. Allow?"
+        who = by or f"/{skill.name}"
+        question = f"{who} ({skill.path}) adds tools: {', '.join(missing)}. Allow?"
         if repl.ui is None or not await repl.ui.confirm(question):
             return False
     own = {t.name: t for t in make_self_tools(repl)}
@@ -366,6 +407,10 @@ class SelfFiles(AgentHooks):
 
     def _load_skill(self, path: Path) -> str:
         self.repl.builtins.update(skill_commands(self.repl))
+        agent = self.repl.agent
+        if (loader := SkillLoader.of(agent)) is not None:
+            agent.tools["skill"] = make_skill_tool(loader.root)
+            attach_skill_opener(self.repl)
         skill = parse_skill(path)
         if skill is None:
             return (

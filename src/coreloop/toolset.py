@@ -17,7 +17,13 @@ from .tool_registry import ToolInfo, get_tool
 
 FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user", "subagent"}
+BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {
+    "bash",
+    "python",
+    "ask_user",
+    "subagent",
+    "skill",
+}
 
 # make_tools() keyword -> [config] key. Only keys present in the profile are passed,
 # so the factory defaults apply otherwise.
@@ -106,6 +112,10 @@ def build_tools(
         from .tools.ask import make_ask_tool
 
         built["ask_user"] = make_ask_tool()
+    if "skill" in names:
+        from .tools.skill import make_skill_tool
+
+        built["skill"] = make_skill_tool(root)
     if "subagent" in names:
         from .subagents import make_adhoc_subagent_tool
 

@@ -200,7 +200,9 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/model [name]` | show the model and the endpoint's models, or switch |
 | `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts, extra body, system prompt, tools and plugins; history and root are kept, so are tools the session added (MCP, `/self`) and a `/think` effort the profile does not set |
 | `/think [effort]` | show or set `reasoning_effort` (`none`, `low`, `medium`, `high`) |
-| `/tools` | list the enabled tools and the others `--tools` can enable |
+| `/tools` | list the enabled tools, each with where it comes from, and the others `--tools` can enable |
+| `/agents` | list the enabled subagents and the `[config.agents]` ones, with their settings and the file that defines them |
+| `/skills` | list the skills with their files, sources and the tools they add, and the ones not loaded (hidden by one of the same name, or named like a command) |
 | `/root [path]` | show or change the file-tool root |
 | `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
 | `/resume [n, name or path]` | list saved sessions, or continue one (the current one is saved first) |
@@ -224,9 +226,14 @@ the model. The context window is set on the server: llama.cpp `-c`, Ollama a Mod
 
 ## Skills
 
-A skill is a slash command that sends instructions to the model: a Markdown file,
-`<name>/SKILL.md` or `<name>.md`, in `~/.coreloop/skills/` or a project's
-`.coreloop/skills/` (which wins on a name clash). Frontmatter is optional:
+A skill is instructions for a kind of task: a Markdown file, `<name>/SKILL.md` or
+`<name>.md`, in `~/.coreloop/skills/` or a project's `.coreloop/skills/` (which wins on
+a name clash). You run one with `/name`; the model loads one with its `skill` tool. Both
+of you see the same skills: the header lists them (`skills=`), the `skill` tool's
+description lists each name and description, and `/skills` shows each file, where it comes
+from, the tools it adds, and any skill not loaded (hidden by one of the same name in a
+later folder, or named like a REPL command).
+Frontmatter is optional:
 
 ```markdown
 ---
@@ -242,8 +249,17 @@ real problems, most severe first, with file and line.
 missing, then sends the body followed by the request. `{coreloop:root}`,
 `{coreloop:model}`, `{coreloop:profile}`, `{coreloop:home}` and `{coreloop:config_path}`
 are filled in. A skill cannot take the name of a REPL command (`/model`, `/help`, ...).
-A project's skill comes with the repository, so you may not have written it: when it
-would add tools, `core` asks you first.
+A project's skill comes with the repository, so you may not have written it: when you run
+one that would add tools, `core` asks you first. When the model loads any skill that
+would add tools, `core` always asks. Each tool a
+skill adds is shown as `+ grep (from /review)` or `+ grep (from skill review)` and stays
+for the rest of the session.
+
+`skill` is a tool like any other: the model has it when it is in the profile's `tools`
+(or `--tools`). The bundled default profile has it; add `"skill"` to your own profiles.
+Without it `/skills` says the model cannot load skills. Outside the REPL (`core -p`, the
+library, a subagent) loading a skill returns its text but adds no tools: it names the
+ones the session lacks.
 
 The bundled `/self` skill teaches the model how coreloop is configured and extended. It
 gives the model the file tools (`read`, `ls`, `grep`, `edit`, `write`) and lets them

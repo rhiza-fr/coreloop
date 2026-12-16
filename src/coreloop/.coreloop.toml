@@ -31,7 +31,7 @@
 [profiles.default]
 base_url = "http://localhost:11434/v1"
 model = "qwen3.5:9b"
-tools = ["read", "ls", "grep"]   # read-only; core --tools "" runs with none
+tools = ["read", "ls", "grep", "skill"]   # read-only; core --tools "" runs with none
 
 [profiles.openai]
 base_url = "https://api.openai.com/v1"

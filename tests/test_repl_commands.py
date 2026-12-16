@@ -1,5 +1,6 @@
 """REPL slash commands without an argument show the current value instead of chatting."""
 
+import os
 import re
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -55,8 +56,8 @@ async def test_new_model_and_root_show_a_status_line(
     agent = _Agent(str(tmp_path))
     await _run.repl(cast("Any", agent))
     out = capsys.readouterr().out
-    assert out.count("model=m\n") == 2  # startup header, then after /new
-    assert out.count("model=other\n") == 2  # after /model other and /root; not bare /model
+    assert out.count("model=m  skills=self\n") == 2  # startup header, then after /new
+    assert out.count("model=other  skills=self\n") == 2  # after /model other and /root
 
 
 @pytest.mark.asyncio
@@ -88,7 +89,7 @@ async def test_tools_lists_enabled_tools(
     out = capsys.readouterr().out
     assert "  read: " in out
     assert "  ls: " in out
-    assert "Available (enable with --tools): ask_user, bash, edit, grep, python, subagent," in out
+    assert "Available (enable with --tools): ask_user, bash, edit, grep, python, skill," in out
 
 
 @pytest.mark.asyncio
@@ -231,13 +232,32 @@ async def test_help_lists_commands_with_docstrings(
     assert "Start a new conversation." not in out
 
 
+def test_header_lists_tools_agents_and_skills_apart(tmp_path: Path):
+    from coreloop import tool
+
+    @tool
+    def shout(text: str) -> str:
+        """Shout."""
+        return text.upper()
+
+    home = Path(os.environ["CORELOOP_HOME"]) / "skills"
+    home.mkdir(parents=True)
+    (home / "greet.md").write_text("---\ndescription: Say hi\n---\nHi.\n", encoding="utf-8")
+    agent = _Agent(str(tmp_path))
+    agent.tools = {t.name: t for t in build_tools(["read", "subagent", "shout"], tmp_path)}
+    header = _run._default_header(cast("Any", agent))
+    assert header.plain == (
+        f"model=m  tools=read,shout  agents=subagent  skills=self,greet  root={tmp_path.resolve()}"
+    )
+
+
 def test_header_colours_keys_and_skips_highlighting(tmp_path: Path):
     from rich.console import Console
 
     agent = _Agent(str(tmp_path))
     agent.model = "qwen4-35B"
     header = _run._default_header(cast("Any", agent), "p")
-    assert header.plain == "profile=p  model=qwen4-35B"
+    assert header.plain == "profile=p  model=qwen4-35B  skills=self"
     # no_color=False: Rich otherwise honours a NO_COLOR set in the environment.
     console = Console(force_terminal=True, color_system="truecolor", width=200, no_color=False)
     with console.capture() as cap:

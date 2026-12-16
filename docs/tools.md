@@ -21,6 +21,7 @@ All file tools reject path traversal and are scoped to `root`.
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
 | `subagent` | Hand a task to a one-off [subagent](#subagents) the model designs in the call |
 | `ask_user` | Ask the user a question, with up to 9 options, and wait for the answer. The `core` REPL shows it in a question card; in the library, `make_ask_tool(asker)` with `async def asker(question, options) -> str \| None`. Without an asker the model is told to decide itself |
+| `skill` | Load a skill by name: the instructions in `<name>/SKILL.md` or `<name>.md` from the bundled skills, `~/.coreloop/skills/` and `<root>/.coreloop/skills/`. The description lists them. The `core` REPL also adds the tools a skill names, after asking you; elsewhere the text notes the tools the session lacks. Library: `make_skill_tool(root)`, `SkillLoader.of(agent).opener` |
 
 To extend the bash blocklist, build the tool yourself:
 `make_bash_tool(root=".", dangerous_patterns=DEFAULT_DANGEROUS_PATTERNS + [r"\bcurl\b"])`.
