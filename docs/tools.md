@@ -222,6 +222,24 @@ text. Placeholders: `{{name}}` for a parameter, `{{env:VAR}}` and `{{coreloop:na
 each call. A template that uses an unknown parameter, or never uses one of its
 parameters (`task` when it has none), is an error when the config loads.
 
+**Filtering output.** Prepared results go into the child's context in full, so trim verbose
+commands with a pipeline in a `bash` call; only the filtered output reaches the child:
+
+```markdown
+## assistant
+
+- bash: git diff --stat && git diff -U1 -- '*.py'
+- bash: set -o pipefail; uv run pytest -q 2>&1 | tail -25
+- bash: jq -c '.items[] | {id, status}' build.json
+- bash: sed -n '1,80p' {{file}}
+```
+
+Parameters stay quoted as single shell arguments inside a pipeline. A pipeline's exit code is
+its last command's, so add `set -o pipefail;` when a failure should show as a failed call.
+`read` and `skill` calls cannot be filtered; use a `bash` command instead (`sed -n`, `head`)
+when their output is too long. On Windows the `bash` tool is Git Bash, so `jq` and friends
+must be on its PATH.
+
 ### Subagents for one profile
 
 `[config.agents]` is part of the `[config]` tree, so a profile can add subagents of its
