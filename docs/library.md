@@ -360,6 +360,12 @@ message stored in history (after `on_after_llm`), so `run()` yields hook replace
 `"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
 the run's summed `usage`, and `error`. `step()` emits the turn events only.
 
+A history that ends with an assistant message whose `meta["prepared"]` is true holds tool
+calls the harness wrote, not the model (a subagent's `preload`): `events()` runs them
+first, through the tool hooks, before the first turn. Their `ToolStart`/`ToolEnd` have
+`turn=0` and `prepared=True`. A failed call whose id is in `meta["optional"]` is removed
+from the history together with its result.
+
 `Agent(trace="run.jsonl")` appends every event except `LLMDelta` to a JSONL file; pass
 any callable instead to receive `Event` objects (`trace=events.append`). A run that
 raises still writes its `RunEnd` (reason `"error"`) first. A failing sink is logged and
@@ -398,7 +404,9 @@ answer = await lead.ask("Which is bigger, Paris or Tokyo?")
 - `hooks=fn(caller)` builds each child's hooks; a child has none otherwise, so pass the
   caller's permissions on: `hooks=lambda caller: Permissions.of(caller)`.
 - `prepare=fn(task, caller)` returns the messages the child starts with instead of the bare
-  task: files, a template, or part of the caller's history.
+  task: files, a template, or part of the caller's history. End them with a prepared
+  assistant message (see [events](#events)) to have the child make tool calls before its
+  first turn.
 - `coreloop.agent.delegate(child, task, ctx, ...)` is what each call does, for a tool that
   builds its child itself (another profile, tools chosen per call). The
   `[config.agents.*]` subagents ([tools.md](tools.md#subagents)) are built this way.

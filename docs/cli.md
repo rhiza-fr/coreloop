@@ -132,7 +132,7 @@ the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output 
 thinking again in full. Each run ends with a grey line of time,
 turns, tokens, tokens per second and how much the run added to the context (`+3.2k ctx`).
 A tool result that takes a tenth of the context window or more gets an amber line under
-it (`large result: ~9k tokens, 14% of the context window`). `/context` shows where the
+it (`large result: 36,000 chars`). `/context` shows where the
 context goes.
 
 The conversation is saved after each run to `~/.coreloop/sessions/<date>-<time>.jsonl`,
@@ -208,7 +208,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/resume [n, name or path]` | list saved sessions, or continue one (the current one is saved first) |
 | `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
-| `/compact [focus]` | replace the history with a summary the model writes, to free context |
+| `/compact [focus]` | replace the history with a summary the model writes, to free context; when the history no longer fits the window, tool results are cut to 2 000 chars for the summary |
 | `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, files edited, a next step; the history is unchanged |
 | `/usage` | context use and the last run's tokens |
 | `/context` | what fills the context: system prompt, tool schemas, your messages, replies and tool results, and the three largest messages (estimated from their sizes) |

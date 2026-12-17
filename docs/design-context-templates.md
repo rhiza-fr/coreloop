@@ -1,6 +1,8 @@
 # Context templates (design)
 
-Status: proposal, not implemented. Written 2026-12-16 on `feat/subagents`.
+Status: steps 1 (`preload` in agent tables) and 2 (`params`, `each`) implemented
+2026-12-16; the rest is a proposal.
+Written 2026-12-16 on `feat/subagents`.
 
 A context template describes how an agent's conversation starts: the messages it begins
 with, the values filled into them, and the tool calls the harness makes on the agent's
@@ -168,6 +170,16 @@ saving does not hold.
 3. **Markdown templates** with inline commands, shared with skills; the namespaced
    placeholders.
 4. **Profiles and skills** use the same templates.
+
+## Results so far
+
+Measured on the `pydev` tasks (numbers in `evals/pydev/README.md`):
+
+- Step 1 holds: the reviewer used 75% fewer tokens per call and the tester 36% fewer;
+  whole tasks about 30% fewer, all runs still passing.
+- Step 2 shows no saving: the lead fills the parameters, but leaves optional ones out,
+  and the runs varied more than they gained. It stays for structured input; by the plan's
+  rule, steps 3 and 4 wait for a case where they would save something.
 
 ## Open questions
 

@@ -370,6 +370,119 @@ async def test_config_agent_runs_with_its_tools_context_and_the_callers_trace(
 
 
 @pytest.mark.asyncio
+async def test_config_agent_preload_runs_calls_before_its_first_turn(monkeypatch, tmp_path):
+    from coreloop.events import ToolStart
+    from coreloop.toolset import build_tools
+
+    (tmp_path / "notes.md").write_text("the notes", encoding="utf-8")
+    requests: list[list[Message]] = []
+
+    def reply(messages: list[Message]) -> Message:
+        if messages[-1].content == "go":
+            return _call("explore", '{"task": "notes.md"}', call_id="call_e")
+        if messages[0].content == "go":
+            return _text("parent done")
+        requests.append(list(messages))
+        return _text("read it")
+
+    _fake_llm(monkeypatch, reply)
+    spec = {
+        "description": "Look around",
+        "tools": ["read", "ls"],
+        "preload": [
+            {"tool": "read", "path": "{{task}}"},
+            {"tool": "read", "path": "missing.md", "optional": True},
+            {"tool": "ls", "path": "nope"},
+        ],
+    }
+    tools = build_tools(["explore"], tmp_path, _profile(explore=spec))
+    events: list[Event] = []
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools, trace=events.append)
+    await parent.ask("go")
+
+    (child,) = requests  # one LLM call: the prepared calls are not turns
+    assert [m.role for m in child] == ["system", "user", "assistant", "tool", "tool"]
+    calls = child[2].tool_calls or []
+    assert [json.loads(c.function.arguments) for c in calls] == [
+        {"path": "notes.md"},
+        {"path": "nope"},
+    ]
+    assert child[3].content == "the notes" and not child[3].is_error
+    assert child[4].is_error  # a failed call that is not optional keeps its error
+    starts = [e for e in events if isinstance(e, ToolStart) and e.depth == 1]
+    assert [(e.prepared, e.turn) for e in starts] == [(True, 0)] * 3
+
+
+@pytest.mark.asyncio
+async def test_config_agent_params_become_its_schema_and_fill_preload(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text(f"# {name}", encoding="utf-8")
+    requests: list[list[Message]] = []
+    args = {"criteria": "1. works", "files": ["a.py", "b.py"]}
+
+    def reply(messages: list[Message]) -> Message:
+        if messages[-1].content == "go":
+            return _call("review", json.dumps(args), call_id="call_r")
+        if messages[0].content == "go":
+            return _text("parent done")
+        requests.append(list(messages))
+        return _text("APPROVE")
+
+    _fake_llm(monkeypatch, reply)
+    spec = {
+        "description": "Review",
+        "tools": ["read", "bash"],
+        "params": {
+            "criteria": "The acceptance criteria",
+            "files": {"description": "Files touched", "type": "array"},
+            "notes": {"description": "Anything else", "optional": True},
+        },
+        "preload": [
+            {"tool": "read", "path": "{{files}}", "each": True},
+            {"tool": "bash", "command": "echo {{criteria}}"},
+        ],
+    }
+    (tool,) = build_tools(["review"], tmp_path, _profile(review=spec))
+    assert tool.parameters["required"] == ["criteria", "files"]
+    assert tool.parameters["properties"]["files"]["type"] == "array"
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=[tool])
+    await parent.ask("go")
+
+    (child,) = requests
+    assert child[1].content == "criteria:\n1. works\n\nfiles:\na.py\nb.py"
+    calls = [json.loads(c.function.arguments) for c in child[2].tool_calls or []]
+    assert calls == [{"path": "a.py"}, {"path": "b.py"}, {"command": "echo '1. works'"}]
+    assert [m.content for m in child[3:5]] == ["# a.py", "# b.py"]
+
+
+def test_check_spec_rejects_bad_params():
+    from coreloop.subagents import check_spec
+
+    def spec(**extra: Any) -> dict[str, Any]:
+        return {"description": "d", **extra}
+
+    with pytest.raises(ValueError, match="params must map"):
+        check_spec("a", spec(params={"x": {"description": "d", "type": "int"}}))
+    with pytest.raises(ValueError, match="preload uses unknown y"):
+        check_spec("a", spec(params={"x": "d"}, preload=[{"tool": "read", "path": "{{y}}"}]))
+    with pytest.raises(ValueError, match="one array parameter"):
+        check_spec(
+            "a", spec(params={"x": "d"}, preload=[{"tool": "read", "path": "{{x}}", "each": True}])
+        )
+
+
+def test_check_spec_rejects_a_bad_preload():
+    from coreloop.subagents import check_spec
+
+    with pytest.raises(ValueError, match="preload must be"):
+        check_spec("a", {"description": "d", "preload": [{"path": "x"}]})
+    with pytest.raises(ValueError, match="preload calls bash, not in tools"):
+        check_spec("a", {"description": "d", "tools": ["read"], "preload": [{"tool": "bash"}]})
+
+
+@pytest.mark.asyncio
 async def test_config_agent_inherits_permissions_or_keeps_the_callers_denies(monkeypatch, tmp_path):
     from coreloop.permissions import Decision, Permissions, Request
     from coreloop.toolset import build_tools

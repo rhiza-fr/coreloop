@@ -101,7 +101,9 @@ class Subagents:
         """The first line of the task the subagent of *event* was given."""
         parent = self.calls.get(event.parent_call_id or "")
         try:
-            task = json.loads(parent.function.arguments).get("task", "") if parent else ""
+            args = json.loads(parent.function.arguments) if parent else {}
+            strings = (v for v in args.values() if isinstance(v, str))
+            task = args.get("task") or next(strings, "")  # first parameter for params
         except (ValueError, AttributeError):
             task = ""
         lines = str(task).strip().splitlines()
@@ -548,6 +550,10 @@ def agents_report(agent: Agent, profile: dict[str, Any] | None) -> str:
                 elif isinstance(value, dict):
                     value = json.dumps(value)
                 parts.append(f"{key}={value}")
+        if spec.get("params"):
+            parts.append("params=" + ",".join(spec["params"]))
+        if spec.get("preload"):
+            parts.append("preload=" + ",".join(str(c.get("tool")) for c in spec["preload"]))
         if spec.get("system"):
             parts.append("system=set")
         return [f"    {'  '.join(parts)}"] if parts else []

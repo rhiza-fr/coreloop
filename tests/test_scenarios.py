@@ -653,7 +653,7 @@ SCENARIOS = [
     Scenario(
         "a tool result that fills much of the context is flagged",
         (),
-        ["go" + ENTER, See("done"), See("~600 tokens, 60% of the context window")],
+        ["go" + ENTER, See("done"), See("large result: 2,400 chars")],
         script=reads_big_file,
     ),
     Scenario(

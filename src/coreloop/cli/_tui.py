@@ -62,7 +62,6 @@ from ._keys import EFFORTS, key_bindings
 from ._live import footer, live_area
 from ._recap_panel import RecapPanel
 from ._render import (
-    approx_tokens,
     permission_preview,
     render_ansi,
     short_path,
@@ -791,8 +790,7 @@ class ReplUI:
         )
         chars, window = len(result.content or ""), self.agent.served_context_window
         if window and chars / 4 >= window / 10:
-            share = f"{100 * chars / 4 / window:.0f}% of the context window"
-            self.print(Text(f"  \u21b3 large result: {approx_tokens(chars)}, {share}", style=WARN))
+            self.print(Text(f"  \u21b3 large result: {chars:,} chars", style=WARN))
 
     def _commit_end(self, end: RunEnd) -> None:
         from ._run import end_note

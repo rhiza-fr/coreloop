@@ -299,6 +299,37 @@ async def test_compact_keeps_history_when_it_fails_or_is_interrupted(
     assert [m.content for m in agent.messages] == ["q", "a"]
 
 
+@pytest.mark.asyncio
+async def test_compact_clips_tool_results_when_the_history_overflows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import importlib
+
+    import httpx
+
+    complete_module = importlib.import_module("coreloop.complete")
+    agent = _Agent(tmp_path, _reply)
+    big = Message(role="tool", content="x" * 100_000, tool_call_id="c1", name="web_fetch")
+    agent._messages = [Message(role="user", content="q"), big]
+    agent.llm_timeout = None  # type: ignore[attr-defined]
+    sent: list[list[Message]] = []
+
+    async def fake(messages: list[Message], *_a: Any, **_k: Any) -> Message:
+        sent.append(messages)
+        if len(sent) == 1:
+            request = httpx.Request("POST", "http://x")
+            response = httpx.Response(400, request=request)
+            raise httpx.HTTPStatusError("HTTP 400", request=request, response=response)
+        return Message(role="assistant", content="the summary")
+
+    monkeypatch.setattr(complete_module, "complete", fake)
+    with create_pipe_input(), create_app_session(output=DummyOutput()):
+        ui = _ui(agent)
+        assert "Compacted" in await _ui_commands.ui_commands(ui)["/compact"](agent, "")
+    assert len(sent[1][1].content or "") < 3000
+    assert "the summary" in (agent.messages[0].content or "")
+
+
 @pytest.mark.scenario
 @pytest.mark.asyncio
 async def test_ctrl_c_interrupts_clears_then_quits_on_a_quick_second_press(tmp_path: Path):

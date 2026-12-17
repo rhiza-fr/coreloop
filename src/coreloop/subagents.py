@@ -9,6 +9,8 @@ fresh agent built from the table at each call::
     tools = ["read", "ls", "grep"]     # default: the profile's tools, else the caller's
     system = "..."                     # default: the profile's, else one for the tools
     context = ["docs/cli.md"]          # files under the root, sent before the task
+    params = { criteria = "The acceptance criteria" }      # the tool's arguments (default: task)
+    preload = [{ tool = "bash", command = "git diff" }]  # calls made before its first turn
     permissions = { deny = ["bash"] }  # default: the caller's rules
     max_turns = 20
     timeout = 1800                     # seconds per call (default: the caller's tool_timeout)
@@ -24,6 +26,10 @@ system prompt, a profile name from the config and extra deny rules.
 """
 
 import asyncio
+import json
+import re
+import shlex
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,14 +37,32 @@ from .hooks import AgentHooks, MaxTurnsHook
 from .permissions import Permissions
 from .profiles import get_config, profile_names
 from .tool_registry import RunContext, ToolInfo
-from .types import Message, ToolResult
+from .types import FunctionCall, Message, ToolCall, ToolResult
 
 if TYPE_CHECKING:
     from .agent import Agent
 
 KEYS = frozenset(
-    {"description", "profile", "tools", "system", "context", "permissions", "max_turns", "timeout"}
+    {
+        "description",
+        "profile",
+        "tools",
+        "system",
+        "context",
+        "params",
+        "preload",
+        "permissions",
+        "max_turns",
+        "timeout",
+    }
 )
+PRELOAD_KEYS = frozenset({"tool", "optional", "each"})  # the other keys are its arguments
+PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+TASK = {
+    "type": "string",
+    "description": "The task, with everything needed to do it: "
+    "the subagent does not see this conversation.",
+}
 SUBAGENT_NOTE = (
     "You are a subagent: another agent gave you a task. Your final reply is all it "
     "sees of your work, so make it complete and to the point."
@@ -58,7 +82,63 @@ def check_spec(name: str, spec: Any) -> dict[str, Any]:
         raise ValueError(f"config.agents.{name}: unknown keys {', '.join(unknown)}")
     if not isinstance(spec.get("description"), str) or not spec["description"].strip():
         raise ValueError(f"config.agents.{name} needs a description")
+    preload = spec.get("preload", [])
+    if not isinstance(preload, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("tool"), str) for c in preload
+    ):
+        raise ValueError(f"config.agents.{name}: preload must be a list of tables with a tool")
+    tools = spec.get("tools")
+    if isinstance(tools, list) and (
+        missing := sorted({c["tool"] for c in preload} - {str(t) for t in tools})
+    ):
+        raise ValueError(f"config.agents.{name}: preload calls {', '.join(missing)}, not in tools")
+    params = spec.get("params", {})
+    if not isinstance(params, dict) or not all(_good_param(k, p) for k, p in params.items()):
+        raise ValueError(
+            f"config.agents.{name}: params must map names to a description, or to a table "
+            'with description, type ("string" or "array") and optional'
+        )
+    kinds = {k: _param(p)["type"] for k, p in params.items()} or {"task": "string"}
+    for call in preload:
+        refs = _refs(call)
+        if unknown := sorted(set(refs) - kinds.keys()):
+            raise ValueError(f"config.agents.{name}: preload uses unknown {', '.join(unknown)}")
+        if call.get("each") and len({r for r in refs if kinds[r] == "array"}) != 1:
+            raise ValueError(
+                f"config.agents.{name}: a preload call with each needs one array parameter"
+            )
     return spec
+
+
+def _good_param(key: str, value: Any) -> bool:
+    if not key.isidentifier() or key == "ctx":
+        return False
+    if isinstance(value, str):
+        return True
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("description"), str)
+        and value.get("type", "string") in ("string", "array")
+        and value.keys() <= {"description", "type", "optional"}
+    )
+
+
+def _param(value: str | dict[str, Any]) -> dict[str, Any]:
+    """A ``params`` entry as a JSON Schema property (arrays hold strings)."""
+    p = {"description": value} if isinstance(value, str) else value
+    if p.get("type") == "array":
+        return {"type": "array", "items": {"type": "string"}, "description": p["description"]}
+    return {"type": "string", "description": p["description"]}
+
+
+def _refs(call: dict[str, Any]) -> list[str]:
+    """The parameters a preload call's string arguments name."""
+    return [
+        r
+        for k, v in call.items()
+        if k not in PRELOAD_KEYS and isinstance(v, str)
+        for r in PLACEHOLDER.findall(v)
+    ]
 
 
 def make_subagent_tool(
@@ -71,32 +151,31 @@ def make_subagent_tool(
     """
     check_spec(name, spec)
 
-    async def run(task: str, ctx: RunContext) -> ToolResult:
+    params = spec.get("params") or {}
+
+    async def run(ctx: RunContext, **values: Any) -> ToolResult:
         from .agent import delegate
 
         parent = ctx.agent
         child = _build(spec, parent, profile)
         return await delegate(
             child,
-            task,
+            _render(params, values),
             ctx,
             hooks=lambda caller: _hooks(spec, caller),
-            prepare=lambda task, caller: _prepare(spec, task, caller),
+            prepare=lambda text, caller: _prepare(spec, values, text, caller),
         )
 
+    properties = {k: _param(p) for k, p in params.items()} or {"task": TASK}
+    optional = {k for k, p in params.items() if isinstance(p, dict) and p.get("optional")}
     return ToolInfo(
         name=name,
         description=spec["description"].strip(),
         parameters={
             "type": "object",
-            "properties": {
-                "task": {
-                    "type": "string",
-                    "description": "The task, with everything needed to do it: "
-                    "the subagent does not see this conversation.",
-                }
-            },
-            "required": ["task"],
+            "properties": properties,
+            "required": [k for k in properties if k not in optional],
+            "additionalProperties": False,
         },
         fn=run,
         context_param="ctx",
@@ -149,10 +228,81 @@ def _hooks(spec: dict[str, Any], parent: "Agent") -> list[AgentHooks]:
     return hooks
 
 
-def _prepare(spec: dict[str, Any], task: str, parent: "Agent") -> list[Message]:
+def _render(params: dict[str, Any], values: dict[str, Any]) -> str:
+    """The child's task message: the task, or each given parameter under its name."""
+    if not params:
+        return values["task"]
+    parts = []
+    for key in params:
+        value = values.get(key)
+        if value:
+            text = "\n".join(map(str, value)) if isinstance(value, list) else str(value)
+            parts.append(f"{key}:\n{text}")
+    return "\n\n".join(parts)
+
+
+def _prepare(
+    spec: dict[str, Any], values: dict[str, Any], text: str, parent: "Agent"
+) -> list[Message]:
+    messages = [Message(role="user", content=_with_context(spec, text, parent))]
+    if spec.get("preload") and (calls := _preload(spec["preload"], values)):
+        messages.append(calls)
+    return messages
+
+
+def _preload(calls: list[dict[str, Any]], values: dict[str, Any]) -> Message | None:
+    """The prepared assistant message for *calls*, with ``{{key}}`` filled in string
+    arguments and one call per item for ``each``; None when no call is left. The
+    child runs them before its first turn (``Agent.events()``)."""
+    tool_calls, optional = [], []
+    for call in calls:
+        args = {k: v for k, v in call.items() if k not in PRELOAD_KEYS}
+        rounds = [values]
+        if call.get("each"):
+            key = next((r for r in _refs(call) if isinstance(values.get(r), list)), None)
+            rounds = [{**values, key: item} for item in values[key]] if key else []
+        for vals in rounds:
+            filled = {
+                k: _fill(v, vals, quote=call["tool"] == "bash" and k == "command")
+                if isinstance(v, str)
+                else v
+                for k, v in args.items()
+            }
+            tc = ToolCall(
+                id=f"call_{uuid.uuid4().hex[:24]}",
+                function=FunctionCall(
+                    name=call["tool"], arguments=json.dumps(filled, ensure_ascii=False)
+                ),
+            )
+            tool_calls.append(tc)
+            if call.get("optional"):
+                optional.append(tc.id)
+    if not tool_calls:
+        return None
+    return Message(
+        role="assistant", tool_calls=tool_calls, meta={"prepared": True, "optional": optional}
+    )
+
+
+def _fill(text: str, values: dict[str, Any], *, quote: bool) -> str:
+    """*text* with ``{{key}}`` replaced by *values* (a list: one item per line); with
+    *quote*, each value is one shell argument (a list: one argument per item), since
+    the values come from a model."""
+
+    def value(match: re.Match[str]) -> str:
+        v = values.get(match.group(1)) or ""
+        items = v if isinstance(v, list) else [v]
+        if quote:
+            return " ".join(shlex.quote(str(i)) for i in items)
+        return "\n".join(map(str, items))
+
+    return PLACEHOLDER.sub(value, text)
+
+
+def _with_context(spec: dict[str, Any], task: str, parent: "Agent") -> str:
     files = spec.get("context") or []
     if not files:
-        return [Message(role="user", content=task)]
+        return task
     root = Path(parent.root or ".").resolve()
     parts = []
     for name in files:
@@ -160,7 +310,7 @@ def _prepare(spec: dict[str, Any], task: str, parent: "Agent") -> list[Message]:
         text = path.read_text(encoding="utf-8", errors="replace")
         parts.append(f'<file path="{name}">\n{text}\n</file>')
     body = "\n\n".join(parts)
-    return [Message(role="user", content=f"Context:\n\n{body}\n\nTask: {task}")]
+    return f"Context:\n\n{body}\n\nTask: {task}"
 
 
 def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo:

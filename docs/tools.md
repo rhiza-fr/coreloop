@@ -44,7 +44,7 @@ docker run -d -p 8080:8080 searxng/searxng
 | Tool | Description |
 |------|-------------|
 | `web_search` | Search via SearXNG; returns titles, URLs, snippets; supports `max_results`, `domain_filter`, `recency` |
-| `web_fetch` | Fetch a URL; `extract_mode`: `markdown` (default), `raw`, `metadata`. Reads at most 1 MB of the page; output is capped at 100 000 chars (raw: 50 000), with a `[... N more characters; call again with offset=...]` tail; `offset`/`limit` page through long pages (`limit` cannot exceed the cap); `make_web_tools(max_chars=...)` or `[config.tool.web_fetch] max_chars` lowers it for small-context models |
+| `web_fetch` | Fetch a URL; `extract_mode`: `markdown` (default), `raw`, `metadata`. Reads at most 1 MB of the page; output is capped at 100 000 chars (raw: 50 000), and by default at a quarter of the served context window in chars (16 000 for 64k tokens), with a `[... N more characters; call again with offset=...]` tail; `offset`/`limit` page through long pages (`limit` cannot exceed the cap); `make_web_tools(max_chars=...)` or `[config.tool.web_fetch] max_chars` lowers it for small-context models |
 
 To build the tools yourself, for example with other limits:
 
@@ -101,6 +101,8 @@ profile = "qq"                     # model, endpoint and key (default: the calle
 tools = ["read", "ls", "grep"]     # default: that profile's tools, else the caller's
 system = "..."                     # default: that profile's, else a prompt for these tools
 context = ["docs/cli.md"]          # files under the root, sent with the task
+params = { criteria = "The acceptance criteria" }      # the tool's arguments (default: task)
+preload = [{ tool = "bash", command = "git diff" }]  # calls made before its first turn
 permissions = { deny = ["bash"] }  # default: the caller's rules
 max_turns = 20                     # default: no limit
 timeout = 1800                     # seconds per call (default: the caller's tool_timeout)
@@ -123,6 +125,60 @@ from the table, so calls share nothing, and parallel calls run side by side. The
 
 A subagent may list another subagent in its `tools`, down to three levels; deeper
 calls get an error result.
+
+### Preloaded calls
+
+`preload` lists tool calls the harness makes for the child before its first LLM call, so
+it does not spend turns fetching context that was predictable:
+
+```toml
+[config.agents.reviewer]
+description = "Review the uncommitted diff"
+tools = ["read", "grep", "bash", "skill"]
+preload = [
+  { tool = "skill", name = "py-review" },
+  { tool = "bash", command = "git status --short" },
+  { tool = "bash", command = "git diff" },
+  { tool = "read", path = "AGENTS.md", optional = true },
+]
+```
+
+Each entry names a `tool` (one of the child's `tools` when the table lists them); its
+other keys are the call's arguments, and `{{task}}` in a string argument is replaced by
+the task (or `{{name}}` by a parameter, see below). In a `bash` call's `command` each
+value is quoted as one shell argument, since the values come from a model. The child starts with the task, then one assistant message holding all the
+calls, then their results, as if the model had made the calls itself in parallel; it can
+make them again. The calls go through the child's hooks: permissions, validation,
+timeouts and the tools' output limits apply, and in `core -p` a call that would ask is
+declined. A failed call leaves its error in place, so the model sees why; with
+`optional = true` a failed call is dropped with its result. Preloaded calls are not turns
+(`max_turns` does not count them); their events carry `prepared: true`. Say in the
+`system` prompt that the context is already there, or a small model fetches it again.
+See [design-context-templates.md](design-context-templates.md) for where this is going.
+
+### Parameters
+
+By default the tool takes one `task` string. `params` replaces it with named arguments, so
+the caller passes structured input instead of prose:
+
+```toml
+[config.agents.reviewer]
+description = "Review the uncommitted diff against the criteria"
+tools = ["read", "grep", "bash", "skill"]
+params = { request = "The user's request", criteria = "The numbered acceptance criteria", files = { description = "Files the change added or changed", type = "array", optional = true } }
+preload = [
+  { tool = "bash", command = "git diff" },
+  { tool = "read", path = "{{files}}", each = true, optional = true },
+]
+```
+
+A parameter maps its name to a description (a required string), or to a table with
+`description`, `type` (`"string"`, the default, or `"array"` of strings) and
+`optional = true`. The child's task message lists each given parameter under its name
+(an array one item per line). In `preload`, `{{name}}` fills a parameter, and `each = true`
+makes one call per item of the one array parameter the call names (none when it is
+empty or not given). A preload naming an unknown parameter is an error when the config
+loads.
 
 ### Subagents for one profile
 

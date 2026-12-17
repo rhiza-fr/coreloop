@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
@@ -58,7 +59,14 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         )
         if arg:
             ask += f" Focus on: {arg}"
-        reply = await ui.side_call([*agent.messages, Message(role="user", content=ask)])
+        try:
+            reply = await ui.side_call([*agent.messages, Message(role="user", content=ask)])
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 400:
+                raise
+            # Likely over the context window (a huge tool result): clip tool results and retry.
+            clipped = [_clip(m) for m in agent.messages]
+            reply = await ui.side_call([*clipped, Message(role="user", content=ask)])
         if reply is None:
             return "Compact interrupted; the history is unchanged."
         summary = (reply.content or "").strip()
@@ -102,3 +110,15 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         "/compact": compact,
         "/recap": recap,
     }
+
+
+_CLIP_CHARS = 2000
+
+
+def _clip(m: Message) -> Message:
+    """*m* with a tool result cut to its first _CLIP_CHARS chars, for a /compact retry."""
+    text = m.content if isinstance(m.content, str) else ""
+    if m.role != "tool" or len(text) <= _CLIP_CHARS:
+        return m
+    cut = f"{text[:_CLIP_CHARS]}\n[... {len(text) - _CLIP_CHARS} more characters cut for /compact]"
+    return m.model_copy(update={"content": cut})

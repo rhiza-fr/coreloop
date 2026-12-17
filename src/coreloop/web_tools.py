@@ -10,7 +10,7 @@ from typing import Literal
 
 import httpx
 
-from .tool_registry import ToolInfo
+from .tool_registry import RunContext, ToolInfo
 from .tools._shared import _fail, _make_tool_info
 
 _DEFAULT_TIMEOUT = 15.0
@@ -54,7 +54,9 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         Base URL of your SearXNG instance. Falls back to ``SEARXNG_URL`` env var.
     max_chars:
         Cap on the text ``web_fetch`` returns. Default: 100 000 chars for markdown,
-        50 000 for raw. Lower it for models with a small context window.
+        50 000 for raw, and at most one char per four tokens of the context window
+        the server reports (16 000 chars for 64k), since link-heavy pages run near
+        one char per token.
     """
     try:
         from html_to_markdown import convert as _convert
@@ -118,6 +120,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         extract_mode: Literal["markdown", "raw", "metadata"] = "markdown",
         offset: int = 0,
         limit: int | None = None,
+        ctx: RunContext = None,  # ty: ignore[invalid-parameter-default]
     ) -> str:
         """Use this to read a specific web page when you already have its URL. Long pages are cut off at max_chars; use offset to page through the rest.
 
@@ -158,6 +161,9 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             return _metadata(page_html)
         else:
             text, default_cap = _convert(page_html).content or "", max_chars or _MAX_MARKDOWN_CHARS
+        window = ctx.agent.served_context_window if ctx is not None else None
+        if max_chars is None and window:
+            default_cap = min(default_cap, window // 4)  # keep one page from filling the context
         cap = min(cap, default_cap)  # a limit above the configured max is clamped
         start = max(0, offset)
         page = text[start : start + cap]

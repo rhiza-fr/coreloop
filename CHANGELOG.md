@@ -14,6 +14,14 @@
   at most `[config.tool.subagent] max_parallel` (4) at once. `core` shows a subagent's
   work indented under the call, and its permission cards name it; under `/self` a changed
   table takes effect at once. See docs/tools.md#subagents.
+- **Preloaded subagent calls.** `preload` in a `[config.agents.<name>]` table lists tool
+  calls (a skill, `git diff`, a file) the harness makes before the subagent's first turn,
+  so it starts with that context instead of spending turns fetching it. They run through
+  the child's hooks and show in traces as `prepared`. A history ending in an assistant
+  message with `meta["prepared"]` does the same in the library.
+- **Subagent parameters.** `params` in a `[config.agents.<name>]` table gives its tool
+  named arguments (strings or string arrays, optionally optional) instead of one `task`;
+  `preload` calls fill them with `{{name}}`, and `each = true` makes one call per item.
 - **`/tools add` and `/tools remove`** change the session's tools without restarting
   (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
   removes the tools skills added during the conversation and keeps the profile's and the
@@ -85,6 +93,13 @@
 
 ### Fixed
 
+- **A large web page no longer locks the session.** `web_fetch` returns at most a
+  quarter of the served context window in chars by default (16 000 for 64k tokens; an
+  explicit `max_chars` still wins), and `/compact` retries with tool results cut to
+  2 000 chars when the history no longer fits the window, so it can recover a session
+  every request failed in. The large-result line gives the size in chars
+  (`large result: 96,000 chars`) instead of a token guess that link-heavy pages beat
+  threefold.
 - A `.env` file is read from the directory `core` runs in (or a parent). It was looked
   for next to the installed package, so only a source checkout found one.
 - **`Agent.ask()`** returns `""` when the run ends without a reply (on tool calls, the turn

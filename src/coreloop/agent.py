@@ -508,6 +508,12 @@ class Agent:
         Same loop and hooks as ``run()``, plus ``ToolStart`` before tools run,
         turn boundaries, and a final ``RunEnd`` with the end reason and usage
         (also kept as ``last_run``). Events also go to ``trace`` if set.
+
+        When *messages* ends with a prepared assistant message (``meta["prepared"]``,
+        tool calls the harness wrote, such as a subagent's ``preload``), its calls run
+        first, with the tool hooks, at turn 0 and with ``prepared=True`` on their
+        events; a failed call whose id is in ``meta["optional"]`` is dropped with its
+        result.
         """
         self.start(messages)
         self._end = None
@@ -525,6 +531,8 @@ class Agent:
         await _safe_hook(self.hooks, "on_before_agent", self)
         reason = "done"
         try:
+            async for ev in self._run_prepared():
+                yield ev
             while True:
                 if self._stop_event.is_set():
                     reason = self._stop_reason or "stopped"
@@ -850,9 +858,31 @@ class Agent:
         self._messages.append(self._llm_last_chunk)
         return self._llm_last_chunk
 
-    async def _run_tools(self, calls: Sequence[ToolCall]) -> AsyncIterator[Event]:
+    async def _run_prepared(self) -> AsyncIterator[Event]:
+        """Run the calls of a history that ends with a prepared assistant message."""
+        at = len(self._messages) - 1
+        last = self._messages[at] if at >= 0 else None
+        if last is None or last.role != "assistant" or not last.tool_calls:
+            return
+        if not last.meta.get("prepared"):
+            return
+        async for ev in self._run_tools(last.tool_calls, prepared=True):
+            yield ev
+        optional = set(last.meta.get("optional", ()))
+        results = self._messages[at + 1 :]
+        failed = {m.tool_call_id for m in results if m.is_error and m.tool_call_id in optional}
+        if not failed:
+            return
+        kept = [tc for tc in last.tool_calls if tc.id not in failed]
+        head = [last.model_copy(update={"tool_calls": kept})] if kept else []
+        self._messages[at:] = head + [m for m in results if m.tool_call_id not in failed]
+
+    async def _run_tools(
+        self, calls: Sequence[ToolCall], *, prepared: bool = False
+    ) -> AsyncIterator[Event]:
+        turn = self._turn_index
         for tc in calls:
-            yield self._emit(ToolStart(run_id=self._run_id, turn=self._turn_index, call=tc))
+            yield self._emit(ToolStart(run_id=self._run_id, turn=turn, call=tc, prepared=prepared))
         tasks = [asyncio.ensure_future(exec_tool(tc, self)) for tc in calls]
         try:
             results = await asyncio.gather(*tasks)
@@ -875,7 +905,7 @@ class Agent:
             tool_msg = _tool_message(tc, result, tool_duration)
             self._messages.append(tool_msg)
             yield self._emit(
-                ToolEnd(run_id=self._run_id, turn=self._turn_index, call=tc, result=tool_msg)
+                ToolEnd(run_id=self._run_id, turn=turn, call=tc, result=tool_msg, prepared=prepared)
             )
 
     async def _stream_llm_response(self, usage: Usage | None) -> AsyncIterator[Event]:
