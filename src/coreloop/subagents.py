@@ -25,6 +25,7 @@ system prompt, a profile name from the config and extra deny rules.
 """
 
 import asyncio
+import math
 from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -277,10 +278,12 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
     them); ``profile`` must name a profile in the config, never an endpoint; the
     caller's permissions always apply and the call can only add ``deny`` rules; the
     depth limit of ``delegate()`` holds. At most ``[config.tool.subagent] max_parallel``
-    (default 4) children of one agent run at once; further calls wait. *settings* is
-    the caller's merged profile.
+    (default 4) children of one agent run at once; further calls wait. A child's
+    timeout, ``[config.tool.subagent] timeout`` or else the caller's ``tool_timeout``,
+    starts when it gets a slot. *settings* is the caller's merged profile.
     """
     limit = int(get_config("tool.subagent.max_parallel", settings, 4) if settings else 4)
+    own_timeout = get_config("tool.subagent.timeout", settings, None) if settings else None
     slots: dict[int, asyncio.Semaphore] = {}  # by id() of the calling agent
 
     async def run(
@@ -306,8 +309,15 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
         spec = {"tools": [parent.tools[t] for t in chosen], "system": system, "profile": profile}
         slot = slots.setdefault(id(parent), asyncio.Semaphore(limit))
         async with slot:
+            timeout = float(own_timeout) if own_timeout is not None else parent.tool_timeout
             child = _build(spec, parent, settings)
-            return await delegate(child, task, ctx, hooks=lambda caller: _adhoc_hooks(deny, caller))
+            try:
+                async with asyncio.timeout(timeout):
+                    return await delegate(
+                        child, task, ctx, hooks=lambda caller: _adhoc_hooks(deny, caller)
+                    )
+            except TimeoutError:
+                return _refuse(f"subagent {name!r} timed out after {timeout}s.")
 
     def string_list(text: str) -> dict[str, Any]:
         return {"type": "array", "items": {"type": "string"}, "description": text}
@@ -343,6 +353,7 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
         },
         fn=run,
         context_param="ctx",
+        timeout=math.inf,  # run() times the child from when it gets a slot
     )
 
 

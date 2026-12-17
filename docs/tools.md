@@ -262,7 +262,9 @@ the ones above, with these limits:
 - the caller's permissions always apply; `deny` only adds deny rules for the child;
 - the depth limit of three levels holds;
 - at most `[config.tool.subagent] max_parallel` children (default 4) of one agent run at
-  once; further calls wait for a free slot.
+  once; further calls wait for a free slot;
+- each child may run for `[config.tool.subagent] timeout` seconds (default: the caller's
+  `tool_timeout`), counted from when it gets a slot, not from the call.
 
 `core` shows such a child under the name the model gave it. In [code mode](#code-mode)
 `subagent` is a function like any other tool, for loops over many tasks. Use `subagent` for

@@ -741,6 +741,45 @@ async def test_adhoc_runs_at_most_max_parallel_children_at_once(
     assert max(seen) == peak and len(seen) == 3
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("profile", "slow"), [({}, 0.6), ({"timeout": 0.3}, 0.36)])
+async def test_adhoc_timeout_starts_when_the_child_starts(
+    monkeypatch, tmp_path, profile: dict[str, Any], slow: float
+):
+    """Waiting for a max_parallel slot does not count; [config.tool.subagent] timeout
+    overrides the caller's tool_timeout."""
+    from coreloop.toolset import build_tools
+
+    async def fake_stream_chat(*, messages: list[Message], **_: Any):
+        last = messages[-1]
+        if last.role == "tool":
+            yield _text("done")
+        elif last.content == "go":
+            calls = [
+                ToolCall(
+                    id=f"c{i}",
+                    function=FunctionCall(
+                        name="subagent", arguments=f'{{"name": "w{i}", "task": "{t}"}}'
+                    ),
+                )
+                for i, t in enumerate(["0.25", "0.25", "slow"])
+            ]
+            yield Message(role="assistant", tool_calls=calls, model="t", usage=_U)
+        else:
+            task = messages[-1].content
+            await asyncio.sleep(slow if task == "slow" else float(task or 0))
+            yield _text("ok")
+
+    monkeypatch.setattr("coreloop.agent.stream_chat", fake_stream_chat)
+    settings = {"config": {"tool": {"subagent": {"max_parallel": 1, **profile}}}}
+    tools = build_tools(["subagent"], tmp_path, settings)
+    parent = Agent(model="t", cache_dir=None, tools=tools, tool_timeout=0.4)
+    await parent.ask("go")
+    results = [m.content or "" for m in parent.messages if m.role == "tool"]
+    assert results[:2] == ["ok", "ok"]  # the second waited 0.25 s, then ran 0.25 s
+    assert "timed out" in results[2] and parent.messages[-1].content == "done"
+
+
 def test_the_repl_names_an_adhoc_child_by_its_name_argument():
     pytest.importorskip("typer")
     from coreloop.cli._run import Subagents
