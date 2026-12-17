@@ -669,7 +669,7 @@ async def test_adhoc_inherits_permissions_and_may_only_add_denies(monkeypatch, t
         asked.append(request.tool)
         return Decision(False)
 
-    perms = Permissions(ask=["read"], asker=asker)
+    perms = Permissions(ask=["read"], asker=asker, protect=[])
     tools = build_tools(["read", "subagent"], tmp_path)
     parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=tools, hooks=perms)
 

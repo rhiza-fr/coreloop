@@ -18,6 +18,17 @@ A call is decided by:
    glob, a glob beats a bare tool name, and on a tie ``ask`` wins;
 3. else *default* (``"allow"``).
 
+The *protect* rules are deny rules added before the others; by default they cover
+``~/.ssh``, ``~/.claude`` and coreloop's saved sessions, for every tool.
+
+A ``bash`` call is also checked by the paths its command names: ``~`` and ``$HOME``,
+absolute paths (on Windows also Git Bash's ``/d/...``), and paths with a ``..`` part. A
+bare ``/x/y`` counts only if it or its parent directory exists, so a regex or URL path
+does not. Any such path a ``deny`` rule matches denies the call. A path outside the root
+asks, unless an ``allow`` rule with a path matches it (a bare ``allow = ["bash"]`` does
+not), so with no asker (``core -p``) it is denied. This catches the obvious cases only:
+``cd ..``, variables and ``python -c`` get past it.
+
 To ask, the hook awaits ``asker(Request)``. The ``Decision`` allows the call once,
 allows it for the rest of the session (``always``: an exact ``allow`` rule is added), or
 denies it with a *reason* the model reads. Without an asker, a call that needs asking
@@ -26,19 +37,60 @@ is denied. Calls made in parallel ask one at a time if the asker serialises them
 
 import fnmatch
 import os
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from .hooks import AgentHooks, Deny, ToolDecision, find_hook
+from .profiles import home_dir
 from .types import ToolCall
 
 if TYPE_CHECKING:
     from .agent import Agent
 
 Mode = Literal["allow", "ask", "deny"]
+# Appended to denials: models read an error as a problem to fix and try another route.
+BOUNDARY = (
+    "This is a boundary, not an error to work around: do not try to reach it with another"
+    " tool, command or path; tell the user what you need instead."
+)
 _PATH_ARGS = ("path", "workdir")
+# Words of a shell command: split at blanks, quotes and shell operators, and at = so
+# --file=/x and VAR=/x give /x.
+_WORD = re.compile(r"""[^\s'"`;|&<>()=]+""")
+
+
+def default_protected() -> list[str]:
+    """The default *protect* rules: SSH keys, Claude Code's files, coreloop's sessions."""
+    return ["*:~/.ssh/*", "*:~/.claude/*", f"*:{home_dir() / 'sessions'}/*"]
+
+
+def command_paths(command: str, cwd: Path) -> list[Path]:
+    """The resolved paths a shell *command* names (see the module docstring)."""
+    paths = (_word_path(word, cwd) for word in _WORD.findall(command))
+    return [p for p in paths if p is not None]
+
+
+def _word_path(word: str, cwd: Path) -> Path | None:
+    word = re.sub(r"^\$\{?HOME\}?(?=/|$)", "~", word)
+    if word == "~" or word.startswith("~/"):
+        return Path(os.path.expanduser(word)).resolve()
+    if re.match(r"[A-Za-z]:[\\/]", word):
+        return Path(word).resolve()
+    if word.startswith("/"):
+        if word.startswith("/dev/"):
+            return None
+        mount = re.match(r"/([A-Za-z])(?:/(.*))?$", word)
+        if os.name == "nt" and mount:  # Git Bash: /d/ai is D:\ai
+            return Path(f"{mount[1]}:/{mount[2] or ''}").resolve()
+        path = Path(word).resolve()
+        parent = path.parent
+        return path if path.exists() or (parent.exists() and parent != parent.parent) else None
+    if ".." in re.split(r"[\\/]", word):
+        return (cwd / word).resolve()
+    return None
 
 
 @dataclass(frozen=True)
@@ -100,14 +152,16 @@ class Permissions(AgentHooks):
     deny: Iterable[str] = ()
     default: Mode = "allow"
     asker: Asker | None = None
+    protect: Iterable[str] | None = None  # None: default_protected()
     rules: list[tuple[Mode, str]] = field(init=False)
 
     def __post_init__(self) -> None:
         # A bare string is one rule, not an iterable of one-letter rules.
-        deny, ask, allow = (
-            [r] if isinstance(r, str) else r for r in (self.deny, self.ask, self.allow)
+        protect = default_protected() if self.protect is None else self.protect
+        deny, ask, allow, protect = (
+            [r] if isinstance(r, str) else r for r in (self.deny, self.ask, self.allow, protect)
         )
-        self.rules = [("deny", r) for r in deny]
+        self.rules = [("deny", r) for r in [*protect, *deny]]
         self.rules += [("ask", r) for r in ask]
         self.rules += [("allow", r) for r in allow]
 
@@ -115,12 +169,20 @@ class Permissions(AgentHooks):
     def from_config(
         cls, settings: dict[str, Any] | None, asker: Asker | None = None
     ) -> "Permissions":
-        """From a ``[config.permissions]`` table: ``default``, ``allow``, ``ask``, ``deny``."""
+        """From a ``[config.permissions]`` table: ``default``, ``allow``, ``ask``, ``deny``,
+        ``protect``."""
         s = settings or {}
         default = s.get("default", "allow")
         if default not in ("allow", "ask", "deny"):
             raise ValueError(f"permissions.default must be allow, ask or deny, not {default!r}")
-        return cls(s.get("allow", ()), s.get("ask", ()), s.get("deny", ()), default, asker)
+        return cls(
+            s.get("allow", ()),
+            s.get("ask", ()),
+            s.get("deny", ()),
+            default,
+            asker,
+            s.get("protect"),
+        )
 
     @staticmethod
     def of(agent: "Agent") -> "Permissions | None":
@@ -142,6 +204,22 @@ class Permissions(AgentHooks):
     def decide(self, tool: str, args: dict[str, Any], root: Path) -> tuple[Mode, Path | None]:
         """The mode for a call of *tool* with *args*, and the path it touches."""
         path = self.call_path(args, root)
+        best = self._match(tool, path, root)
+        mode = best.mode if best else self.default
+        command = args.get("command")
+        if mode == "deny" or tool != "bash" or not isinstance(command, str):
+            return mode, path
+        for named in command_paths(command, path or root):
+            rule = self._match(tool, named, root)
+            if rule and rule.mode == "deny":
+                return "deny", named
+            if named.is_relative_to(root) or (rule and rule.mode == "allow" and rule.rank):
+                continue
+            mode, path = "ask", named
+        return mode, path
+
+    def _match(self, tool: str, path: Path | None, root: Path) -> Rule | None:
+        """The deciding rule for *tool* on *path*: a deny, else the most specific."""
         best: Rule | None = None
         for mode, text in self.rules:
             name, _, pattern = text.partition(":")
@@ -149,10 +227,10 @@ class Permissions(AgentHooks):
             if not rule.matches(tool, path):
                 continue
             if mode == "deny":
-                return "deny", path
+                return rule
             if best is None or rule.rank > best.rank or (rule.rank == best.rank and mode == "ask"):
                 best = rule
-        return (best.mode if best else self.default), path
+        return best
 
     async def on_before_tool(
         self, agent: "Agent", name: str, args: dict[str, Any], call: ToolCall
@@ -160,12 +238,16 @@ class Permissions(AgentHooks):
         root = Path(agent.root or os.getcwd()).resolve()
         mode, path = self.decide(name, args, root)
         target = f"{name} on {path}" if path else name
+        if path and not path.is_relative_to(root):
+            target += f", outside the project root {root}"
         if mode == "allow":
             return None
         if mode == "deny":
-            return Deny(f"Not run: the permission rules deny {target}.")
+            return Deny(f"Not run: the permission rules deny {target}. {BOUNDARY}")
         if self.asker is None:
-            return Deny(f"Not run: {target} needs the user's approval, and no one can be asked.")
+            return Deny(
+                f"Not run: {target} needs the user's approval, and no one can be asked. {BOUNDARY}"
+            )
         answer = await self.asker(Request(name, args, path, call))
         if answer.always:
             self.add("allow", f"{name}:{path}" if path else name)

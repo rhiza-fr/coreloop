@@ -4,6 +4,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
+from ..permissions import BOUNDARY
 from ..tool_registry import ToolInfo, _context_param, _infer_parameters, parse_docstring
 from ..types import ToolError
 
@@ -38,10 +39,11 @@ def _resolve_safe(requested: str, root: "Path | str", extra_roots: "Sequence[Pat
     if extra_roots:
         where = ", ".join(str(r) for r in (root_path, *extra_roots))
         raise ValueError(
-            f"path traversal denied: {requested!r} is outside the allowed roots {where}"
+            f"path traversal denied: {requested!r} is outside the allowed roots {where}. {BOUNDARY}"
         )
     raise ValueError(
-        f"path traversal denied: {requested!r} resolves outside allowed root {root_path}"
+        f"path traversal denied: {requested!r} resolves outside allowed root {root_path}."
+        f" {BOUNDARY}"
     )
 
 

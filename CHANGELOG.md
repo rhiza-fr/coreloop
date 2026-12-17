@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Bash path checks.** `Permissions` now also checks the paths a `bash` command names
+  (`~`, `$HOME`, absolute paths, Git Bash `/d/...`, `..`). Deny rules apply to them, and a
+  path outside the root asks unless an `allow` rule with a path covers it, so `core -p`
+  declines it. New `protect` rules, deny rules for every tool, cover `~/.ssh`, `~/.claude`
+  and coreloop's saved sessions by default (`[config.permissions] protect = []` turns them
+  off). Denials and out-of-root errors tell the model they are a boundary, not an error
+  to work around. A heuristic, not a sandbox: `cd ..` or a variable gets past it.
 - **Subagents.** A `[config.agents.<name>]` table declares a subagent; naming it in a
   profile's `tools` gives the model a tool that hands it a task. The table sets its
   profile (model), tools, system prompt, context files, permissions, turn limit and timeout;

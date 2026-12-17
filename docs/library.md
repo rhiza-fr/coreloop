@@ -342,8 +342,19 @@ Any matching `deny` rule denies the call. Otherwise the most specific matching `
 reads. With no asker, a call that needs asking is denied. `perms.add("ask", rule)` adds a
 rule later; `Permissions.of(agent)` finds the hook in an agent's hooks.
 
+`protect` rules are deny rules checked first. By default (`protect=None`) they cover
+`~/.ssh`, `~/.claude` and coreloop's saved sessions for every tool; `protect=[]` drops them.
+
+A `bash` call is also checked by the paths its command names: `~` and `$HOME`, absolute
+paths (on Windows also Git Bash's `/d/...`), and paths with a `..` part; a bare `/x/y`
+counts only if it or its parent directory exists, so regexes and URL paths do not. A deny
+rule matching any of them denies the call. A path outside the root asks, unless an `allow`
+rule with a path matches it (`allow=["bash"]` alone does not), so with no asker it is
+denied. Denials tell the model they are a boundary, not an error to work around.
+
 Rules decide what to ask about; they are not a sandbox. `bash` and `python` can reach any
-file whatever their path argument says.
+file whatever their path argument says, and the command check misses `cd ..`, variables
+and `python -c`.
 
 ## Events and tracing
 

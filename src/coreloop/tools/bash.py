@@ -13,7 +13,8 @@ Guardrails:
     fork bombs, ...). Trivial variants intentionally slip through -- treat it as a
     speed bump, not a fence.
 *   The working directory is validated to stay inside the allowed root (this does
-    NOT confine the command itself -- only its initial ``cwd``).
+    NOT confine the command itself -- only its initial ``cwd``). A ``Permissions``
+    hook also checks the paths the command names (see ``coreloop.permissions``).
 *   Output is middle-truncated at a configurable char limit.
 *   Timeout kills the entire process group (Unix) or process tree (Windows).
 *   The call returns when the shell exits: children it leaves running (``cmd &``)

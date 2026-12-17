@@ -1,5 +1,6 @@
 """Permissions: which tool calls run, which ask the user, which are denied."""
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -7,7 +8,7 @@ import pytest
 
 from coreloop import Agent, AgentHooks, Message, ToolCall
 from coreloop.hooks import Deny, MaxTurnsHook
-from coreloop.permissions import Decision, Permissions, Request
+from coreloop.permissions import Decision, Permissions, Request, command_paths
 from coreloop.tools import make_tools
 from coreloop.types import FunctionCall
 
@@ -48,7 +49,8 @@ def test_a_rule_with_a_path_does_not_match_a_call_without_one(tmp_path: Path):
 
 def test_from_config_checks_the_default():
     perms = Permissions.from_config({"ask": ["bash"], "default": "allow"})
-    assert perms.rules == [("ask", "bash")]
+    assert perms.rules[-1] == ("ask", "bash")
+    assert ("deny", "*:~/.ssh/*") in perms.rules  # the default protect rules
     with pytest.raises(ValueError, match="allow, ask or deny"):
         Permissions.from_config({"default": "maybe"})
 
@@ -142,3 +144,65 @@ def test_a_single_string_is_one_rule(tmp_path: Path):
     perms = Permissions.from_config({"deny": "bash", "ask": "edit"})
     assert decide(perms, "bash", tmp_path, command="ls") == "deny"
     assert decide(perms, "edit", tmp_path, path="a.txt") == "ask"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+def test_protected_paths_are_denied_for_every_tool(tmp_path: Path, home: Path):
+    tmp_path = tmp_path / "project"  # home is outside it
+    perms = Permissions(allow=["*"])
+    assert decide(perms, "read", tmp_path, path=str(home / ".claude" / "settings.json")) == "deny"
+    assert decide(perms, "bash", tmp_path, command="cat ~/.ssh/id_rsa") == "deny"
+    assert decide(perms, "bash", tmp_path, command='grep -r x "$HOME/.claude/projects"') == "deny"
+    assert decide(Permissions(protect=[]), "bash", tmp_path, command="cat ~/.ssh/id_rsa") == "ask"
+
+
+def test_bash_paths_outside_the_root_ask(tmp_path: Path, home: Path):
+    root, other = tmp_path / "project", tmp_path / "other"
+    root.mkdir()
+    other.mkdir()
+    perms = Permissions(allow=["bash"])
+    for command in [
+        f"sed -n 1p {other}/x.py",
+        f"cat {other.as_posix()}/x.py 2>/dev/null",
+        "ls ../other",
+        f"find . -newer={other}",
+    ]:
+        assert decide(perms, "bash", root, command=command) == "ask", command
+    for command in [
+        "ls -la",
+        f"cat {root}/a.py",
+        'grep -rn "/api/v1" src 2>/dev/null',
+        "sed 's/a/b/' x.txt",
+        "curl https://example.com/a/b",
+    ]:
+        assert decide(perms, "bash", root, command=command) == "allow", command
+    assert perms.decide("bash", {"command": f"cat {other}/x.py"}, root)[1] == other / "x.py"
+    perms.add("allow", f"bash:{other}/*")
+    assert decide(perms, "bash", root, command=f"cat {other}/x.py") == "allow"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash drive paths")
+def test_git_bash_drive_paths_are_windows_paths(tmp_path: Path):
+    root = tmp_path / "project"
+    root.mkdir()
+    drive, rest = tmp_path.drive[0].lower(), tmp_path.as_posix()[3:]
+    assert command_paths(f"ls /{drive}/{rest}", root) == [tmp_path.resolve()]
+    assert decide(Permissions(), "bash", root, command=f"ls /{drive}/{rest}") == "ask"
+
+
+@pytest.mark.asyncio
+async def test_an_outside_path_without_an_asker_is_denied_as_a_boundary(tmp_path: Path):
+    root = tmp_path / "project"
+    root.mkdir()
+    agent = Agent("m", root=str(root))
+    denied = await Permissions().on_before_tool(agent, "bash", {"command": "ls .."}, CALL)
+    assert isinstance(denied, Deny)
+    assert "outside the project root" in denied.reason and "not an error" in denied.reason

@@ -380,7 +380,11 @@ ask = ["edit", "write", "bash"]       # show the change and ask first
 allow = ["edit:docs/*"]               # a path glob is more specific than a bare tool name
 deny = ["*:~/.ssh/*"]                 # never, whatever else matches
 default = "allow"                     # calls no rule matches
+# protect = []                        # drop the built-in denies (~/.ssh, ~/.claude, sessions)
 ```
+
+A `bash` command that names a path outside the root (`~/x`, `/d/other`, `../x`) asks
+first, unless an `allow` rule with a path such as `"bash:D:/tmp/*"` covers it.
 
 The REPL shows what the call would do (the diff of an edit, the content of a write, the
 command) and asks in a card: `y` runs it, `a` runs it and allows that tool on that path
