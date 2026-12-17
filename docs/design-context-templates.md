@@ -1,7 +1,8 @@
 # Context templates (design)
 
 Status: steps 1 (`preload` in agent tables) and 2 (`params`, `each`) implemented
-2026-12-16; Markdown templates as message history (step 3) are next.
+2026-12-16; step 3 (Markdown templates as message history, for `[config.agents]`) implemented 2026-12-17
+without inline commands; see docs/tools.md#templates for the shipped syntax.
 Written 2026-12-16 on `feat/subagents`.
 
 A context template describes how an agent's conversation starts: the messages it begins
@@ -63,9 +64,9 @@ conversation the model sees. Short templates can also be written inline in a
 
 ```markdown
 ---
-params:
-  criteria: The numbered acceptance criteria
-  files: Files the change touched
+[params]
+criteria = "The numbered acceptance criteria"
+files = { description = "Files the change touched", type = "array" }
 ---
 ## user
 
@@ -80,7 +81,7 @@ Branch: {{!`git branch --show-current`}}
 - skill: py-review
 - bash: git status --short
 - bash: git diff
-- read: {path: "{{files}}", each: true}
+- read: { path = "{{files}}", each = true }
 
 ## user
 
@@ -111,10 +112,10 @@ namespaced forms.
 - `## assistant` starts an assistant message. Its text, if any, is fixed assistant text
   (for example a few-shot answer). Its list items are tool calls the harness makes, in
   parallel, sharing that one message as parallel calls do.
-- A call is `- TOOL: ARGS`. `ARGS` is a YAML flow mapping of the JSON arguments
-  (`{path: "x", limit: 200}`), or a bare string for the tool's one required parameter
-  (`bash: git diff`). `each: true` makes one call per item of a list parameter. A long
-  argument can be a fenced block under the item.
+- A call is `- TOOL: ARGS`. `ARGS` is a TOML inline table of the JSON arguments
+  (`{ path = "x", limit = 200 }`), or a bare string for the tool's one required parameter
+  (`bash: git diff`). `each = true` makes one call per item of a list parameter. The
+  frontmatter is TOML too, as in the config.
 - There is no `## tool` heading: a tool result must follow the assistant message that
   made the call, so the template names the call and the harness writes the result.
 - The system prompt stays in the agent's settings (or the frontmatter), not in the body.

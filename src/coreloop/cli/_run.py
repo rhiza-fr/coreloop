@@ -543,7 +543,15 @@ def agents_report(agent: Agent, profile: dict[str, Any] | None) -> str:
 
     def settings(spec: dict[str, Any]) -> list[str]:
         parts = []
-        for key in ("profile", "tools", "context", "permissions", "max_turns", "timeout"):
+        for key in (
+            "profile",
+            "tools",
+            "context",
+            "template",
+            "permissions",
+            "max_turns",
+            "timeout",
+        ):
             if (value := spec.get(key)) is not None:
                 if isinstance(value, list):
                     value = ",".join(map(str, value))

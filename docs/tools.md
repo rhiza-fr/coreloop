@@ -103,6 +103,7 @@ system = "..."                     # default: that profile's, else a prompt for 
 context = ["docs/cli.md"]          # files under the root, sent with the task
 params = { criteria = "The acceptance criteria" }      # the tool's arguments (default: task)
 preload = [{ tool = "bash", command = "git diff" }]  # calls made before its first turn
+template = "templates/explore.md"  # or: its starting history from a file (see below)
 permissions = { deny = ["bash"] }  # default: the caller's rules
 max_turns = 20                     # default: no limit
 timeout = 1800                     # seconds per call (default: the caller's tool_timeout)
@@ -179,6 +180,47 @@ A parameter maps its name to a description (a required string), or to a table wi
 makes one call per item of the one array parameter the call names (none when it is
 empty or not given). A preload naming an unknown parameter is an error when the config
 loads.
+
+### Templates
+
+`template` names a Markdown file (relative to the config file's directory) written as the
+message history the child starts with. It replaces `params`, `preload` and `context`:
+
+```markdown
+---
+system = "You review changes. The diff and files are already loaded."
+[params]
+criteria = "The numbered acceptance criteria"
+files = { description = "Files the change touched", type = "array", optional = true }
+---
+## user
+
+Review the uncommitted change in {{coreloop:root}} against:
+
+{{criteria}}
+
+## assistant
+
+- skill: py-review
+- bash: git diff
+- read: { path = "{{files}}", each = true, optional = true }
+
+## user
+
+The diff and the touched files are above. Give your verdict.
+```
+
+The frontmatter, between `---` lines, is TOML: `params` (as in a table) and `system`
+(used when the table sets none). Each `## user` or `## assistant` heading starts a
+message; text before the first heading is a user message. In an assistant section, each
+`- TOOL: ARGS` line is a call the harness makes, as `preload` does: `ARGS` is a TOML
+inline table (with `each` and `optional`) or a bare string for the tool's one required
+argument. Calls in one section share one assistant message; their results follow it, and
+the next message comes after them. Other text in an assistant section is fixed assistant
+text. Placeholders: `{{name}}` for a parameter, `{{env:VAR}}` and `{{coreloop:name}}`
+(`root`, `model`, `version`, `home`, `tools`, `package_dir`). The file is read again at
+each call. A template that uses an unknown parameter, or never uses one of its
+parameters (`task` when it has none), is an error when the config loads.
 
 ### Subagents for one profile
 

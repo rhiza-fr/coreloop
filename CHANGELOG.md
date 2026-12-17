@@ -22,6 +22,11 @@
 - **Subagent parameters.** `params` in a `[config.agents.<name>]` table gives its tool
   named arguments (strings or string arrays, optionally optional) instead of one `task`;
   `preload` calls fill them with `{{name}}`, and `each = true` makes one call per item.
+- **Subagent templates.** `template` in a `[config.agents.<name>]` table names a Markdown
+  file written as the subagent's starting history: `## user` and `## assistant`
+  sections, tool calls as `- TOOL: ARGS` lines that the harness runs, parameters in TOML
+  frontmatter. Prepared calls can now sit anywhere in a starting history, not only at
+  its end.
 - **`/tools add` and `/tools remove`** change the session's tools without restarting
   (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
   removes the tools skills added during the conversation and keeps the profile's and the

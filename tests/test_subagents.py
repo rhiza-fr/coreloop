@@ -777,3 +777,115 @@ async def test_code_mode_scripts_can_call_subagent(monkeypatch, tmp_path):
     await parent.ask("go")
     (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
     assert (tool_msg.content or "").strip() == "x is 3"
+
+
+# -- templates -----------------------------------------------------------------------
+
+_TEMPLATE = """---
+system = "You review."
+[params]
+criteria = "The acceptance criteria"
+files = { description = "Files touched", type = "array" }
+---
+Review against: {{criteria}}
+Root: {{coreloop:root}} {{env:CL_TPL_TEST}}
+
+## assistant
+
+- read: {{coreloop:root}}/{{files}}
+- read: { path = "{{files}}", each = true }
+- read: { path = "missing.md", optional = true }
+
+## user
+
+Give your verdict.
+"""
+
+
+def test_parse_template_reads_frontmatter_messages_and_calls(tmp_path):
+    from coreloop.templates import BARE, parse_template
+
+    path = tmp_path / "t.md"
+    path.write_text(_TEMPLATE, encoding="utf-8")
+    tpl = parse_template(path)
+    assert tpl.meta["system"] == "You review." and set(tpl.meta["params"]) == {"criteria", "files"}
+    assert [e.role for e in tpl.entries] == ["user", "assistant", "user"]
+    assert tpl.entries[0].text.startswith("Review against: {{criteria}}")
+    assert tpl.entries[1].text == ""
+    assert tpl.entries[1].calls == [
+        {"tool": "read", BARE: "{{coreloop:root}}/{{files}}"},
+        {"tool": "read", "path": "{{files}}", "each": True},
+        {"tool": "read", "path": "missing.md", "optional": True},
+    ]
+    path.write_text("---\nfoo = 1\n---\nhi", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown frontmatter keys foo"):
+        parse_template(path)
+
+
+@pytest.mark.asyncio
+async def test_config_agent_template_is_its_starting_history(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    monkeypatch.setenv("CL_TPL_TEST", "from-env")
+    (tmp_path / "t.md").write_text(
+        _TEMPLATE.replace("{{coreloop:root}}/{{files}}", "a.py"), "utf-8"
+    )
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text(f"# {name}", encoding="utf-8")
+    requests: list[list[Message]] = []
+    args = {"criteria": "1. works", "files": ["a.py", "b.py"]}
+
+    def reply(messages: list[Message]) -> Message:
+        if messages[-1].content == "go":
+            return _call("review", json.dumps(args), call_id="call_r")
+        if messages[0].content == "go":
+            return _text("parent done")
+        requests.append(list(messages))
+        return _text("APPROVE")
+
+    _fake_llm(monkeypatch, reply)
+    spec = {"description": "Review", "tools": ["read"], "template": str(tmp_path / "t.md")}
+    (tool,) = build_tools(["review"], tmp_path, _profile(review=spec))
+    assert tool.parameters["required"] == ["criteria", "files"]
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=[tool])
+    await parent.ask("go")
+
+    (child,) = requests  # one LLM call: the template's calls are not turns
+    assert [m.role for m in child] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "tool",
+        "user",
+    ]
+    assert (child[0].content or "").startswith("You review.")
+    root = str(tmp_path.resolve())
+    assert child[1].content == f"Review against: 1. works\nRoot: {root} from-env"
+    calls = [json.loads(c.function.arguments) for c in child[2].tool_calls or []]
+    assert calls == [{"path": "a.py"}, {"path": "a.py"}, {"path": "b.py"}]  # optional dropped
+    assert [m.content for m in child[3:6]] == ["# a.py", "# a.py", "# b.py"]
+    assert child[6].content == "Give your verdict."
+
+
+def test_check_spec_rejects_a_bad_template(tmp_path):
+    from coreloop.subagents import check_spec
+
+    path = tmp_path / "t.md"
+
+    def check(body: str, **extra: Any) -> None:
+        path.write_text(body, encoding="utf-8")
+        check_spec("a", {"description": "d", "template": str(path), **extra})
+
+    check("Do {{task}}")
+    with pytest.raises(ValueError, match="template replaces preload"):
+        check("Do {{task}}", preload=[])
+    with pytest.raises(ValueError, match="template never uses task"):
+        check("Do it")
+    with pytest.raises(ValueError, match="template uses unknown x"):
+        check("Do {{task}} {{x}}")
+    with pytest.raises(ValueError, match="preload calls bash, not in tools"):
+        check("{{task}}\n## assistant\n- bash: ls", tools=["read"])
+    with pytest.raises(ValueError, match="template:"):
+        check_spec("a", {"description": "d", "template": str(tmp_path / "none.md")})

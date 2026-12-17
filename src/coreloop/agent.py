@@ -509,9 +509,10 @@ class Agent:
         turn boundaries, and a final ``RunEnd`` with the end reason and usage
         (also kept as ``last_run``). Events also go to ``trace`` if set.
 
-        When *messages* ends with a prepared assistant message (``meta["prepared"]``,
-        tool calls the harness wrote, such as a subagent's ``preload``), its calls run
-        first, with the tool hooks, at turn 0 and with ``prepared=True`` on their
+        Prepared assistant messages in *messages* (``meta["prepared"]``, tool calls
+        the harness wrote, such as a subagent's ``preload`` or template) whose calls
+        have no results yet run first, in order, each followed by its results, with
+        the tool hooks, at turn 0 and with ``prepared=True`` on their
         events; a failed call whose id is in ``meta["optional"]`` is dropped with its
         result.
         """
@@ -859,22 +860,39 @@ class Agent:
         return self._llm_last_chunk
 
     async def _run_prepared(self) -> AsyncIterator[Event]:
-        """Run the calls of a history that ends with a prepared assistant message."""
-        at = len(self._messages) - 1
-        last = self._messages[at] if at >= 0 else None
-        if last is None or last.role != "assistant" or not last.tool_calls:
-            return
-        if not last.meta.get("prepared"):
-            return
-        async for ev in self._run_tools(last.tool_calls, prepared=True):
-            yield ev
+        """Run the calls of prepared assistant messages that have no results yet, in
+        order, putting each one's results right after it."""
+        i = 0
+        while i < len(self._messages):
+            msg = self._messages[i]
+            i += 1
+            if msg.role != "assistant" or not msg.tool_calls or not msg.meta.get("prepared"):
+                continue
+            if i < len(self._messages) and self._messages[i].role == "tool":
+                continue  # already answered
+            rest = self._messages[i:]
+            del self._messages[i:]
+            try:
+                async for ev in self._run_tools(msg.tool_calls, prepared=True):
+                    yield ev
+                self._drop_failed_optional(i - 1)
+            finally:
+                i = len(self._messages)
+                self._messages.extend(rest)
+
+    def _drop_failed_optional(self, at: int) -> None:
+        """Drop the failed optional calls (``meta["optional"]``) of the prepared message
+        at *at*, which ends the history, and their results."""
+        last = self._messages[at]
         optional = set(last.meta.get("optional", ()))
         results = self._messages[at + 1 :]
         failed = {m.tool_call_id for m in results if m.is_error and m.tool_call_id in optional}
         if not failed:
             return
-        kept = [tc for tc in last.tool_calls if tc.id not in failed]
-        head = [last.model_copy(update={"tool_calls": kept})] if kept else []
+        kept = [tc for tc in last.tool_calls or [] if tc.id not in failed]
+        head = (
+            [last.model_copy(update={"tool_calls": kept or None})] if kept or last.content else []
+        )
         self._messages[at:] = head + [m for m in results if m.tool_call_id not in failed]
 
     async def _run_tools(
