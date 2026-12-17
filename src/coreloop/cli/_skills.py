@@ -401,9 +401,10 @@ class SelfFiles(AgentHooks):
         except (TypeError, ValueError) as exc:
             return put_back(f"{exc}.")
         profiles._load_config.cache_clear()
+        if agents:
+            return f"{result}\nThe config is valid.{agents}"
         return (
-            f"{result}\nThe config is valid. It applies from the next start, or now with "
-            f"/profile.{agents}"
+            f"{result}\nThe config is valid. It applies from the next start, or now with /profile."
         )
 
     def _profile(self) -> dict[str, Any] | None:
@@ -450,7 +451,10 @@ class SelfFiles(AgentHooks):
             return ""
         added = [n for n in changed if n in new]
         removed = [n for n in changed if n not in new]
-        note = f" Subagent tools for this session: {', '.join(added)}." if added else ""
+        note = ""
+        if added:
+            names = ", ".join(added)
+            note = f" Subagent tools ready in this session: {names}; call it now like any tool."
         if removed:
             note += f" Removed: {', '.join(removed)}."
         return note + (

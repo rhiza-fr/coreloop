@@ -233,6 +233,8 @@ async def test_self_config_edits_reload_subagent_tools(home: Path, tmp_path: Pat
     out = await s.call("write", path=str(config), content=base + table)
     assert not out.is_error and "auditor" in out.content, out
     assert s.agent.tools["auditor"].description == "Audit things"
+    # A model told the change "applies from the next start" built the agent by hand.
+    assert "call it now" in out.content and "next start" not in out.content, out.content
 
     out = await s.call("edit", path=str(config), old_text="Audit things", new_text="Audit more")
     assert "auditor" in out.content and s.agent.tools["auditor"].description == "Audit more"

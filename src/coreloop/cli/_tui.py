@@ -20,6 +20,7 @@ import re
 import textwrap
 import time
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -79,6 +80,17 @@ if TYPE_CHECKING:
 STYLE = Style.from_dict(_STYLE)
 
 
+@dataclass
+class SubRun:
+    """A running subagent, for its row in the live area."""
+
+    name: str
+    depth: int
+    started: float
+    calls: int = 0
+    last: ToolCall | None = None
+
+
 class ReplUI:
     """The interactive REPL session in a terminal. ``await ReplUI(repl).run()``."""
 
@@ -103,6 +115,13 @@ class ReplUI:
         self._tools: dict[str, tuple[ToolCall, float]] = {}
         # Subagents' running calls: (call, start time, depth), and who is who.
         self._sub_tools: dict[str, tuple[ToolCall, float, int]] = {}
+        self._sub_shown = ""  # the run id of the subagent whose lines were printed last
+        # Summary view: running subagents by run id, and per top-level call the finished
+        # calls of its subagents (shown with Ctrl+O) and a stats line.
+        self._sub_runs: dict[str, SubRun] = {}
+        self._sub_top: dict[str, str] = {}  # a subagent's run or call id -> top-level call id
+        self._sub_log: dict[str, list[tuple[ToolCall, Message, float, int]]] = {}
+        self._sub_stats: dict[str, str] = {}
         self.subagents = Subagents()
         self._stream = Message(role="assistant")
         self._stream_started = 0.0
@@ -433,7 +452,13 @@ class ReplUI:
         target = f" {short_path(request.path)}" if request.path else ""
         by = f" (for {name})" if (name := self.subagents.owner(request.call)) else ""
         choices = [("y", "yes"), ("a", "always, this session"), ("n", "no")]
-        answer = await self.ask(f"Allow {request.tool}{target}{by}?", choices, reply=True)
+        question = f"Allow {request.tool}{target}{by}?"
+        answer = await self.ask(question, choices, reply=True)
+        # The card goes away: keep the question and its answer under the preview.
+        said = dict(choices).get(answer.key, f"no: {answer.text}") if answer else "cancelled"
+        record = Text(f"? {question} ", style=WARN)
+        record.append(said, style=DIM)
+        self.print(record)
         if answer is None:
             return Decision(False)
         if answer.key == "reply":
@@ -679,6 +704,7 @@ class ReplUI:
             self.running = False
             self._tools.clear()
             self._sub_tools.clear()
+            self._sub_runs.clear()
             self._stream = Message(role="assistant")
             self._run_task = None
             self.repl.save_turn(self.print)
@@ -762,13 +788,12 @@ class ReplUI:
         """A subagent's event (through the trace sink): its task, then its tool calls,
         indented by depth under the call that started it."""
         self.subagents.track(ev)
+        if self.repl.subagent_view != "calls":
+            self._on_subagent_summary(ev)
+            return
         pad = 2 * ev.depth
         if isinstance(ev, RunStart):
-            head = Text(no_wrap=True, overflow="ellipsis")
-            head.append(" " * (pad - 2) + "\u25b8 ", style=ACCENT)
-            head.append(self.subagents.name(ev), style="bold")
-            head.append(f" {self.subagents.task(ev)}", style=DIM)
-            self.print(Group(head))  # Console.print wraps a bare Text despite no_wrap
+            self._sub_heading(ev, f" {self.subagents.task(ev)}")
         elif isinstance(ev, ToolStart):
             self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
             self.app.invalidate()
@@ -783,18 +808,74 @@ class ReplUI:
                 )
                 return Padding(shown, (0, 0, 0, pad))
 
+            if ev.run_id != self._sub_shown:  # another subagent printed since: name this one
+                self._sub_heading(ev, "")
             self.print(item)
         elif isinstance(ev, RunEnd) and ev.reason != "done":
             note = f"{self.subagents.name(ev)} ended: {ev.reason}"
             self.print(Text(" " * pad + note, style=WARN))
 
+    def _on_subagent_summary(self, ev: Event) -> None:
+        """The summary view: a running subagent is a row in the live area; its finished
+        calls wait under the top-level call that started it, for Ctrl+O."""
+        if isinstance(ev, RunStart):
+            parent = ev.parent_call_id or ""
+            self._sub_top[ev.run_id] = self._sub_top.get(parent, parent)
+            self._sub_runs[ev.run_id] = SubRun(self.subagents.name(ev), ev.depth, time.monotonic())
+        elif isinstance(ev, ToolStart):
+            self._sub_top[ev.call.id] = self._sub_top.get(ev.run_id, "")
+            self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
+            if (run := self._sub_runs.get(ev.run_id)) is not None:
+                run.calls += 1
+                run.last = ev.call
+        elif isinstance(ev, ToolEnd):
+            call, started, _ = self._sub_tools.pop(ev.call.id, (ev.call, time.monotonic(), 0))
+            log = self._sub_log.setdefault(self._sub_top.get(ev.call.id, ""), [])
+            log.append((call, ev.result, time.monotonic() - started, ev.depth))
+        elif isinstance(ev, RunEnd):
+            run = self._sub_runs.pop(ev.run_id, None)
+            if run is not None and ev.depth == 1:
+                parts = [f"{run.calls} call{'' if run.calls == 1 else 's'}"]
+                parts.append(f"{time.monotonic() - run.started:.0f}s")
+                if ev.usage and ev.usage.total_tokens:
+                    parts.append(f"{fmt_tokens(ev.usage.total_tokens)} tok")
+                self._sub_stats[self._sub_top.get(ev.run_id, "")] = " \u00b7 ".join(parts)
+            if ev.reason != "done":
+                note = f"{self.subagents.name(ev)} ended: {ev.reason}"
+                self.print(Text(" " * 2 * ev.depth + note, style=WARN))
+        self.app.invalidate()
+
+    def _sub_heading(self, ev: Event, task: str) -> None:
+        """A subagent's name (and *task*), above the lines it prints next."""
+        self._sub_shown = ev.run_id
+        head = Text(no_wrap=True, overflow="ellipsis")
+        head.append(" " * (2 * ev.depth - 2) + "\u25b8 ", style=ACCENT)
+        head.append(self.subagents.name(ev), style="bold")
+        head.append(task, style=DIM)
+        self.print(Group(head))  # Console.print wraps a bare Text despite no_wrap
+
     def _commit_tool(self, call: ToolCall, result: Message, seconds: float) -> None:
         preview = self.repl.preview_chars
-        self.print(
-            lambda: tool_item(
+        stats = self._sub_stats.pop(call.id, "")
+        log = self._sub_log.pop(call.id, [])
+
+        def item() -> RenderableType:
+            shown = tool_item(
                 call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
             )
-        )
+            if not stats and not log:
+                return shown
+            parts: list[RenderableType] = [shown]
+            if stats:
+                hint = ", ctrl+o to show" if log and not self.expanded else ""
+                parts.append(Text(f"    \u21b3 {stats}{hint}", style=DIM))
+            if self.expanded:
+                for c, r, s, depth in log:
+                    sub = tool_item(c, r, expanded=True, preview_chars=preview, seconds=s)
+                    parts.append(Padding(sub, (0, 0, 0, 2 * depth)))
+            return Group(*parts)
+
+        self.print(item)
         chars, window = len(result.content or ""), self.agent.served_context_window
         if window and chars / 4 >= window / 10:
             self.print(Text(f"  \u21b3 large result: {chars:,} chars", style=WARN))

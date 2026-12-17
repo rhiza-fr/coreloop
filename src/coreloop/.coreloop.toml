@@ -153,3 +153,6 @@ fullscreen           = false
 autosave             = true
 # After a run that used tools, show a recap above the editor (local endpoints only).
 auto_recap           = true
+# Subagents: "summary" shows a live row per running subagent and its calls on Ctrl+O;
+# "calls" prints every call they make.
+subagents            = "summary"

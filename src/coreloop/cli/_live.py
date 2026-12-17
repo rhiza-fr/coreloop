@@ -17,6 +17,7 @@ from ._run import fmt_tokens
 from ._theme import DIM, THINK
 
 if TYPE_CHECKING:
+    from ..types import ToolCall
     from ._tui import ReplUI
 
 SPINNER = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
@@ -32,13 +33,21 @@ def live_area(ui: ReplUI) -> StyleAndTextTuples:
         out.extend(_live_stream(ui, width, max_lines))
         now = time.monotonic()
         for call, started in ui._tools.values():
-            out.append(("class:live.tool", f"  \u25cc {call.function.name}"))
-            out.append(("class:live.dim", f"({args_summary(call.function.arguments, 70)})"))
-            out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
-        for call, started, depth in ui._sub_tools.values():
-            out.append(("class:live.tool", f"{'  ' * (depth + 1)}\u25cc {call.function.name}"))
-            out.append(("class:live.dim", f"({args_summary(call.function.arguments, 60)})"))
-            out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
+            out += _running_tool("  ", call, now - started, width, 70)
+        if ui.repl.subagent_view == "calls":
+            for call, started, depth in ui._sub_tools.values():
+                out += _running_tool("  " * (depth + 1), call, now - started, width, 60)
+        for run in ui._sub_runs.values() if ui.repl.subagent_view != "calls" else ():
+            calls = f"{run.calls} call{'' if run.calls == 1 else 's'}"
+            head = f"{'  ' * (run.depth + 1)}\u25b8 {run.name}"
+            info = f" \u00b7 {calls} \u00b7 {now - run.started:.0f}s"
+            out += [("class:live.tool", head), ("class:live.dim", info)]
+            if run.last is not None:
+                name = run.last.function.name
+                room = max(10, width - len(head) - len(info) - len(name) - 6)
+                args = args_summary(run.last.function.arguments, min(60, room))
+                out.append(("class:live.dim", f" \u00b7 {name}({args})"))
+            out.append(("", "\n"))
         frame = SPINNER[int(now * 10) % len(SPINNER)]
         out.append(("class:live.spinner", f"{frame} "))
         phase = "running tools" if ui._tools else "thinking" if _is_thinking(ui) else "working"
@@ -72,6 +81,20 @@ def live_area(ui: ReplUI) -> StyleAndTextTuples:
         style, text = out[-1][:2]
         out[-1] = (style, text[:-1])
     return out
+
+
+def _running_tool(
+    indent: str, call: ToolCall, seconds: float, width: int, most: int
+) -> StyleAndTextTuples:
+    """One line for a running call: arguments cut to *most* characters, and shorter
+    if needed so the line fits *width*."""
+    head, tail = f"{indent}\u25cc {call.function.name}", f"  {seconds:.0f}s\n"
+    room = max(10, min(most, width - len(head) - len(tail) - 1))
+    return [
+        ("class:live.tool", head),
+        ("class:live.dim", f"({args_summary(call.function.arguments, room)})"),
+        ("class:live.dim", tail),
+    ]
 
 
 def _is_thinking(ui: ReplUI) -> bool:

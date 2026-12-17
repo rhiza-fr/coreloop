@@ -12,6 +12,7 @@ To add one: write what the user does and sees, run it, watch it fail, then fix t
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -205,6 +206,70 @@ async def delegates(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[
     yield ToolEnd(run_id="r", call=call, result=found)
     yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
     yield end()
+
+
+async def delegates_in_parallel(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Two subagents, alpha and beta, run at once: their tool calls finish in turn,
+    and alpha's last call, with long arguments, runs until a step sets agent.released."""
+
+    def sub(cid: str, name: str) -> ToolCall:
+        args = json.dumps({"name": name, "task": f"task {name} " + "and more " * 10})
+        return ToolCall(id=cid, function=FunctionCall(name="subagent", arguments=args))
+
+    a, b = sub("pa", "alpha"), sub("pb", "beta")
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[a, b]))
+    yield ToolStart(run_id="r", call=a)
+    yield ToolStart(run_id="r", call=b)
+    assert agent.trace is not None
+    agent.trace(RunStart(run_id="sa", depth=1, model="m1", parent_call_id="pa"))
+    agent.trace(RunStart(run_id="sb", depth=1, model="m1", parent_call_id="pb"))
+    for run, n in (("sa", 1), ("sb", 2), ("sa", 3)):
+        inner = _call(n)
+        agent.trace(ToolStart(run_id=run, depth=1, call=inner))
+        result = Message(role="tool", name="read", content=f"body {n}")
+        agent.trace(ToolEnd(run_id=run, depth=1, call=inner, result=result))
+    long = json.dumps({"command": "x" * 300})
+    slow = ToolCall(id="slow", function=FunctionCall(name="bash", arguments=long))
+    agent.trace(ToolStart(run_id="sa", depth=1, call=slow))
+    while not getattr(agent, "released", False):
+        await asyncio.sleep(0.02)
+    done = Message(role="tool", name="bash", content="ok")
+    agent.trace(ToolEnd(run_id="sa", depth=1, call=slow, result=done))
+    for run, call in (("sa", a), ("sb", b)):
+        agent.trace(RunEnd(run_id=run, depth=1, reason="done", usage=Usage()))
+        yield ToolEnd(run_id="r", call=call, result=Message(role="tool", content="ok"))
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
+    yield end()
+
+
+def owner_before(s: Any, line: str) -> str:
+    """The name of the last subagent heading above *line*."""
+    screen = s.screen()
+    heads = re.findall(r"\u25b8 (\w+)", screen[: screen.index(line)])
+    return heads[-1] if heads else ""
+
+
+def calls_view(mp: pytest.MonkeyPatch, root: Path) -> None:
+    """[config.ui.core] subagents = "calls": every subagent call in the transcript."""
+    from coreloop import profiles
+
+    config = Path(os.environ["CORELOOP_CONFIG"])
+    text, n = re.subn(
+        r'subagents\s*=\s*"summary"', 'subagents = "calls"', config.read_text("utf-8")
+    )
+    assert n == 1
+    config.write_text(text, encoding="utf-8")
+    profiles._load_config.cache_clear()
+
+
+def release(s: Any) -> bool:
+    s.agent.released = True
+    return True
+
+
+def live_fits(s: Any) -> bool:
+    width = s.tui._width()
+    return all(len(line) <= width for line in live(s).splitlines())
 
 
 def card(s: Any) -> str:
@@ -1395,6 +1460,7 @@ SCENARIOS = [
             See("all done"),
         ],
         script=delegates,
+        setup=calls_view,
     ),
     Scenario(
         "piped: a subagent's tool calls are printed indented",
@@ -1410,11 +1476,60 @@ SCENARIOS = [
             "go" + ENTER,
             Check("the card names the subagent", lambda s: "(for explore)" in card(s)),
             "y",
-            See("the notes body"),
+            See("notes are in f7"),
+            See("Allow read (for explore)? yes"),
             See("all done"),
         ],
         script=delegates,
         setup=asks_permission,
+    ),
+    Scenario(
+        "parallel subagents: each tool call shows under its own subagent's name",
+        (),
+        [
+            "go" + ENTER,
+            See("body 3"),
+            Check("a running call fits the width", live_fits),
+            Check("release", release),
+            See("all done"),
+            Check("f1 under alpha", lambda s: owner_before(s, "read(path=f1)") == "alpha"),
+            Check("f2 under beta", lambda s: owner_before(s, "read(path=f2)") == "beta"),
+            Check("f3 under alpha", lambda s: owner_before(s, "read(path=f3)") == "alpha"),
+        ],
+        script=delegates_in_parallel,
+        setup=calls_view,
+    ),
+    Scenario(
+        "by default a running subagent is one live row: its name, calls so far and last call",
+        (),
+        [
+            "go" + ENTER,
+            Check("alpha's row", lambda s: re.search(r"alpha . 3 calls . \d+s . bash\(", live(s))),
+            Check("beta's row", lambda s: re.search(r"beta . 1 call . \d+s . read\(", live(s))),
+            Check("rows fit the width", live_fits),
+            Hidden("body 1"),
+            Check("release", release),
+            See("all done"),
+            Hidden("read(path=f1)"),
+            See("3 calls"),
+            See("1 call"),
+        ],
+        script=delegates_in_parallel,
+    ),
+    Scenario(
+        "ctrl+o shows the calls of a finished subagent under its result",
+        ("Ctrl+O / Ctrl+T",),
+        [
+            "go" + ENTER,
+            Check("release", release),
+            See("all done"),
+            Hidden("read(path=f1)"),
+            CTRL_O,
+            See("read(path=f1)"),
+            See("body 3"),
+        ],
+        script=delegates_in_parallel,
+        modes=("fullscreen",),
     ),
 ]
 

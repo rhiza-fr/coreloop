@@ -739,6 +739,8 @@ class _Repl:
         self.ui_commands: dict[str, Command] = {}
         self.ui: Any = None  # the terminal UI (_tui.ReplUI) when there is one
         self.preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
+        # "summary": a live row per running subagent; "calls": all their calls printed.
+        self.subagent_view = str(get_config("ui.core.subagents", profile, "summary"))
         self.autosave = bool(get_config("ui.core.autosave", profile, True))
         # The file save_session() writes: the resumed or named one, else a new one.
         self.session_path: Path | None = None
@@ -1022,6 +1024,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         repl.profile_name = arg
         repl.profile = raw
         repl.preview_chars = int(get_config("ui.core.tool_result_preview", raw, 300))
+        repl.subagent_view = str(get_config("ui.core.subagents", raw, "summary"))
         tools = ", ".join(agent.tools) or "none"
         return f"Profile changed to {arg}: {cfg.model} at {cfg.base_url}, tools: {tools}"
 
