@@ -1,7 +1,7 @@
 """Context templates: Markdown files that give an agent the message history it starts with.
 
 A template is written as that history. Optional TOML frontmatter between ``---`` lines
-holds ``params`` (as in a ``[config.agents]`` table) and ``system``; the body is one
+holds ``params`` (the subagent tool's arguments) and ``system``; the body is one
 ``## user`` or ``## assistant`` heading per message::
 
     ---
@@ -56,7 +56,7 @@ CALL_KEYS = frozenset({"tool", "optional", "each"})  # a call's other keys are i
 @dataclass
 class Entry:
     """One message of a template: its role, its text and (assistant only) its calls,
-    each a dict like a ``preload`` entry: ``tool``, ``each``, ``optional`` and the
+    each a dict: ``tool``, ``each``, ``optional`` and the
     arguments (``BARE`` for a bare string)."""
 
     role: str
@@ -71,9 +71,11 @@ class Template:
     entries: list[Entry]
 
 
-def parse_template(path: Path) -> Template:
-    """Read and parse a template; raises ``ValueError`` (or ``OSError``) for a bad one."""
-    text = path.read_text(encoding="utf-8")
+def parse_template(path: Path, text: str | None = None) -> Template:
+    """Read and parse a template, or parse *text* (then *path* only names it in errors);
+    raises ``ValueError`` (or ``OSError``) for a bad one."""
+    if text is None:
+        text = path.read_text(encoding="utf-8")
     meta: dict[str, Any] = {}
     if m := _FRONTMATTER.match(text):
         try:

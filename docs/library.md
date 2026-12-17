@@ -361,7 +361,7 @@ message stored in history (after `on_after_llm`), so `run()` yields hook replace
 the run's summed `usage`, and `error`. `step()` emits the turn events only.
 
 A history that ends with an assistant message whose `meta["prepared"]` is true holds tool
-calls the harness wrote, not the model (a subagent's `preload`): `events()` runs them
+calls the harness wrote, not the model (a subagent's template): `events()` runs them
 first, through the tool hooks, before the first turn. Their `ToolStart`/`ToolEnd` have
 `turn=0` and `prepared=True`. A failed call whose id is in `meta["optional"]` is removed
 from the history together with its result.

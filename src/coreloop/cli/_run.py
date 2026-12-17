@@ -564,11 +564,9 @@ def agents_report(agent: Agent, profile: dict[str, Any] | None) -> str:
                     value = ",".join(map(str, value))
                 elif isinstance(value, dict):
                     value = json.dumps(value)
+                elif key == "template" and "\n" in str(value):
+                    value = "inline"
                 parts.append(f"{key}={value}")
-        if spec.get("params"):
-            parts.append("params=" + ",".join(spec["params"]))
-        if spec.get("preload"):
-            parts.append("preload=" + ",".join(str(c.get("tool")) for c in spec["preload"]))
         if spec.get("system"):
             parts.append("system=set")
         return [f"    {'  '.join(parts)}"] if parts else []

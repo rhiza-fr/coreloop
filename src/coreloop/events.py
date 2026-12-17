@@ -61,7 +61,7 @@ class LLMEnd(_Event):
 
 class ToolStart(_Event):
     """A tool call is about to run (before on_before_tool). *prepared* marks a call
-    the harness made before the first turn (a subagent's ``preload``), not the model."""
+    the harness made before the first turn (a subagent's template), not the model."""
 
     kind: Literal["tool_start"] = "tool_start"
     call: ToolCall

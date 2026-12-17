@@ -14,19 +14,15 @@
   at most `[config.tool.subagent] max_parallel` (4) at once. `core` shows a subagent's
   work indented under the call, and its permission cards name it; under `/self` a changed
   table takes effect at once. See docs/tools.md#subagents.
-- **Preloaded subagent calls.** `preload` in a `[config.agents.<name>]` table lists tool
-  calls (a skill, `git diff`, a file) the harness makes before the subagent's first turn,
-  so it starts with that context instead of spending turns fetching it. They run through
-  the child's hooks and show in traces as `prepared`. A history ending in an assistant
-  message with `meta["prepared"]` does the same in the library.
-- **Subagent parameters.** `params` in a `[config.agents.<name>]` table gives its tool
-  named arguments (strings or string arrays, optionally optional) instead of one `task`;
-  `preload` calls fill them with `{{name}}`, and `each = true` makes one call per item.
-- **Subagent templates.** `template` in a `[config.agents.<name>]` table names a Markdown
-  file written as the subagent's starting history: `## user` and `## assistant`
-  sections, tool calls as `- TOOL: ARGS` lines that the harness runs, parameters in TOML
-  frontmatter. Prepared calls can now sit anywhere in a starting history, not only at
-  its end.
+- **Subagent templates.** `template` in a `[config.agents.<name>]` table is the
+  subagent's starting history, inline or in a Markdown file: `## user` and
+  `## assistant` sections, and tool calls as `- TOOL: ARGS` lines (a skill, `git diff`, a
+  file) that the harness runs before the first turn, so the subagent starts with that
+  context instead of spending turns fetching it. The calls run through the child's hooks
+  and show in traces as `prepared`. TOML frontmatter gives the tool named arguments
+  (strings or string arrays, optionally optional) instead of one `task`; `{{name}}`
+  fills them and `each = true` makes one call per item. In the library, prepared
+  assistant messages (`meta["prepared"]`) can sit anywhere in a starting history.
 - **Template skills.** A skill with `## assistant` call lines runs them when you type its
   `/command`: the model gets the skill, the calls' results and the next `## user`
   section in one request. `{{args}}` is the command's text. A project's template skill

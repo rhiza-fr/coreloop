@@ -9,9 +9,7 @@ fresh agent built from the table at each call::
     tools = ["read", "ls", "grep"]     # default: the profile's tools, else the caller's
     system = "..."                     # default: the profile's, else one for the tools
     context = ["docs/cli.md"]          # files under the root, sent before the task
-    params = { criteria = "The acceptance criteria" }      # the tool's arguments (default: task)
-    preload = [{ tool = "bash", command = "git diff" }]  # calls made before its first turn
-    template = "templates/review.md"   # or: its starting history from a file (templates.py)
+    template = "templates/review.md"   # or: its starting history, a file or the text (templates.py)
     permissions = { deny = ["bash"] }  # default: the caller's rules
     max_turns = 20
     timeout = 1800                     # seconds per call (default: the caller's tool_timeout)
@@ -33,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 from .hooks import AgentHooks, MaxTurnsHook
 from .permissions import Permissions
 from .profiles import config_path, get_config, profile_names
-from .templates import PLACEHOLDER, Template, parse_template, prepared_message, refs, render
+from .templates import PLACEHOLDER, Template, parse_template, refs, render
 from .tool_registry import RunContext, ToolInfo
 from .tools.skill import placeholders
 from .types import Message, ToolResult
@@ -48,8 +46,6 @@ KEYS = frozenset(
         "tools",
         "system",
         "context",
-        "params",
-        "preload",
         "template",
         "permissions",
         "max_turns",
@@ -80,56 +76,48 @@ def check_spec(name: str, spec: Any) -> dict[str, Any]:
         raise ValueError(f"config.agents.{name}: unknown keys {', '.join(unknown)}")
     if not isinstance(spec.get("description"), str) or not spec["description"].strip():
         raise ValueError(f"config.agents.{name} needs a description")
-    texts: list[str] = []
-    if "template" in spec:
-        if clash := sorted(spec.keys() & {"params", "preload", "context"}):
-            raise ValueError(f"config.agents.{name}: template replaces {', '.join(clash)}")
-        try:
-            tpl = _template(spec)
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"config.agents.{name}: template: {exc}") from exc
-        spec = {**spec, "params": tpl.meta.get("params", {})}
-        preload = [c for e in tpl.entries for c in e.calls]
-        texts = [e.text for e in tpl.entries]
-    else:
-        preload = spec.get("preload", [])
-    if not isinstance(preload, list) or not all(
-        isinstance(c, dict) and isinstance(c.get("tool"), str) for c in preload
-    ):
-        raise ValueError(f"config.agents.{name}: preload must be a list of tables with a tool")
+    if "template" not in spec:
+        return spec
+    if "context" in spec:
+        raise ValueError(f"config.agents.{name}: template replaces context")
+    try:
+        tpl = _template(spec)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"config.agents.{name}: template: {exc}") from exc
+    spec = {**spec, "params": tpl.meta.get("params", {})}
+    calls = [c for e in tpl.entries for c in e.calls]
     tools = spec.get("tools")
     if isinstance(tools, list) and (
-        missing := sorted({c["tool"] for c in preload} - {str(t) for t in tools})
+        missing := sorted({c["tool"] for c in calls} - {str(t) for t in tools})
     ):
-        raise ValueError(f"config.agents.{name}: preload calls {', '.join(missing)}, not in tools")
+        raise ValueError(f"config.agents.{name}: template calls {', '.join(missing)}, not in tools")
     params = spec.get("params", {})
     if not isinstance(params, dict) or not all(_good_param(k, p) for k, p in params.items()):
         raise ValueError(
-            f"config.agents.{name}: params must map names to a description, or to a table "
+            f"config.agents.{name}: template params must map names to a description, or to a table "
             'with description, type ("string" or "array") and optional'
         )
     kinds = {k: _param(p)["type"] for k, p in params.items()} or {"task": "string"}
-    for call in preload:
-        named = refs(call)
-        if unknown := sorted(set(named) - kinds.keys()):
-            raise ValueError(f"config.agents.{name}: preload uses unknown {', '.join(unknown)}")
-        if call.get("each") and len({r for r in named if kinds[r] == "array"}) != 1:
+    used = {r for e in tpl.entries for r in PLACEHOLDER.findall(e.text)} | {
+        r for c in calls for r in refs(c)
+    }
+    if unknown := sorted(used - kinds.keys()):
+        raise ValueError(f"config.agents.{name}: template uses unknown {', '.join(unknown)}")
+    if unused := sorted(kinds.keys() - used):
+        raise ValueError(f"config.agents.{name}: template never uses {', '.join(unused)}")
+    for call in calls:
+        if call.get("each") and len({r for r in refs(call) if kinds[r] == "array"}) != 1:
             raise ValueError(
-                f"config.agents.{name}: a preload call with each needs one array parameter"
+                f"config.agents.{name}: a template call with each needs one array parameter"
             )
-    if texts:
-        used = {r for t in texts for r in PLACEHOLDER.findall(t)} | {
-            r for c in preload for r in refs(c)
-        }
-        if unknown := sorted(used - kinds.keys()):
-            raise ValueError(f"config.agents.{name}: template uses unknown {', '.join(unknown)}")
-        if unused := sorted(kinds.keys() - used):
-            raise ValueError(f"config.agents.{name}: template never uses {', '.join(unused)}")
     return spec
 
 
 def _template(spec: dict[str, Any]) -> Template:
-    """The agent's template file, relative to the config file's directory."""
+    """The agent's template: the text itself when it has a line break, else a file
+    relative to the config file's directory."""
+    if "\n" in spec["template"]:
+        return parse_template(Path("template"), spec["template"])
     path = Path(spec["template"]).expanduser()
     return parse_template(path if path.is_absolute() else config_path().parent / path)
 
@@ -180,7 +168,7 @@ def make_subagent_tool(
             prepare=lambda text, caller: (
                 render(tpl.entries, values, child.tools, placeholders(child))
                 if tpl
-                else _prepare(spec, values, text, caller)
+                else [Message(role="user", content=_with_context(spec, text, caller))]
             ),
         )
 
@@ -257,15 +245,6 @@ def _render(params: dict[str, Any], values: dict[str, Any]) -> str:
             text = "\n".join(map(str, value)) if isinstance(value, list) else str(value)
             parts.append(f"{key}:\n{text}")
     return "\n\n".join(parts)
-
-
-def _prepare(
-    spec: dict[str, Any], values: dict[str, Any], text: str, parent: "Agent"
-) -> list[Message]:
-    messages = [Message(role="user", content=_with_context(spec, text, parent))]
-    if spec.get("preload") and (calls := prepared_message(spec["preload"], values)):
-        messages.append(calls)
-    return messages
 
 
 def _with_context(spec: dict[str, Any], task: str, parent: "Agent") -> str:

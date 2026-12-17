@@ -510,7 +510,7 @@ class Agent:
         (also kept as ``last_run``). Events also go to ``trace`` if set.
 
         Prepared assistant messages in *messages* (``meta["prepared"]``, tool calls
-        the harness wrote, such as a subagent's ``preload`` or template) whose calls
+        the harness wrote, such as a subagent's template) whose calls
         have no results yet run first, in order, each followed by its results, with
         the tool hooks, at turn 0 and with ``prepared=True`` on their
         events; a failed call whose id is in ``meta["optional"]`` is dropped with its

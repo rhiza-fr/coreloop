@@ -101,9 +101,7 @@ profile = "qq"                     # model, endpoint and key (default: the calle
 tools = ["read", "ls", "grep"]     # default: that profile's tools, else the caller's
 system = "..."                     # default: that profile's, else a prompt for these tools
 context = ["docs/cli.md"]          # files under the root, sent with the task
-params = { criteria = "The acceptance criteria" }      # the tool's arguments (default: task)
-preload = [{ tool = "bash", command = "git diff" }]  # calls made before its first turn
-template = "templates/explore.md"  # or: its starting history from a file (see below)
+template = "templates/explore.md"  # its starting history: a file, or the text (see below)
 permissions = { deny = ["bash"] }  # default: the caller's rules
 max_turns = 20                     # default: no limit
 timeout = 1800                     # seconds per call (default: the caller's tool_timeout)
@@ -127,64 +125,31 @@ from the table, so calls share nothing, and parallel calls run side by side. The
 A subagent may list another subagent in its `tools`, down to three levels; deeper
 calls get an error result.
 
-### Preloaded calls
+### Templates
 
-`preload` lists tool calls the harness makes for the child before its first LLM call, so
-it does not spend turns fetching context that was predictable:
+`template` sets the message history the child starts with, so it begins with context it
+would otherwise spend turns fetching. A string with a line break is the template itself;
+any other string names a Markdown file, relative to the config file's directory, read
+again at each call. A table with a `template` takes no `context`. Without a template the
+tool takes one `task` string, which becomes the child's first message.
 
 ```toml
 [config.agents.reviewer]
 description = "Review the uncommitted diff"
 tools = ["read", "grep", "bash", "skill"]
-preload = [
-  { tool = "skill", name = "py-review" },
-  { tool = "bash", command = "git status --short" },
-  { tool = "bash", command = "git diff" },
-  { tool = "read", path = "AGENTS.md", optional = true },
-]
+template = """
+{{task}}
+
+## assistant
+
+- skill: py-review
+- bash: git status --short
+- bash: git diff
+- read: { path = "AGENTS.md", optional = true }
+"""
 ```
 
-Each entry names a `tool` (one of the child's `tools` when the table lists them); its
-other keys are the call's arguments, and `{{task}}` in a string argument is replaced by
-the task (or `{{name}}` by a parameter, see below). In a `bash` call's `command` each
-value is quoted as one shell argument, since the values come from a model. The child starts with the task, then one assistant message holding all the
-calls, then their results, as if the model had made the calls itself in parallel; it can
-make them again. The calls go through the child's hooks: permissions, validation,
-timeouts and the tools' output limits apply, and in `core -p` a call that would ask is
-declined. A failed call leaves its error in place, so the model sees why; with
-`optional = true` a failed call is dropped with its result. Preloaded calls are not turns
-(`max_turns` does not count them); their events carry `prepared: true`. Say in the
-`system` prompt that the context is already there, or a small model fetches it again.
-See [design-context-templates.md](design-context-templates.md) for where this is going.
-
-### Parameters
-
-By default the tool takes one `task` string. `params` replaces it with named arguments, so
-the caller passes structured input instead of prose:
-
-```toml
-[config.agents.reviewer]
-description = "Review the uncommitted diff against the criteria"
-tools = ["read", "grep", "bash", "skill"]
-params = { request = "The user's request", criteria = "The numbered acceptance criteria", files = { description = "Files the change added or changed", type = "array", optional = true } }
-preload = [
-  { tool = "bash", command = "git diff" },
-  { tool = "read", path = "{{files}}", each = true, optional = true },
-]
-```
-
-A parameter maps its name to a description (a required string), or to a table with
-`description`, `type` (`"string"`, the default, or `"array"` of strings) and
-`optional = true`. The child's task message lists each given parameter under its name
-(an array one item per line). In `preload`, `{{name}}` fills a parameter, and `each = true`
-makes one call per item of the one array parameter the call names (none when it is
-empty or not given). A preload naming an unknown parameter is an error when the config
-loads.
-
-### Templates
-
-`template` names a Markdown file (relative to the config file's directory) written as the
-message history the child starts with. It replaces `params`, `preload` and `context`:
+The same in a file, with named parameters instead of `task`:
 
 ```markdown
 ---
@@ -210,17 +175,33 @@ Review the uncommitted change in {{coreloop:root}} against:
 The diff and the touched files are above. Give your verdict.
 ```
 
-The frontmatter, between `---` lines, is TOML: `params` (as in a table) and `system`
-(used when the table sets none). Each `## user` or `## assistant` heading starts a
-message; text before the first heading is a user message. In an assistant section, each
-`- TOOL: ARGS` line is a call the harness makes, as `preload` does: `ARGS` is a TOML
-inline table (with `each` and `optional`) or a bare string for the tool's one required
-argument. Calls in one section share one assistant message; their results follow it, and
-the next message comes after them. Other text in an assistant section is fixed assistant
-text. Placeholders: `{{name}}` for a parameter, `{{env:VAR}}` and `{{coreloop:name}}`
-(`root`, `model`, `version`, `home`, `tools`, `package_dir`). The file is read again at
-each call. A template that uses an unknown parameter, or never uses one of its
-parameters (`task` when it has none), is an error when the config loads.
+The frontmatter, between `---` lines, is TOML: `system` (used when the table sets none)
+and `params`, the tool's arguments instead of `task`. A parameter maps its name to a
+description (a required string), or to a table with `description`, `type` (`"string"`,
+the default, or `"array"` of strings) and `optional = true`.
+
+Each `## user` or `## assistant` heading starts a message; text before the first heading
+is a user message. In an assistant section, each `- TOOL: ARGS` line is a call the
+harness makes: `ARGS` is a TOML inline table of the arguments (plus `each` and
+`optional`) or a bare string for the tool's one required argument. Calls in one section
+share one assistant message, as parallel calls do; their results follow it, and the next
+message comes after them. Other text in an assistant section is fixed assistant text.
+
+Placeholders: `{{name}}` for a parameter (an array one item per line), `{{env:VAR}}` and
+`{{coreloop:name}}` (`root`, `model`, `version`, `home`, `tools`, `package_dir`). In a
+`bash` call's `command` each value is quoted as one shell argument, since the values come
+from a model. `each = true` makes one call per item of the one array parameter the call
+names (none when it is empty or not given). A template that calls a tool missing from the
+table's `tools`, uses an unknown parameter, or never uses one of its parameters (`task`
+when it has none) is an error when the config loads.
+
+The calls go through the child's hooks: permissions, validation, timeouts and the tools'
+output limits apply, and in `core -p` a call that would ask is declined. A failed call
+leaves its error in place, so the model sees why; with `optional = true` a failed call is
+dropped with its result. The child can make the calls again. Prepared calls are not turns
+(`max_turns` does not count them); their events carry `prepared: true`. Say in the
+`system` prompt that the context is already there, or a small model fetches it again.
+See [design-context-templates.md](design-context-templates.md) for where this is going.
 
 **Filtering output.** Prepared results go into the child's context in full, so trim verbose
 commands with a pipeline in a `bash` call; only the filtered output reaches the child:

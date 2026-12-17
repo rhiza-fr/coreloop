@@ -370,7 +370,7 @@ async def test_config_agent_runs_with_its_tools_context_and_the_callers_trace(
 
 
 @pytest.mark.asyncio
-async def test_config_agent_preload_runs_calls_before_its_first_turn(monkeypatch, tmp_path):
+async def test_config_agent_inline_template_runs_calls_before_its_first_turn(monkeypatch, tmp_path):
     from coreloop.events import ToolStart
     from coreloop.toolset import build_tools
 
@@ -389,11 +389,10 @@ async def test_config_agent_preload_runs_calls_before_its_first_turn(monkeypatch
     spec = {
         "description": "Look around",
         "tools": ["read", "ls"],
-        "preload": [
-            {"tool": "read", "path": "{{task}}"},
-            {"tool": "read", "path": "missing.md", "optional": True},
-            {"tool": "ls", "path": "nope"},
-        ],
+        "template": (
+            "{{task}}\n\n## assistant\n\n- read: {{task}}\n"
+            '- read: { path = "missing.md", optional = true }\n- ls: { path = "nope" }\n'
+        ),
     }
     tools = build_tools(["explore"], tmp_path, _profile(explore=spec))
     events: list[Event] = []
@@ -402,6 +401,7 @@ async def test_config_agent_preload_runs_calls_before_its_first_turn(monkeypatch
 
     (child,) = requests  # one LLM call: the prepared calls are not turns
     assert [m.role for m in child] == ["system", "user", "assistant", "tool", "tool"]
+    assert child[1].content == "notes.md"
     calls = child[2].tool_calls or []
     assert [json.loads(c.function.arguments) for c in calls] == [
         {"path": "notes.md"},
@@ -414,7 +414,7 @@ async def test_config_agent_preload_runs_calls_before_its_first_turn(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_config_agent_params_become_its_schema_and_fill_preload(monkeypatch, tmp_path):
+async def test_config_agent_params_become_its_schema_and_fill_calls(monkeypatch, tmp_path):
     from coreloop.toolset import build_tools
 
     for name in ("a.py", "b.py"):
@@ -434,15 +434,20 @@ async def test_config_agent_params_become_its_schema_and_fill_preload(monkeypatc
     spec = {
         "description": "Review",
         "tools": ["read", "bash"],
-        "params": {
-            "criteria": "The acceptance criteria",
-            "files": {"description": "Files touched", "type": "array"},
-            "notes": {"description": "Anything else", "optional": True},
-        },
-        "preload": [
-            {"tool": "read", "path": "{{files}}", "each": True},
-            {"tool": "bash", "command": "echo {{criteria}}"},
-        ],
+        "template": """---
+[params]
+criteria = "The acceptance criteria"
+files = { description = "Files touched", type = "array" }
+notes = { description = "Anything else", optional = true }
+---
+{{criteria}}
+{{notes}}
+
+## assistant
+
+- read: { path = "{{files}}", each = true }
+- bash: echo {{criteria}}
+""",
     }
     (tool,) = build_tools(["review"], tmp_path, _profile(review=spec))
     assert tool.parameters["required"] == ["criteria", "files"]
@@ -451,7 +456,7 @@ async def test_config_agent_params_become_its_schema_and_fill_preload(monkeypatc
     await parent.ask("go")
 
     (child,) = requests
-    assert child[1].content == "criteria:\n1. works\n\nfiles:\na.py\nb.py"
+    assert child[1].content == "1. works\n"  # notes not given
     calls = [json.loads(c.function.arguments) for c in child[2].tool_calls or []]
     assert calls == [{"path": "a.py"}, {"path": "b.py"}, {"command": "echo '1. works'"}]
     assert [m.content for m in child[3:5]] == ["# a.py", "# b.py"]
@@ -460,26 +465,17 @@ async def test_config_agent_params_become_its_schema_and_fill_preload(monkeypatc
 def test_check_spec_rejects_bad_params():
     from coreloop.subagents import check_spec
 
-    def spec(**extra: Any) -> dict[str, Any]:
-        return {"description": "d", **extra}
+    def check(params: str, body: str) -> None:
+        check_spec("a", {"description": "d", "template": f"---\n[params]\n{params}\n---\n{body}"})
 
     with pytest.raises(ValueError, match="params must map"):
-        check_spec("a", spec(params={"x": {"description": "d", "type": "int"}}))
-    with pytest.raises(ValueError, match="preload uses unknown y"):
-        check_spec("a", spec(params={"x": "d"}, preload=[{"tool": "read", "path": "{{y}}"}]))
+        check('x = { description = "d", type = "int" }', "{{x}}")
+    with pytest.raises(ValueError, match="template uses unknown y"):
+        check('x = "d"', "{{x}}\n## assistant\n- read: {{y}}")
     with pytest.raises(ValueError, match="one array parameter"):
-        check_spec(
-            "a", spec(params={"x": "d"}, preload=[{"tool": "read", "path": "{{x}}", "each": True}])
-        )
-
-
-def test_check_spec_rejects_a_bad_preload():
-    from coreloop.subagents import check_spec
-
-    with pytest.raises(ValueError, match="preload must be"):
-        check_spec("a", {"description": "d", "preload": [{"path": "x"}]})
-    with pytest.raises(ValueError, match="preload calls bash, not in tools"):
-        check_spec("a", {"description": "d", "tools": ["read"], "preload": [{"tool": "bash"}]})
+        check('x = "d"', '## assistant\n- read: { path = "{{x}}", each = true }')
+    with pytest.raises(ValueError, match="unknown keys params, preload"):
+        check_spec("a", {"description": "d", "params": {}, "preload": []})
 
 
 @pytest.mark.asyncio
@@ -879,13 +875,13 @@ def test_check_spec_rejects_a_bad_template(tmp_path):
         check_spec("a", {"description": "d", "template": str(path), **extra})
 
     check("Do {{task}}")
-    with pytest.raises(ValueError, match="template replaces preload"):
-        check("Do {{task}}", preload=[])
+    with pytest.raises(ValueError, match="template replaces context"):
+        check("Do {{task}}", context=[])
     with pytest.raises(ValueError, match="template never uses task"):
         check("Do it")
     with pytest.raises(ValueError, match="template uses unknown x"):
         check("Do {{task}} {{x}}")
-    with pytest.raises(ValueError, match="preload calls bash, not in tools"):
+    with pytest.raises(ValueError, match="template calls bash, not in tools"):
         check("{{task}}\n## assistant\n- bash: ls", tools=["read"])
     with pytest.raises(ValueError, match="template:"):
         check_spec("a", {"description": "d", "template": str(tmp_path / "none.md")})

@@ -1,9 +1,9 @@
 # Context templates (design)
 
-Status: steps 1 (`preload` in agent tables) and 2 (`params`, `each`) implemented
-2026-12-16; step 3 (Markdown templates as message history, for `[config.agents]`) and the first
-part of step 4 (skills run as `/commands`) implemented 2026-12-17, without inline commands; see docs/tools.md#templates for the shipped syntax.
-Written 2026-12-16 on `feat/subagents`.
+Status (2026-12-17): steps 1 and 2 done; step 3 done except inline `{{!`cmd`}}`; step 4
+done for skills typed as `/commands` only. Not built yet: inline commands, `required`, the
+total budget, project-template trust, profile templates, skills loaded by the model. See
+docs/tools.md#templates for the shipped syntax. Written 2026-12-16 on `feat/subagents`.
 
 A context template describes how an agent's conversation starts: the messages it begins
 with, the values filled into them, and the tool calls the harness makes on the agent's
@@ -99,7 +99,7 @@ message. The model's first turn comes after that.
 | `{{key}}` | a template parameter |
 | `{{env:VAR}}` | an environment variable |
 | `{{coreloop:name}}` | coreloop's own values: `root`, `model`, `profile`, `home`, `config_path`, `version`, `tools` |
-| `{{!`command`}}` | the output of a shell command, inline |
+| `{{!`command`}}` | the output of a shell command, inline (not built yet) |
 | `{{{{` | a literal `{{` |
 
 This replaces two existing syntaxes: `{{VAR}}` (environment) in profiles and
@@ -147,15 +147,15 @@ no `bash` tool, so its permission rules (`deny`, `ask`) still apply.
 **Trust.** A template in the user's config or `~/.coreloop` is the user's and runs without
 asking, subject to permission rules. A template from a project's `.coreloop/` came with
 the repository: its commands and calls ask first, as a project skill does before adding
-tools. In `core -p`, a call that would ask is declined.
+tools (not built yet: project template calls run without asking). In `core -p`, a call that would ask is declined.
 
 **Failures.** By default a failed call or command inserts its error (and exit code) where
 its result would be, so the model sees why. `optional` drops the call and its result
-instead (for example `AGENTS.md` when there is none). `required` stops the start of the
-agent with an error result for the caller.
+instead (for example `AGENTS.md` when there is none). `required` (not built yet) stops the
+start of the agent with an error result for the caller.
 
-**Size.** Each tool's own limits apply (`[config.tool.bash] max_chars` and so on), plus a
-total budget for the prepared part, past which results are cut with a note saying so.
+**Size.** Each tool's own limits apply (`[config.tool.bash] max_chars` and so on), plus
+(not built yet) a total budget for the prepared part, past which results are cut with a note saying so.
 
 **Prompt cache.** A local server reuses the cached prefix of a prompt. Templates should put
 what is stable (fixed text, skills, files that rarely change) before what changes on every
@@ -172,7 +172,7 @@ them dimmed under the agent's task line.
 
 ## Where templates apply
 
-1. `[config.agents.<name>]` subagents: a `template` key (a file) or inline `preload`.
+1. `[config.agents.<name>]` subagents: a `template` key (a file or the text itself).
 2. The `subagent` tool: a template name the model may pick, never a template the model
    writes (it would run commands without review).
 3. Profiles: the top agent's starting history.
@@ -184,12 +184,12 @@ them dimmed under the agent's task line.
 Each step is measured on the `pydev` tasks against the previous one; stop where the
 saving does not hold.
 
-1. **`preload` in agent tables.** A list of calls, inline TOML, `{{task}}` only, results
+1. (done) **`preload` in agent tables.** A list of calls, inline TOML, `{{task}}` only, results
    as one synthetic assistant message. Measure the reviewer and the tester.
-2. **Parameters.** `params` become the subagent tool's schema; `{{key}}` and `each`.
-3. **Markdown templates** with inline commands, shared with skills; the namespaced
+2. (done) **Parameters.** `params` become the subagent tool's schema; `{{key}}` and `each`.
+3. (done but inline commands) **Markdown templates** with inline commands, shared with skills; the namespaced
    placeholders.
-4. **Profiles and skills** use the same templates.
+4. (skills as `/commands` done) **Profiles and skills** use the same templates.
 
 ## Results so far
 
@@ -204,8 +204,9 @@ Measured on the `pydev` tasks (numbers in `evals/pydev/README.md`):
 
 ## Next (handoff, 2026-12-17)
 
-Branch `feat/context-templates` (from `feat/subagents`), not pushed. Done: `preload`,
-`params`/`each` (b6ea4f2), templates for `[config.agents]` (33e1b23), filtering docs
+Branch `feat/context-templates` (from `feat/subagents`, itself not merged into `main`), not pushed. Done: `preload`,
+`params`/`each` (b6ea4f2), templates for `[config.agents]` (33e1b23), `preload` and `params` folded into inline
+`template` text, filtering docs
 (76172ef), template skills run as `/commands` (bb520ac). Prepared calls may sit anywhere
 in a starting history (`Agent._run_prepared`); the shared code is `coreloop/templates.py`.
 
@@ -219,6 +220,8 @@ To build, in this order:
 3. **Profile templates**: a profile's starting history at session start and `/new`;
    only `{{env:}}` and `{{coreloop:}}`. Decide whether `-p` gets it.
 4. **A total budget** for the prepared part, past which results are cut with a note.
+5. **`required`** on a call: a failure stops the agent's start with an error for the caller.
+6. **Trust for project templates**: calls from a project's `.coreloop/` ask first; declined in `-p`.
 
 To test:
 
@@ -229,15 +232,17 @@ To test:
 - Re-measure pydev with the reviewer and tester as templates, with filtered output
   (`pytest -q | tail`, `git diff -U1`), against the step 1 numbers.
 - A model with a strict chat template (Mistral) on `user` right after `tool`.
-- Housekeeping: `uv run pytest -m scenario` and `ty check` collect `evals/pydev` test
-  files; add `evals` to `norecursedirs` and the ty exclude list.
+
+## Decided
+
+- One mechanism: `template` is a Markdown file or, when the string has a line break, the
+  template itself. `preload` and `params` (steps 1 and 2) were folded into it on
+  2026-12-17, before any release.
+- Prepared results do not count against `max_turns`: they run at turn 0.
 
 ## Open questions
 
-- Inline TOML and Markdown files, or Markdown only?
 - Should `each` stay the only loop? Anything beyond it can be a `bash` command in
   `{{!`...`}}`.
-- Should prepared results count against a subagent's `max_turns`? (Proposed: no; they
-  are not turns.)
-- Can a template call another subagent? (Proposed: no in step 1; it would start a child
-  before the parent's first turn.)
+- Can a template call another subagent? (Proposed: no; it would start a child before the
+  parent's first turn.) Nothing refuses it today.
