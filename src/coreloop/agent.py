@@ -178,6 +178,7 @@ class Agent:
         api_key: str | None = None,
         backend: Backend | None = None,
         llm_extra_body: dict[str, Any] | None = None,
+        context_window: int | None = None,
         # Prompt, tools and hooks
         system: str | None = None,
         system_nonce: bool = False,
@@ -203,8 +204,12 @@ class Agent:
         self.llm_timeout = llm_timeout
         self.hooks = as_hooks(hooks)
         self.llm_extra_body = llm_extra_body
-        # Context window (tokens) the server reported for the current model (discover_context_window()).
-        self.served_context_window: int | None = None
+        # Configured context window (tokens): wins over what the server reports, for
+        # endpoints that do not say (hosted APIs).
+        self.context_window = context_window
+        # Context window (tokens) for the current model: context_window, else what the
+        # server reported (discover_context_window()).
+        self.served_context_window: int | None = context_window
         # Retries for requests that fail before streaming (429/5xx, connection errors).
         self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
@@ -416,8 +421,12 @@ class Agent:
         """Ask the server which context window it runs this model with.
 
         Sets and returns ``served_context_window`` (None when the server does not
-        say; llama.cpp and Ollama do). Never raises.
+        say; llama.cpp and Ollama do). A configured ``context_window`` is returned
+        without asking. Never raises.
         """
+        if self.context_window is not None:
+            self.served_context_window = self.context_window
+            return self.context_window
         n_ctx = await discover_context_window(
             self._base_url, api_key=self._api_key, model=self.model
         )
@@ -771,6 +780,7 @@ class Agent:
             "tool_timeout": self.tool_timeout,
             "llm_timeout": self.llm_timeout,
             "llm_extra_body": self.llm_extra_body,
+            "context_window": self.context_window,
             "cache_dir": None,
             "backend": self.backend,
             "system_nonce": self.system_nonce,

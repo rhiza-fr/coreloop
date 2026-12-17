@@ -76,6 +76,7 @@ Agent(
     api_key: str | None = None,
     backend: Backend | None = None,       # request/stream format; default OpenAI-compatible
     llm_extra_body: dict | None = None,   # merged into every request body
+    context_window: int | None = None,    # tokens; for servers that do not report it
     # Prompt, tools and hooks
     system: str | None = None,
     system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)
@@ -615,7 +616,9 @@ to construct an agent from one.
 
 `await agent.discover_context_window()` asks llama.cpp (`/props`) or Ollama (`/api/show`)
 which context window the model is served with and stores it in
-`agent.served_context_window` (None when the server does not say).
+`agent.served_context_window` (None when the server does not say). Hosted APIs such as
+DeepSeek do not say: set `context_window` (constructor or profile key), which is used
+instead of asking.
 
 ## Logging
 

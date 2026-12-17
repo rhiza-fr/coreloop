@@ -1021,6 +1021,8 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         agent.llm_timeout = cfg.llm_timeout
         agent.http_request_timeout = cfg.http_request_timeout
         agent.tool_timeout = cfg.tool_timeout
+        agent.context_window = cfg.context_window
+        repl._probed = None  # the window may differ even for the same model and endpoint
         repl.profile_name = arg
         repl.profile = raw
         repl.preview_chars = int(get_config("ui.core.tool_result_preview", raw, 300))

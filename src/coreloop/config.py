@@ -26,6 +26,7 @@ class AgentConfig:
     base_url: str = "http://localhost:11434/v1"
     api_key: str | None = None
     llm_extra_body: dict[str, Any] | None = None
+    context_window: int | None = None
     # Prompt and tools
     system: str | None = None
     system_nonce: bool = False
