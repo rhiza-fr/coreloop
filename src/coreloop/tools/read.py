@@ -12,7 +12,7 @@ from ._shared import _fail, _fmt_size, _make_tool_info, _resolve_safe_strict
 def make_read_tool(
     root: str,
     *,
-    max_lines: int = 100,
+    max_lines: int = 200,
     max_bytes: int = 10 * 1024 * 1024,
     extra_roots: Sequence[Path] = (),
 ) -> ToolInfo:
@@ -81,6 +81,6 @@ def make_read_tool(
 
     info = _make_tool_info(read)
     info.parameters["properties"]["limit"]["description"] = (
-        f"Maximum number of lines to return (at most {max_lines})."
+        f"Maximum number of lines to return (default and at most {max_lines})."
     )
     return info

@@ -35,7 +35,8 @@ def make_grep_tool(
         Parameters
         ----------
         pattern :
-            Regular expression to search for (ripgrep syntax, case-sensitive).
+            Regular expression to search for (ripgrep syntax, case-sensitive; start it with
+            ``(?i)`` to ignore case).
         path :
             Directory or file to search in, relative to the root or absolute inside it.
         file_type :

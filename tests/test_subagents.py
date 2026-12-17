@@ -960,3 +960,12 @@ async def test_config_agent_template_cannot_start_a_subagent_at_call_time(monkey
 
     (result,) = seen
     assert result.role == "tool" and "the a template cannot call b" in (result.content or "")
+
+
+def test_adhoc_description_states_limits():
+    from coreloop.subagents import make_adhoc_subagent_tool
+
+    settings = {"config": {"tool": {"subagent": {"max_parallel": 2, "timeout": 90}}}}
+    text = make_adhoc_subagent_tool(settings).description
+    assert "at most 2 at once" in text and "at most 90s" in text and "3 levels" in text
+    assert "at most 4 at once" in make_adhoc_subagent_tool().description

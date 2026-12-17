@@ -7,8 +7,10 @@
 import importlib
 import importlib.util
 import os
+import platform
 import sys
 from collections.abc import Iterable, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -167,19 +169,24 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
     """System prompt for a coding agent with *tools*, used when none is configured."""
     names = {t.name for t in tools}
     where = str(Path(root).resolve()) if root else str(Path.cwd())
+    head = (
+        f"You are a coding agent for the project in {where}. "
+        f"Today is {date.today().isoformat()}; the computer runs {platform.system()}."
+    )
     if not tools:
         return (
-            f"You are a coding agent for the project in {where}. You have no tools, "
+            f"{head} You have no tools, "
             "so you cannot read or change its files: work from what the user gives you."
         )
     listing = "\n".join(f"- {t.name}: {t.description.partition('\n')[0]}" for t in tools)
     rules = [rule for name, rule in _TOOL_RULES.items() if name in names]
     if names & _CHANGING_TOOLS:
         rules.append("Make changes only with tool calls. Code in a text reply is not saved.")
-    if names & _READING_TOOLS:
+    guides = [n for n in ("CLAUDE.md", "AGENTS.md") if (Path(where) / n).is_file()]
+    if guides and names & _READING_TOOLS:
         rules.append(
-            "If CLAUDE.md or AGENTS.md exists in the project, read it: it describes the "
-            "project's commands and conventions."
+            f"Before you start, read {' and '.join(guides)}: the project's commands and "
+            "conventions."
         )
     rules.append(
         "A question to the user must make sense on its own: name the file, option or "
@@ -188,7 +195,7 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
     rules.append("When the task is done, reply with a short summary.")
     body = "\n".join(f"- {rule}" for rule in rules)
     return (
-        f"You are a coding agent for the project in {where}. Your tools:\n"
+        f"{head} Your tools:\n"
         f"{listing}\n\nRules:\n{body}"
     )
 

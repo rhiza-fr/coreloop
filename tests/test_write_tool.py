@@ -66,10 +66,24 @@ def test_default_system_without_tools_says_so(tmp_path):
 
 
 def test_default_system_read_only_tools_omit_change_rules(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
     system = default_system(build_tools("read,ls,grep", str(tmp_path)), str(tmp_path))
     assert "Make changes only with tool calls" not in system
-    assert "CLAUDE.md" in system
+    assert "read AGENTS.md:" in system and "CLAUDE.md" not in system
     assert "\n\n-" not in system  # no empty rules block
+
+
+def test_default_system_names_no_guide_when_none_exists(tmp_path):
+    system = default_system(build_tools("read", str(tmp_path)), str(tmp_path))
+    assert "CLAUDE.md" not in system and "AGENTS.md" not in system
+
+
+def test_default_system_gives_date_and_os(tmp_path):
+    import platform
+    from datetime import date
+
+    system = default_system([], str(tmp_path))
+    assert date.today().isoformat() in system and platform.system() in system
 
 
 def test_default_system_web_tools_omit_file_rules(tmp_path):

@@ -327,25 +327,29 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
         description=(
             "Hand a self-contained task to a new subagent you design, and get its final "
             "reply. It does not see this conversation, so the task must say everything it "
-            "needs. Give it only the tools it needs."
+            "needs. Give it only the tools it needs. Several calls in one reply run in "
+            f"parallel, at most {limit} at once (more wait for a slot)"
+            + (f", each for at most {float(own_timeout):g}s" if own_timeout is not None else "")
+            + ". Subagents nest at most 3 levels deep."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "A short name, such as auditor."},
                 "task": {"type": "string", "description": "The task, standing on its own."},
-                "tools": string_list("Some of your own tools (default: all of them)."),
+                "tools": string_list("Some of your own tools, never others (default: all of them)."),
                 "system": {
                     "type": "string",
-                    "description": "Its system prompt (default: one for its tools).",
+                    "description": "Its system prompt (default: a coding prompt listing its tools).",
                 },
                 "profile": {
                     "type": "string",
                     "description": "A profile name from the config, for another model "
-                    "(default: yours).",
+                    f"(default: yours): {', '.join(profile_names())}.",
                 },
                 "deny": string_list(
-                    'Permission rules it may not use, such as "bash" or "edit:src/*".'
+                    'Extra rules, tool or tool:path-glob, it may not use, such as "bash" or '
+                    '"edit:src/*". Your own permissions still apply to it.'
                 ),
             },
             "required": ["name", "task"],

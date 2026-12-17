@@ -81,7 +81,7 @@ model = "gpt-5-mini"
 # Profiles can override any key under [profiles.<name>.config.*].
 
 [config.tool.read]
-max_lines = 100
+max_lines = 200
 max_bytes = 10485760  # 10 MB
 
 [config.tool.ls]

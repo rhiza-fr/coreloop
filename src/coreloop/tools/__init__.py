@@ -13,7 +13,7 @@ from .write import make_write_tool
 def make_tools(
     allowed_root: str | Path | None = None,
     *,
-    read_max_lines: int = 100,
+    read_max_lines: int = 200,
     read_max_bytes: int = 10 * 1024 * 1024,
     ls_max_entries: int = 500,
     edit_max_bytes: int = 10 * 1024 * 1024,

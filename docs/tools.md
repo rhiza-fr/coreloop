@@ -12,11 +12,11 @@ All file tools reject path traversal and are scoped to `root`.
 
 | Tool | Description |
 |------|-------------|
-| `read` | Read a text file; `offset`/`limit` for paging (1-based line numbers) |
+| `read` | Read a text file; `offset`/`limit` for paging (1-based line numbers), at most `[config.tool.read] max_lines` (default 200) per call |
 | `ls` | List a directory |
 | `edit` | Replace an exact string in a file; fails on ambiguous matches; keeps LF or CRLF line endings |
 | `write` | Create a file or replace its whole content (atomic); creates parent directories |
-| `grep` | Regex search via `rg`, skips hidden and `.gitignore`d files, results as `path:line:text` with paths relative to the root; supports `file_type`, `after_context`, `files_with_matches` |
+| `grep` | Regex search via `rg`, skips hidden and `.gitignore`d files, results as `path:line:text` with paths relative to the root; supports `file_type`, `after_context`, `files_with_matches`; case-sensitive unless the pattern starts with `(?i)` |
 | `bash` | Run arbitrary shell commands via `bash -c` (Git Bash on Windows, never WSL) with an empty stdin; kills the entire process group (Unix) or process tree (Windows) on timeout and returns the output printed so far with the error; returns when the shell exits, even if it left children running |
 | `python` | [Code mode](#code-mode): run a Python script in which the agent's other tools are functions |
 | `subagent` | Hand a task to a one-off [subagent](#subagents) the model designs in the call |

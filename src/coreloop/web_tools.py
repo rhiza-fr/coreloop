@@ -129,7 +129,8 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         url:
             HTTP/HTTPS URL to fetch.
         extract_mode:
-            How to extract content: ``markdown`` (default), ``raw`` (HTML), or ``metadata``.
+            How to extract content: ``markdown`` (default), ``raw`` (HTML), or ``metadata``
+            (only the title, description and ``og:`` tags).
         offset:
             Character offset to start returning content from, for paging through long pages.
         limit:
@@ -171,4 +172,13 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             page += f"\n\n[... {len(text) - start - len(page)} more characters; call again with offset={start + len(page)}]"
         return page
 
-    return [_make_tool_info(web_search), _make_tool_info(web_fetch)]
+    fetch = _make_tool_info(web_fetch)
+    cap = (
+        f"{max_chars}"
+        if max_chars
+        else f"{_MAX_MARKDOWN_CHARS} ({_MAX_RAW_CHARS} for raw), less for a small context window"
+    )
+    fetch.parameters["properties"]["limit"]["description"] = (
+        f"Maximum number of characters to return (default and at most {cap})."
+    )
+    return [_make_tool_info(web_search), fetch]
