@@ -27,20 +27,16 @@ system prompt, a profile name from the config and extra deny rules.
 """
 
 import asyncio
-import json
-import re
-import shlex
-import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .hooks import AgentHooks, MaxTurnsHook
 from .permissions import Permissions
 from .profiles import config_path, get_config, profile_names
-from .templates import BARE, Template, fill_namespaced, parse_template
+from .templates import PLACEHOLDER, Template, parse_template, prepared_message, refs, render
 from .tool_registry import RunContext, ToolInfo
 from .tools.skill import placeholders
-from .types import FunctionCall, Message, ToolCall, ToolResult
+from .types import Message, ToolResult
 
 if TYPE_CHECKING:
     from .agent import Agent
@@ -60,8 +56,6 @@ KEYS = frozenset(
         "timeout",
     }
 )
-PRELOAD_KEYS = frozenset({"tool", "optional", "each"})  # the other keys are its arguments
-PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 TASK = {
     "type": "string",
     "description": "The task, with everything needed to do it: "
@@ -116,16 +110,16 @@ def check_spec(name: str, spec: Any) -> dict[str, Any]:
         )
     kinds = {k: _param(p)["type"] for k, p in params.items()} or {"task": "string"}
     for call in preload:
-        refs = _refs(call)
-        if unknown := sorted(set(refs) - kinds.keys()):
+        named = refs(call)
+        if unknown := sorted(set(named) - kinds.keys()):
             raise ValueError(f"config.agents.{name}: preload uses unknown {', '.join(unknown)}")
-        if call.get("each") and len({r for r in refs if kinds[r] == "array"}) != 1:
+        if call.get("each") and len({r for r in named if kinds[r] == "array"}) != 1:
             raise ValueError(
                 f"config.agents.{name}: a preload call with each needs one array parameter"
             )
     if texts:
         used = {r for t in texts for r in PLACEHOLDER.findall(t)} | {
-            r for c in preload for r in _refs(c)
+            r for c in preload for r in refs(c)
         }
         if unknown := sorted(used - kinds.keys()):
             raise ValueError(f"config.agents.{name}: template uses unknown {', '.join(unknown)}")
@@ -161,16 +155,6 @@ def _param(value: str | dict[str, Any]) -> dict[str, Any]:
     return {"type": "string", "description": p["description"]}
 
 
-def _refs(call: dict[str, Any]) -> list[str]:
-    """The parameters a preload call's string arguments name."""
-    return [
-        r
-        for k, v in call.items()
-        if k not in PRELOAD_KEYS and isinstance(v, str)
-        for r in PLACEHOLDER.findall(v)
-    ]
-
-
 def make_subagent_tool(
     name: str, spec: dict[str, Any], profile: dict[str, Any] | None = None
 ) -> ToolInfo:
@@ -194,7 +178,9 @@ def make_subagent_tool(
             ctx,
             hooks=lambda caller: _hooks(spec, caller),
             prepare=lambda text, caller: (
-                _from_template(tpl, values, child) if tpl else _prepare(spec, values, text, caller)
+                render(tpl.entries, values, child.tools, placeholders(child))
+                if tpl
+                else _prepare(spec, values, text, caller)
             ),
         )
 
@@ -277,98 +263,9 @@ def _prepare(
     spec: dict[str, Any], values: dict[str, Any], text: str, parent: "Agent"
 ) -> list[Message]:
     messages = [Message(role="user", content=_with_context(spec, text, parent))]
-    if spec.get("preload") and (calls := _preload(spec["preload"], values)):
+    if spec.get("preload") and (calls := prepared_message(spec["preload"], values)):
         messages.append(calls)
     return messages
-
-
-def _from_template(tpl: Template, values: dict[str, Any], child: "Agent") -> list[Message]:
-    """The child's starting history from *tpl*: user messages, fixed assistant text and
-    prepared assistant messages whose calls the child runs first (``Agent.events()``)."""
-    names = placeholders(child)
-    messages = []
-    for entry in tpl.entries:
-        text = _fill(fill_namespaced(entry.text, names), values, quote=False)
-        msg = _preload(entry.calls, values, child, names) if entry.calls else None
-        if msg is not None and text:
-            msg = msg.model_copy(update={"content": text})
-        elif msg is None and text:
-            msg = Message(role="user" if entry.role == "user" else "assistant", content=text)
-        if msg is not None:
-            messages.append(msg)
-    return messages
-
-
-def _preload(
-    calls: list[dict[str, Any]],
-    values: dict[str, Any],
-    child: "Agent | None" = None,
-    names: dict[str, str] | None = None,
-) -> Message | None:
-    """The prepared assistant message for *calls*, with ``{{key}}`` filled in string
-    arguments and one call per item for ``each``; None when no call is left. The
-    child runs them before its first turn (``Agent.events()``). A template's calls
-    also fill *names* (``{{coreloop:...}}``, ``{{env:...}}``) and may give a bare
-    string, the one required argument of the *child*'s tool."""
-    tool_calls, optional = [], []
-    for call in calls:
-        args = {k: v for k, v in call.items() if k not in PRELOAD_KEYS}
-        if BARE in args and child is not None:
-            args = {_only_required(child, call["tool"]): args.pop(BARE), **args}
-        if names is not None:
-            args = {
-                k: fill_namespaced(v, names) if isinstance(v, str) else v for k, v in args.items()
-            }
-        rounds = [values]
-        if call.get("each"):
-            key = next((r for r in _refs(call) if isinstance(values.get(r), list)), None)
-            rounds = [{**values, key: item} for item in values[key]] if key else []
-        for vals in rounds:
-            filled = {
-                k: _fill(v, vals, quote=call["tool"] == "bash" and k == "command")
-                if isinstance(v, str)
-                else v
-                for k, v in args.items()
-            }
-            tc = ToolCall(
-                id=f"call_{uuid.uuid4().hex[:24]}",
-                function=FunctionCall(
-                    name=call["tool"], arguments=json.dumps(filled, ensure_ascii=False)
-                ),
-            )
-            tool_calls.append(tc)
-            if call.get("optional"):
-                optional.append(tc.id)
-    if not tool_calls:
-        return None
-    return Message(
-        role="assistant", tool_calls=tool_calls, meta={"prepared": True, "optional": optional}
-    )
-
-
-def _only_required(child: "Agent", tool: str) -> str:
-    """The one required parameter of the child's *tool*, for a bare-string call."""
-    if tool not in child.tools:
-        raise ValueError(f"the template calls {tool}, which the agent does not have")
-    required = child.tools[tool].parameters.get("required", [])
-    if len(required) != 1:
-        raise ValueError(f"{tool} has {len(required)} required arguments: give them as a table")
-    return required[0]
-
-
-def _fill(text: str, values: dict[str, Any], *, quote: bool) -> str:
-    """*text* with ``{{key}}`` replaced by *values* (a list: one item per line); with
-    *quote*, each value is one shell argument (a list: one argument per item), since
-    the values come from a model."""
-
-    def value(match: re.Match[str]) -> str:
-        v = values.get(match.group(1)) or ""
-        items = v if isinstance(v, list) else [v]
-        if quote:
-            return " ".join(shlex.quote(str(i)) for i in items)
-        return "\n".join(map(str, items))
-
-    return PLACEHOLDER.sub(value, text)
 
 
 def _with_context(spec: dict[str, Any], task: str, parent: "Agent") -> str:

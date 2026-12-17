@@ -27,6 +27,10 @@
   sections, tool calls as `- TOOL: ARGS` lines that the harness runs, parameters in TOML
   frontmatter. Prepared calls can now sit anywhere in a starting history, not only at
   its end.
+- **Template skills.** A skill with `## assistant` call lines runs them when you type its
+  `/command`: the model gets the skill, the calls' results and the next `## user`
+  section in one request. `{{args}}` is the command's text. A project's template skill
+  asks before its calls run.
 - **`/tools add` and `/tools remove`** change the session's tools without restarting
   (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
   removes the tools skills added during the conversation and keeps the profile's and the

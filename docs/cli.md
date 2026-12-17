@@ -255,6 +255,35 @@ would add tools, `core` always asks. Each tool a
 skill adds is shown as `+ grep (from /review)` or `+ grep (from skill review)` and stays
 until `/new`, which removes it; `/tools add grep` keeps it for the rest of the session.
 
+A skill can also be a [template](tools.md#templates): after its first part, `## assistant`
+sections hold call lines that `core` runs when you type the command, so the model starts
+with their results instead of spending turns fetching them:
+
+```markdown
+---
+description: Review the uncommitted changes
+tools: read, bash
+---
+Review the uncommitted changes for {{args}}. Report only real problems, with file and line.
+
+## assistant
+
+- bash: git diff --stat && git diff -U1
+- read: { path = "AGENTS.md", optional = true }
+
+## user
+
+The diff is above. Give your findings.
+```
+
+`/review error handling` sends the first part as the skill, then the prepared calls and
+their results, then the next `## user` section, all in one request. `{{args}}` is the text
+after the command (shell-quoted in a `bash` command); a skill that does not use it gets the
+request appended, as other skills do. `{{coreloop:name}}` and `{{env:VAR}}` work too. A
+call to a tool the session lacks stops the command; a project's template skill asks before
+its calls run. When the model loads such a skill with its `skill` tool, it gets the text,
+call lines included, and nothing runs.
+
 `skill` is a tool like any other: the model has it when it is in the profile's `tools`
 (or `--tools`). The bundled default profile has it; add `"skill"` to your own profiles.
 Without it `/skills` says the model cannot load skills. Outside the REPL (`core -p`, the

@@ -357,6 +357,42 @@ def project_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
     (skills / "demo.md").write_text(text, encoding="utf-8")
 
 
+def template_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
+    """A user skill written as a template: a request, a prepared bash call, a user turn."""
+    import os
+
+    skills = Path(os.environ["CORELOOP_HOME"]) / "skills"
+    skills.mkdir(parents=True)
+    text = (
+        "---\ndescription: Check the tree\ntools: bash\n---\n"
+        "Look at the tree for {{args}}.\n\n## assistant\n\n- bash: git status --short {{args}}\n\n"
+        "## user\n\nSummarise what changed.\n"
+    )
+    (skills / "tree.md").write_text(text, encoding="utf-8")
+
+
+def project_template_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
+    skills = root / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    text = "---\ntools: bash\n---\nCheck.\n\n## assistant\n\n- bash: git status\n"
+    (skills / "peek.md").write_text(text, encoding="utf-8")
+
+
+def _template_turn(s: Any) -> bool:
+    """The last request: the skill and request, the prepared call, the skill's user turn."""
+    if not s.agent.received or len(s.agent.received[-1]) < 3:
+        return False
+    first, call, last = s.agent.received[-1][-3:]
+    (tc,) = call.tool_calls or []
+    return (
+        '<skill name="tree">' in (first.content or "")
+        and "Look at the tree for my dir." in (first.content or "")
+        and call.meta.get("prepared")
+        and json.loads(tc.function.arguments) == {"command": "git status --short 'my dir'"}
+        and last.content == "Summarise what changed."
+    )
+
+
 def tools_agents_skills(mp: pytest.MonkeyPatch, root: Path) -> dict[str, Any]:
     """A built-in tool, a plugin tool, the subagent tool and a user skill."""
     import os
@@ -1146,7 +1182,27 @@ SCENARIOS = [
         ],
         setup=slow_summariser,
     ),
+    Scenario(
+        "a template skill sends its request, its prepared calls and its next user turn",
+        (),
+        ["/tree my dir" + ENTER, Check("template turn", _template_turn)],
+        modes=ALL,
+        setup=template_skill,
+    ),
     # confirmations
+    Scenario(
+        "a project template skill asks before its calls run",
+        (),
+        [
+            "/peek" + ENTER,
+            "y",  # adds bash
+            Check("asking about the calls", lambda s: "bash: git status" in str(s.tui._question)),
+            "n",
+            See("/peek not run: its calls were not allowed"),
+            Check("nothing sent", lambda s: not s.agent.received),
+        ],
+        setup=project_template_skill,
+    ),
     Scenario(
         "a project skill asks before adding tools; only y runs it",
         (),

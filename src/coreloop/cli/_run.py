@@ -11,7 +11,7 @@ import time
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import httpx
 import typer
@@ -36,9 +36,16 @@ from ._theme import ACCENT, DIM, ERROR, KEY, MARKDOWN, WARN
 
 class Prompt(str):
     """Returned by a slash command, a message to send to the model (as if typed)
-    instead of text to print. Skills are commands that return one."""
+    instead of text to print. Skills are commands that return one. *after* are
+    messages sent after it in the same request: a template skill's prepared calls
+    and later turns."""
 
-    __slots__ = ()
+    after: tuple[Message, ...] = ()
+
+    def __new__(cls, text: str = "", after: Sequence[Message] = ()) -> Self:
+        self = super().__new__(cls, text)
+        self.after = tuple(after)
+        return self
 
 
 Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
@@ -1225,13 +1232,18 @@ async def _plain_repl(state: _Repl) -> None:
             result = await state.command(user_input, out, status_line=True)
             if result == "quit":
                 break
+            after: tuple[Message, ...] = ()
             if isinstance(result, Prompt):
-                user_input = str(result)
+                user_input, after = str(result), result.after
             elif result is not None:
                 continue
 
             _herdr.report("working")
-            messages = answered(agent.messages) + [Message(role="user", content=user_input)]
+            messages = [
+                *answered(agent.messages),
+                Message(role="user", content=user_input),
+                *after,
+            ]
             typer.echo()
 
             try:

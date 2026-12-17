@@ -1,8 +1,8 @@
 # Context templates (design)
 
 Status: steps 1 (`preload` in agent tables) and 2 (`params`, `each`) implemented
-2026-12-16; step 3 (Markdown templates as message history, for `[config.agents]`) implemented 2026-12-17
-without inline commands; see docs/tools.md#templates for the shipped syntax.
+2026-12-16; step 3 (Markdown templates as message history, for `[config.agents]`) and the first
+part of step 4 (skills run as `/commands`) implemented 2026-12-17, without inline commands; see docs/tools.md#templates for the shipped syntax.
 Written 2026-12-16 on `feat/subagents`.
 
 A context template describes how an agent's conversation starts: the messages it begins

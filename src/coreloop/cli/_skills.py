@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from .. import tool_registry
 from ..hooks import AgentHooks, find_hook
 from ..profiles import config_path
+from ..templates import BARE, CALL_KEYS, PLACEHOLDER, Entry, parse_body, refs
+from ..templates import render as render_template
 from ..tool_registry import ToolInfo, list_tools
 from ..tools._shared import _fail, _make_tool_info
 from ..tools.skill import (
@@ -33,15 +35,19 @@ from ..toolset import load_plugins
 from ..types import ToolCall, ToolResult
 
 if TYPE_CHECKING:
-    from ._run import Command, _Repl
+    from ._run import Command, Prompt, _Repl
 
 
 def render(skill: Skill, repl: "_Repl") -> str:
     """The skill's text with ``{coreloop:...}`` placeholders filled in."""
+    return fill(skill, _values(repl))
+
+
+def _values(repl: "_Repl") -> dict[str, str]:
     values = placeholders(repl.agent)
     values["config_path"] = str(_config_file())
     values["profile"] = repl.profile_name or "default"
-    return fill(skill, values)
+    return values
 
 
 def _config_file() -> Path:
@@ -50,6 +56,8 @@ def _config_file() -> Path:
     path = config_file()
     return path if path.exists() else config_path()
 
+
+NO_REQUEST = "No request given: introduce what you can do here in a few lines."
 
 # Commands a skill may not replace: the REPL's own (a project's skill could otherwise
 # take over /model or /help).
@@ -163,14 +171,51 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
         async def run(agent: Any, arg: str, skill: Skill = skill, ask: bool = ask) -> Prompt | str:
             if await open_skill(repl, skill, ask=ask, project=ask, by=f"/{skill.name}") is None:
                 return f"/{skill.name} not run: its tools were not allowed."
-            request = arg or "No request given: introduce what you can do here in a few lines."
-            return Prompt(
-                f'<skill name="{skill.name}">\n{render(skill, repl)}\n</skill>\n\n{request}'
-            )
+            text = render(skill, repl)
+            entries = parse_body(text, skill.path)
+            if any(e.calls for e in entries):
+                return await _template_prompt(repl, skill, entries, arg, ask=ask)
+            request = arg or NO_REQUEST
+            return Prompt(f'<skill name="{skill.name}">\n{text}\n</skill>\n\n{request}')
 
         run.__doc__ = f"{skill.description}  (skill)"
         commands["/" + skill.name] = run
     return commands
+
+
+async def _template_prompt(
+    repl: "_Repl", skill: Skill, entries: list[Entry], arg: str, *, ask: bool
+) -> "Prompt | str":
+    """A skill written as a template (it has call lines): its first user section and the
+    request as the prompt, then its prepared calls and later messages. ``{{args}}`` is
+    the text after the command; when the skill uses it, the request is not appended.
+    A project skill (*ask*) asks before its calls run."""
+    from ._run import Prompt
+
+    agent = repl.agent
+    calls = [c for e in entries for c in e.calls]
+    if missing := sorted({c["tool"] for c in calls} - agent.tools.keys()):
+        return f"/{skill.name} not run: it calls {', '.join(missing)}, which this session lacks."
+    if ask:
+        listed = "; ".join(f"{c['tool']}: {_call_summary(c)}" for c in calls)
+        question = f"/{skill.name} ({skill.path}) runs {listed}. Allow?"
+        if repl.ui is None or not await repl.ui.confirm(question):
+            return f"/{skill.name} not run: its calls were not allowed."
+    try:
+        messages = render_template(entries, {"args": arg}, agent.tools, _values(repl))
+    except ValueError as exc:
+        return f"/{skill.name} not run: {exc}"
+    head = messages.pop(0).content or "" if messages and messages[0].role == "user" else ""
+    uses_args = any("args" in PLACEHOLDER.findall(e.text) for e in entries) or any(
+        "args" in refs(c) for c in calls
+    )
+    request = "" if uses_args else f"\n\n{arg or NO_REQUEST}"
+    return Prompt(f'<skill name="{skill.name}">\n{head}\n</skill>{request}', after=messages)
+
+
+def _call_summary(call: dict[str, Any]) -> str:
+    args = {k: v for k, v in call.items() if k not in CALL_KEYS}
+    return str(args.get(BARE, args))
 
 
 async def open_skill(

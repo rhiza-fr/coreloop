@@ -19,7 +19,7 @@ import os
 import re
 import textwrap
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -623,7 +623,7 @@ class ReplUI:
             self.quit()
             return
         if isinstance(result, Prompt):
-            await self.prompt(str(result))
+            await self.prompt(str(result), after=result.after)
             return
         if result is not None:
             if self.repl.resumed:
@@ -641,8 +641,15 @@ class ReplUI:
             body.append(line + ("\n" if i < len(lines) - 1 else ""), style="bold")
         self.print(Group(Text(""), body))
 
-    async def prompt(self, text: str, *, history: list[Message] | None = None) -> None:
-        """Send *text* (with @file attachments and pending !shell output) to the agent."""
+    async def prompt(
+        self,
+        text: str,
+        *,
+        history: list[Message] | None = None,
+        after: Sequence[Message] = (),
+    ) -> None:
+        """Send *text* (with @file attachments and pending !shell output) to the agent,
+        followed by *after* (a template skill's prepared calls and later turns)."""
         content, notes = expand_mentions(text, self.root)
         for note in notes:
             self.print(Text(f"  \u21b3 {note}", style=WARN if note.startswith("not ") else DIM))
@@ -652,7 +659,7 @@ class ReplUI:
         from ._run import answered
 
         base = self.agent.messages if history is None else history
-        messages = [*answered(base), Message(role="user", content=content)]
+        messages = [*answered(base), Message(role="user", content=content), *after]
         await self.run_agent(messages)
 
     async def run_agent(self, messages: list[Message]) -> None:
