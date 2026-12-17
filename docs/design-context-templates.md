@@ -1,7 +1,7 @@
 # Context templates (design)
 
 Status: steps 1 (`preload` in agent tables) and 2 (`params`, `each`) implemented
-2026-12-16; the rest is a proposal.
+2026-12-16; Markdown templates as message history (step 3) are next.
 Written 2026-12-16 on `feat/subagents`.
 
 A context template describes how an agent's conversation starts: the messages it begins
@@ -56,7 +56,10 @@ one `read` call per file.
 ## Syntax
 
 Templates are Markdown, like skills: frontmatter for settings and parameters, the body for
-the messages. Short ones can also be written inline in a `[config.agents]` table.
+the messages. The body is written as the message history the agent will start with: one
+`## user` or `## assistant` heading per message, in order, so the file reads like the
+conversation the model sees. Short templates can also be written inline in a
+`[config.agents]` table.
 
 ```markdown
 ---
@@ -64,17 +67,29 @@ params:
   criteria: The numbered acceptance criteria
   files: Files the change touched
 ---
+## user
+
 Review the uncommitted change against these criteria:
 
 {{criteria}}
 
 Branch: {{!`git branch --show-current`}}
 
-<call tool="skill" name="py-review"/>
-<call tool="bash" command="git status --short"/>
-<call tool="bash" command="git diff"/>
-<call tool="read" path="{{files}}" each/>
+## assistant
+
+- skill: py-review
+- bash: git status --short
+- bash: git diff
+- read: {path: "{{files}}", each: true}
+
+## user
+
+The diff and the touched files are above. Give your verdict.
 ```
+
+The harness turns this into: a user message, an assistant message holding four tool calls,
+four tool results (written by the harness, never by the template), and a second user
+message. The model's first turn comes after that.
 
 ### Placeholders
 
@@ -92,15 +107,19 @@ namespaced forms.
 
 ### Messages and calls
 
-- Text outside any element is a user message. Text runs separated by calls become
-  separate messages.
-- `<message role="user">` and `<message role="assistant">` give fixed messages, for
-  example a few-shot exchange. The system prompt stays in the agent's settings (or the
-  frontmatter), not in the body.
-- `<call tool="NAME" arg="value" .../>` makes a tool call. Attributes become the JSON
-  arguments; a long argument can be the element's body. A call is never written as a
-  `role="tool"` message: a tool result must follow the assistant message that made the
-  call, so the template names the call and the harness writes both halves.
+- `## user` starts a user message; its text, with placeholders filled in, is the message.
+- `## assistant` starts an assistant message. Its text, if any, is fixed assistant text
+  (for example a few-shot answer). Its list items are tool calls the harness makes, in
+  parallel, sharing that one message as parallel calls do.
+- A call is `- TOOL: ARGS`. `ARGS` is a YAML flow mapping of the JSON arguments
+  (`{path: "x", limit: 200}`), or a bare string for the tool's one required parameter
+  (`bash: git diff`). `each: true` makes one call per item of a list parameter. A long
+  argument can be a fenced block under the item.
+- There is no `## tool` heading: a tool result must follow the assistant message that
+  made the call, so the template names the call and the harness writes the result.
+- The system prompt stays in the agent's settings (or the frontmatter), not in the body.
+- Text before the first heading is one user message, so a template that is only a
+  prompt needs no heading.
 
 ## Semantics
 
@@ -178,8 +197,9 @@ Measured on the `pydev` tasks (numbers in `evals/pydev/README.md`):
 - Step 1 holds: the reviewer used 75% fewer tokens per call and the tester 36% fewer;
   whole tasks about 30% fewer, all runs still passing.
 - Step 2 shows no saving: the lead fills the parameters, but leaves optional ones out,
-  and the runs varied more than they gained. It stays for structured input; by the plan's
-  rule, steps 3 and 4 wait for a case where they would save something.
+  and the runs varied more than they gained. It stays for structured input.
+- Steps 3 and 4 go ahead anyway (decided 2026-12-17): a template written as the starting
+  message history is worth having for clarity and reuse, not only for tokens.
 
 ## Open questions
 
