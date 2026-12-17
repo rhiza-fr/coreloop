@@ -312,6 +312,7 @@ async def test_compact_clips_tool_results_when_the_history_overflows(
     big = Message(role="tool", content="x" * 100_000, tool_call_id="c1", name="web_fetch")
     agent._messages = [Message(role="user", content="q"), big]
     agent.llm_timeout = None  # type: ignore[attr-defined]
+    agent.served_context_window = None  # unknown: the full request is tried first
     sent: list[list[Message]] = []
 
     async def fake(messages: list[Message], *_a: Any, **_k: Any) -> Message:
@@ -326,7 +327,9 @@ async def test_compact_clips_tool_results_when_the_history_overflows(
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         ui = _ui(agent)
         assert "Compacted" in await _ui_commands.ui_commands(ui)["/compact"](agent, "")
-    assert len(sent[1][1].content or "") < 3000
+    [transcript] = sent[1]  # the history as text, tool outputs clipped
+    assert "characters omitted" in (transcript.content or "")
+    assert len(transcript.content or "") < 10_000
     assert "the summary" in (agent.messages[0].content or "")
 
 

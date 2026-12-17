@@ -178,7 +178,13 @@ def make_subagent_tool(
             prepare=lambda text, caller: (
                 render(tpl.entries, values, child.tools, placeholders(child))
                 if tpl
-                else [Message(role="user", content=_with_context(spec, text, caller))]
+                else [
+                    Message(
+                        role="user",
+                        content=_with_context(spec, text, caller),
+                        meta={"pinned": True} if spec.get("context") else {},
+                    )
+                ]
             ),
         )
 

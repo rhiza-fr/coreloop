@@ -1,6 +1,7 @@
 # Design: auto-compaction
 
-Status: agreed 2026-12-17, not started. Sources: `D:/ai/harness_research/SUMMARY.md` (gaps 1, 2, 6),
+Status: implemented 2026-12-17 (`compact.py`). Settings are profile keys (`auto_compact`,
+`compact_reserve`, `compact_at`) rather than `[config.compact]`; no separate summary `profile`. Sources: `D:/ai/harness_research/SUMMARY.md` (gaps 1, 2, 6),
 `cross-cutting.md` section 3.
 
 ## Goal

@@ -146,7 +146,7 @@ def test_edited_files_come_from_successful_edit_and_write_calls():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["/recap", "/compact"])
+@pytest.mark.parametrize("command", ["/recap"])
 async def test_side_calls_repeat_the_agents_request(
     command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

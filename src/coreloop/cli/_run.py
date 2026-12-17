@@ -22,7 +22,7 @@ from rich.console import Console
 from rich.text import Text
 
 from ..agent import Agent
-from ..events import Event, RunStart, ToolEnd, ToolStart
+from ..events import Compacted, Event, RunStart, ToolEnd, ToolStart
 from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
 from ..profiles import config_path, get_config
@@ -279,6 +279,11 @@ def cli_errors(agent: Agent | None = None) -> Generator[None]:
         raise typer.Exit(1) from None
 
 
+def compacted_line(ev: Compacted) -> str:
+    """One line for a compaction: 'Compacted 812k -> 6.1k tokens'."""
+    return f"Compacted {fmt_tokens(ev.tokens_before)} -> {fmt_tokens(ev.tokens_after)} tokens"
+
+
 async def once(
     agent: Agent, prompt: str, *, json_out: bool = False, session: Path | None = None
 ) -> bool:
@@ -296,6 +301,15 @@ async def once(
     history = answered(agent.messages) if session is not None else []
     messages = [*history, Message(role="user", content=prompt)]
     final: str | None = None
+    trace = agent.trace
+
+    def sink(ev: Event) -> None:
+        if isinstance(ev, Compacted) and ev.depth == 0:
+            typer.echo(compacted_line(ev), err=True)
+        if trace is not None:
+            trace(ev)
+
+    agent.trace = sink
     try:
         for attempt in range(_MAX_NUDGES + 1):
             if json_out:
@@ -312,6 +326,7 @@ async def once(
                 break
             messages = agent.messages + [Message(role="user", content=nudge)]
     finally:
+        agent.trace = trace
         if session is not None:
             save_messages(agent.messages, session)
     if not json_out and final is not None:
@@ -1023,6 +1038,9 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         agent.tool_timeout = cfg.tool_timeout
         agent.context_window = cfg.context_window
         agent.max_result_tokens = cfg.max_result_tokens
+        agent.auto_compact = cfg.auto_compact
+        agent.compact_reserve = cfg.compact_reserve
+        agent.compact_at = cfg.compact_at
         repl._probed = None  # the window may differ even for the same model and endpoint
         repl.profile_name = arg
         repl.profile = raw

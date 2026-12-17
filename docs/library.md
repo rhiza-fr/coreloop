@@ -22,7 +22,7 @@ The `core` CLI is built from these pieces; see [cli.md](cli.md). Built-in tools 
 - [`Agent`](#agent) · [Driving the loop yourself](#driving-the-loop-yourself)
 - [Custom tools](#custom-tools)
 - [Hooks](#hooks) · [Permissions](#permissions)
-- [Events and tracing](#events-and-tracing)
+- [Events and tracing](#events-and-tracing) · [Compaction](#compaction)
 - [Subagents](#subagents)
 - [Structured output](#structured-output)
 - [Images](#images) · [`Message`](#message) · [Saving history](#saving-history)
@@ -78,6 +78,9 @@ Agent(
     llm_extra_body: dict | None = None,   # merged into every request body
     context_window: int | None = None,    # tokens; for servers that do not report it
     max_result_tokens: int | None = None, # cap per tool result; default min(window // 8, 8192)
+    auto_compact: bool = True,            # see Compaction
+    compact_reserve: int | None = None,
+    compact_at: int | None = None,
     # Prompt, tools and hooks
     system: str | None = None,
     system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)
@@ -374,7 +377,8 @@ RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> Tu
 
 `ToolStart` arrives before the tool runs; `LLMEnd.message` and `TurnEnd.assistant` are the
 message stored in history (after `on_after_llm`), so `run()` yields hook replacements; `RunStart` carries `parent_run_id` and `parent_call_id` for subagents; `RunEnd` carries `reason` (`"done"`, `"max_turns"`,
-`"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`),
+`"stopped"` or any reason given to `stop()`, `"aborted"`, `"cancelled"`, `"error"`,
+`"context_full"`), a `Compacted` event marks a [compaction](#compaction),
 the run's summed `usage`, and `error`. `step()` emits the turn events only.
 
 A history that ends with an assistant message whose `meta["prepared"]` is true holds tool
@@ -394,6 +398,50 @@ async for ev in agent.events([Message(role="user", content="...")]):
         print("running", ev.call.function.name)
 print(agent.last_run.reason, agent.last_run.usage)
 ```
+
+## Compaction
+
+Before each LLM call the agent estimates the next request: the last `prompt_tokens` the
+server reported plus 3 chars per token for what was added since (`agent.context_tokens()`).
+When that passes `window - reserve` or `compact_at`, the history is replaced by a summary
+before the call is made. Ollama silently drops the start of an over-long prompt rather
+than failing, so the check never waits for an error.
+
+```python
+Agent(
+    ...,
+    context_window=None,    # tokens; else what discover_context_window() found
+    auto_compact=True,      # off when neither the window nor compact_at is known
+    compact_reserve=None,   # tokens kept free; default clamp(window // 5, 1024, 16384)
+    compact_at=None,        # compact at this many tokens even when the window allows more
+)
+```
+
+All are profile keys too; `compact_at = 200000` keeps a 1M model fast and cheap.
+
+- The summary request is the unchanged history plus the request as the last user
+  message, with the agent's tools and extra body, so the server reuses its cached prompt.
+  When that would not fit, or the server answers 400, the history goes as a text
+  transcript instead: oldest exchanges first, tool outputs are clipped, then dropped, then
+  only user text is kept, then the exchange is left out; the newest is never left out.
+- The summary has fixed headings (`coreloop.compact.HEADINGS`: Goal, Constraints, Progress,
+  Key Decisions, Files, Next Steps); a summary without them gets one nudge. A later
+  compaction updates the earlier summary.
+- The new history: the system message, messages with `meta["pinned"]` (a subagent's
+  context files) and loaded skills, then one user message with the summary, the files
+  `edit` and `write` changed, and, mid-run, the task in the user's words. Between prompts
+  an assistant acknowledgement follows it.
+- The replaced messages stay on the summary message as `meta["compacted"]` (never sent),
+  so a saved session keeps everything.
+- `Compacted` (`reason` `"auto"` or `"manual"`, `tokens_before`, `tokens_after`, `summary`)
+  goes to the trace and `events()`.
+- A run whose history does not fit even after compacting (the system prompt and tool
+  schemas take most of the window) ends with reason `"context_full"` and an `error` that
+  says so; the history is unchanged. So does a model that returns no summary.
+
+`await agent.compact(focus=None)` compacts now and returns the `Compacted` event; it
+raises `CompactionError` (history unchanged) when there is nothing to compact or no
+summary comes back.
 
 ## Subagents
 

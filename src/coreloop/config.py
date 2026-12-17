@@ -28,6 +28,9 @@ class AgentConfig:
     llm_extra_body: dict[str, Any] | None = None
     context_window: int | None = None
     max_result_tokens: int | None = None
+    auto_compact: bool = True
+    compact_reserve: int | None = None
+    compact_at: int | None = None
     # Prompt and tools
     system: str | None = None
     system_nonce: bool = False

@@ -19,7 +19,7 @@ import os
 import re
 import textwrap
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -51,7 +51,7 @@ from rich.padding import Padding
 from rich.text import Text
 
 from .. import __version__
-from ..events import Event, LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
+from ..events import Compacted, Event, LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
 from ..permissions import Decision, Permissions, Request
 from ..profiles import home_dir
 from ..tools.ask import AskUser
@@ -70,7 +70,7 @@ from ._render import (
     short_path,
     tool_item,
 )
-from ._run import Prompt, Subagents, fmt_tokens, watch_subagents
+from ._run import Prompt, Subagents, compacted_line, fmt_tokens, watch_subagents
 from ._shell import copy_os, run_shell
 from ._theme import ACCENT, DIM, ERROR, FAINT, KEY, MARKDOWN, THINK, WARN
 from ._theme import STYLE as _STYLE
@@ -726,9 +726,13 @@ class ReplUI:
         """One reply from the session's model that does not enter the history, or None
         when Esc stopped it. The request has the agent's own tools and extra body, so
         the server can reuse the prompt it has cached for the conversation."""
+        return await self.side_run(self._side_request(messages))
+
+    async def side_run[T](self, work: Awaitable[T]) -> T | None:
+        """Await *work* as a side task that Esc cancels (returns None), showing the spinner."""
         self.running = True
         self._run_started = time.monotonic()
-        self._side_task = asyncio.ensure_future(self._side_request(messages))
+        self._side_task = asyncio.ensure_future(work)
         try:
             return await self._side_task
         except asyncio.CancelledError:
@@ -770,8 +774,21 @@ class ReplUI:
             elif isinstance(ev, ToolEnd):
                 _, started = self._tools.pop(ev.call.id, (ev.call, time.monotonic()))
                 self._commit_tool(ev.call, ev.result, time.monotonic() - started)
+            elif isinstance(ev, Compacted):
+                self._commit_compacted(ev)
             elif isinstance(ev, RunEnd):
                 self._commit_end(ev)
+
+    def _commit_compacted(self, ev: Compacted) -> None:
+        """One line for a compaction; Ctrl+O shows the summary under it."""
+        line = compacted_line(ev)
+
+        def item() -> RenderableType:
+            if self.expanded:
+                return Group(Text(line, style=DIM), Markdown(ev.summary))
+            return Text(f"{line} (ctrl+o to show the summary)", style=DIM)
+
+        self.print(item)
 
     def _commit_reply(self, msg: Message) -> None:
         thought = time.monotonic() - (self._stream_started or self._run_started)

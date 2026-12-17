@@ -7,11 +7,11 @@ already proves (the files edited, whether a question is still open) is read from
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
 
 import httpx
 
+from ..compact import edited_files
 from ..types import Message
 
 RECAP_PROMPT = """\
@@ -92,19 +92,3 @@ def is_local(base_url: str) -> bool:
         return bool(host) and ("." not in host or host.endswith((".lan", ".local")))
 
 
-def edited_files(history: list[Message]) -> list[str]:
-    """Paths the edit and write tools changed, in order of first change. Changes made
-    through bash or python are not known."""
-    succeeded = {m.tool_call_id for m in history if m.role == "tool" and not m.is_error}
-    paths: dict[str, None] = {}
-    for m in history:
-        for call in m.tool_calls or []:
-            if call.function.name not in ("edit", "write") or call.id not in succeeded:
-                continue
-            try:
-                path = json.loads(call.function.arguments).get("path")
-            except (ValueError, AttributeError):
-                continue
-            if isinstance(path, str):
-                paths[path] = None
-    return list(paths)

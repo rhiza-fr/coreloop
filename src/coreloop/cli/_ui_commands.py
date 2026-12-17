@@ -5,15 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-import httpx
 from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
 
+from ..compact import CompactionError
 from ..types import Message
 from ._keys import HOTKEYS
 from ._recap import RECAP_PROMPT, recap_rows
-from ._run import fmt_tokens
+from ._run import compacted_line
 from ._theme import KEY
 
 if TYPE_CHECKING:
@@ -48,38 +48,16 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
 
     async def compact(agent: Any, arg: str) -> str:
         """Summarise the conversation to free context: /compact [focus]."""
-        history = [m for m in agent.messages if m.role != "system"]
-        if not history:
+        if not any(m.role != "system" for m in agent.messages):
             return "Nothing to compact."
-        before = ui.context_used()
-        ask = (
-            "Summarise this conversation so it can continue from the summary alone: the "
-            "goal, decisions, files and facts found, work done, and what is left. Be concise. "
-            "Do not call tools."
-        )
-        if arg:
-            ask += f" Focus on: {arg}"
         try:
-            reply = await ui.side_call([*agent.messages, Message(role="user", content=ask)])
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 400:
-                raise
-            # Likely over the context window (a huge tool result): clip tool results and retry.
-            clipped = [_clip(m) for m in agent.messages]
-            reply = await ui.side_call([*clipped, Message(role="user", content=ask)])
-        if reply is None:
+            ev = await ui.side_run(agent.compact(arg or None))
+        except CompactionError as exc:
+            return f"Compact failed: {exc}; the history is unchanged."
+        if ev is None:
             return "Compact interrupted; the history is unchanged."
-        summary = (reply.content or "").strip()
-        if not summary:
-            return "Compact failed: the model returned no summary; the history is unchanged."
-        agent.start(
-            [
-                Message(role="user", content=f"Summary of our conversation so far:\n\n{summary}"),
-                Message(role="assistant", content="Understood. I have the context; go on."),
-            ]
-        )
-        ui.print(Markdown(summary))
-        return f"Compacted {fmt_tokens(before)} tokens of history into a summary."
+        ui.print(Markdown(ev.summary))
+        return f"{compacted_line(ev)}."
 
     async def recap(agent: Any, _arg: str) -> str | None:
         """Say where the conversation stands: goal, done, open question, next step."""
@@ -111,14 +89,3 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         "/recap": recap,
     }
 
-
-_CLIP_CHARS = 2000
-
-
-def _clip(m: Message) -> Message:
-    """*m* with a tool result cut to its first _CLIP_CHARS chars, for a /compact retry."""
-    text = m.content if isinstance(m.content, str) else ""
-    if m.role != "tool" or len(text) <= _CLIP_CHARS:
-        return m
-    cut = f"{text[:_CLIP_CHARS]}\n[... {len(text) - _CLIP_CHARS} more characters cut for /compact]"
-    return m.model_copy(update={"content": cut})

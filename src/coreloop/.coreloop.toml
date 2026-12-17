@@ -23,6 +23,9 @@
 #   context_window         = 1000000   # tokens, for servers that do not report it
 #   max_result_tokens      = 8192      # one tool result's share of the history; default
 #                                      # min(window // 8, 8192), the rest is cut with a marker
+#   auto_compact           = true      # summarise the history near the window
+#   compact_reserve        = 16384     # tokens kept free; default clamp(window // 5, 1024, 16384)
+#   compact_at             = 200000    # compact at this many tokens even if the window allows more
 #   http_request_timeout   = 120.0
 #   tool_timeout           = 60.0
 #   llm_timeout            = 300.0

@@ -210,7 +210,7 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 | `/resume [n, name or path]` | list saved sessions, or continue one (the current one is saved first) |
 | `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
-| `/compact [focus]` | replace the history with a summary the model writes, to free context; when the history no longer fits the window, tool results are cut to 2 000 chars for the summary |
+| `/compact [focus]` | replace the history with a summary the model writes, to free context (`Agent.compact()`: fixed headings, loaded skills and pinned context kept, the transcript ladder when the history does not fit); the session also compacts on its own near the window, see [compaction](library.md#compaction) |
 | `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, files edited, a next step; the history is unchanged |
 | `/usage` | context use and the last run's tokens |
 | `/context` | what fills the context: system prompt, tool schemas, your messages, replies and tool results, and the three largest messages (estimated from their sizes) |

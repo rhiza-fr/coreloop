@@ -86,12 +86,25 @@ class TurnEnd(_Event):
     done: bool
 
 
+class Compacted(_Event):
+    """The history was replaced by a summary to free context. *reason*: "auto" (the
+    next request would pass the compaction limit) or "manual" (``Agent.compact()``).
+    Token counts are estimates."""
+
+    kind: Literal["compacted"] = "compacted"
+    reason: str
+    tokens_before: int
+    tokens_after: int
+    summary: str
+
+
 class RunEnd(_Event):
     """A run ended.
 
     *reason*: "done" (the LLM answered without tool calls), "aborted",
-    "error", "cancelled" (cancelled from outside), or the reason given to ``stop()`` ("stopped" by default,
-    "max_turns" from MaxTurnsHook). *usage* sums the LLM calls of this run.
+    "error", "cancelled" (cancelled from outside), "context_full" (compaction could not
+    free enough context; *error* says why), or the reason given to ``stop()`` ("stopped"
+    by default, "max_turns" from MaxTurnsHook). *usage* sums the LLM calls of this run.
     """
 
     kind: Literal["run_end"] = "run_end"
@@ -100,7 +113,9 @@ class RunEnd(_Event):
     error: str | None = None
 
 
-type Event = RunStart | TurnStart | LLMDelta | LLMEnd | ToolStart | ToolEnd | TurnEnd | RunEnd
+type Event = (
+    RunStart | TurnStart | LLMDelta | LLMEnd | ToolStart | ToolEnd | TurnEnd | Compacted | RunEnd
+)
 
 
 class JsonlTrace:

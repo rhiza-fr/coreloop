@@ -91,6 +91,7 @@ Agent(
     base_url="http://localhost:11434/v1", api_key=None, backend=None, llm_extra_body=None,
     context_window=None,  # tokens; skips discovery (hosted APIs do not report it)
     max_result_tokens=None,  # cap per tool result (any tool); default min(window // 8, 8192); full text in meta["full_output"]
+    auto_compact=True, compact_reserve=None, compact_at=None,  # compaction, see below
     system=None, system_nonce=False,
     tools=None,      # built-in names, @tool names, or ToolInfo objects
     root=None,       # file and bash tools are scoped to it
@@ -189,6 +190,7 @@ In `core`: `[config.mcp.servers.<name>]` with `command`/`args`/`env`/`cwd` (stdi
 - Profiles: `~/.coreloop/config.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment (and a `.env` in the current directory or a parent, which cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables); `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
 - `AgentConfig`: dataclass of the constructor fields except hooks and backend; `dataclasses.replace(cfg, model=...)`.
 - `await agent.discover_context_window()`: sets `agent.served_context_window` from llama.cpp `/props` or Ollama `/api/show` (None if the server does not say); a configured `context_window` wins without asking.
+- Compaction (`coreloop.compact`): before each LLM call, when `agent.context_tokens()` (last measured `prompt_tokens` plus 3 chars/token since) passes `window - reserve` (default `clamp(window // 5, 1024, 16384)`) or `compact_at`, the history becomes `[system, pinned (meta["pinned"], loaded skills), summary user message (headings Goal/Constraints/Progress/Key Decisions/Files/Next Steps, edited files, mid-run the task)]` (+ an ack between prompts); old messages in the summary's `meta["compacted"]`. Summary request = history + prompt with tools (cache reuse), else a degraded text transcript. Emits `Compacted(reason, tokens_before, tokens_after, summary)`; failure ends the run with reason `"context_full"`. `await agent.compact(focus)` does it now (raises `CompactionError`).
 - `Message`: `role`, `content`, `attachments` (`ImagePart.from_path/from_url`), `tool_calls`, `tool_call_id`, `name`, `reasoning` (not sent back), `partial`, `usage`, `model`, `duration`, `meta` (never sent), `is_error`/`data` (tool messages, never sent).
 - `save_messages(messages, path)` / `load_messages(path)`: JSONL history. `read_trace(path)`: load a trace.
 - Loggers: `coreloop.agent`, `coreloop.api`, `coreloop.tools`, `coreloop.hooks`, `coreloop.mcp`, `coreloop.profiles`; no handlers added.

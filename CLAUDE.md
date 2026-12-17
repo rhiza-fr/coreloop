@@ -44,6 +44,8 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 - `hooks.py`: `AgentHooks`, `HookChain`, `MaxTurnsHook`. Hook exceptions are swallowed except `HookError` and `critical` hooks; a failing `on_before_tool` denies (fail-closed).
 - `complete.py` / `structured.py`: one-shot `complete()` with optional validated schema output.
 - `_cache.py`: opt-in disk cache keyed by a SHA-256 of the request.
+- `_result_cap.py`: the one cap on tool results (`max_result_tokens`), applied in `Agent._run_tools`; full text in `meta["full_output"]`.
+- `compact.py`: compaction (limits, summary request with one nudge, transcript ladder, new history); `Agent._turn()` triggers it, `Agent.compact()` is the manual path.
 
 Conventions:
 

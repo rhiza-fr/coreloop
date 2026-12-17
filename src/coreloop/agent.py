@@ -25,7 +25,9 @@ from ._api_client import (
 from ._cache import make_cache
 from ._result_cap import cap_text, result_limit
 from ._tool_execution import exec_tool
+from .compact import CompactionError, compact_limit, compacted_history, estimate_tokens, summarise
 from .events import (
+    Compacted,
     Event,
     JsonlTrace,
     LLMDelta,
@@ -181,6 +183,9 @@ class Agent:
         llm_extra_body: dict[str, Any] | None = None,
         context_window: int | None = None,
         max_result_tokens: int | None = None,
+        auto_compact: bool = True,
+        compact_reserve: int | None = None,
+        compact_at: int | None = None,
         # Prompt, tools and hooks
         system: str | None = None,
         system_nonce: bool = False,
@@ -214,6 +219,14 @@ class Agent:
         self.served_context_window: int | None = context_window
         # Tokens one tool result may add to the history; None: min(window // 8, 8192).
         self.max_result_tokens = max_result_tokens
+        # Compaction (coreloop.compact): before an LLM call whose request would pass
+        # window - reserve (default clamp(window // 5, 1024, 16384)) or compact_at tokens.
+        self.auto_compact = auto_compact
+        self.compact_reserve = compact_reserve
+        self.compact_at = compact_at
+        # (prompt_tokens, messages sent) of the last LLM call that reported usage.
+        self._measured: tuple[int, int] | None = None
+        self._stop_error: str | None = None
         # Retries for requests that fail before streaming (429/5xx, connection errors).
         self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
@@ -437,6 +450,49 @@ class Agent:
         self.served_context_window = n_ctx
         return n_ctx
 
+    def context_tokens(self) -> int:
+        """Estimated tokens of the next request: the last measured prompt plus the
+        messages added since (3 chars per token), else an estimate of all of it."""
+        if self._measured is not None and self._measured[1] <= len(self._messages):
+            tokens, n = self._measured
+            return tokens + estimate_tokens(self._messages[n:])
+        return estimate_tokens(self._messages, self._all_tools())
+
+    async def compact(self, focus: str | None = None) -> Compacted:
+        """Replace the history with a summary the model writes (see ``coreloop.compact``).
+
+        *focus* is added to the summary request. Returns the ``Compacted`` event (also
+        sent to the trace). Raises ``CompactionError`` when there is nothing to compact
+        or the model returns no summary; the history is then unchanged.
+        """
+        if not any(m.role != "system" for m in self._messages):
+            raise CompactionError("nothing to compact")
+        return await self._compact("manual", focus, None)
+
+    async def _compact(self, reason: str, focus: str | None, limit: int | None) -> Compacted:
+        before = self.context_tokens()
+        summary = await summarise(self, focus, self._run_usage)
+        new = compacted_history(self._messages, summary)
+        after = estimate_tokens(new, self._all_tools())
+        if limit is not None and after > limit:
+            raise CompactionError(
+                f"{after} tokens after compacting, over the limit of {limit}; the system "
+                "prompt, tool schemas and pinned messages take most of the window"
+            )
+        self._messages = new
+        self._measured = None
+        logger.info("Compacted %d tokens of history into %d (%s)", before, after, reason)
+        return self._emit(
+            Compacted(
+                run_id=self._run_id,
+                turn=self._turn_index,
+                reason=reason,
+                tokens_before=before,
+                tokens_after=after,
+                summary=summary,
+            )
+        )
+
     @property
     def run_id(self) -> str:
         """Id of the current or last run (set by ``start()``); tags every event."""
@@ -462,7 +518,12 @@ class Agent:
         self._run_id = uuid.uuid4().hex
         self._turn_index = 0
         self._run_usage = Usage()
-        self._messages = _as_messages(messages)
+        self._stop_error = None
+        old, self._messages = self._messages, _as_messages(messages)
+        if self._measured is not None:
+            n = self._measured[1]
+            if len(self._messages) < n or any(a is not b for a, b in zip(old[:n], self._messages[:n], strict=False)):
+                self._measured = None  # a different history: the measurement no longer applies
 
         if self.system and not (self._messages and self._messages[0].role == "system"):
             self._messages.insert(0, Message(role="system", content=self.system))
@@ -768,7 +829,7 @@ class Agent:
             turn=self._turn_index,
             reason=reason,
             usage=self._run_usage.model_copy(),
-            error=error,
+            error=error if error is not None else self._stop_error,
         )
         return self._emit(self._end)
 
@@ -786,6 +847,9 @@ class Agent:
             "llm_extra_body": self.llm_extra_body,
             "context_window": self.context_window,
             "max_result_tokens": self.max_result_tokens,
+            "auto_compact": self.auto_compact,
+            "compact_reserve": self.compact_reserve,
+            "compact_at": self.compact_at,
             "cache_dir": None,
             "backend": self.backend,
             "system_nonce": self.system_nonce,
@@ -847,8 +911,16 @@ class Agent:
         self._turn_index += 1
         yield self._emit(TurnStart(run_id=self._run_id, turn=self._turn_index))
         await _safe_hook(self.hooks, "on_before_turn", self)
-        async for ev in self._stream_llm_response(usage):
-            yield ev
+        limit = compact_limit(self.served_context_window, self.compact_reserve, self.compact_at)
+        if self.auto_compact and limit is not None and self.context_tokens() > limit:
+            try:
+                yield await self._compact("auto", None, limit)
+            except CompactionError as exc:
+                self._stop_error = f"context full: {exc}"
+                self.stop("context_full")
+        if not self._stop_event.is_set():
+            async for ev in self._stream_llm_response(usage):
+                yield ev
         turn.assistant = self._accept_llm_result()
         if turn.assistant is not None and turn.assistant.tool_calls:
             logger.debug(
@@ -963,6 +1035,7 @@ class Agent:
             )
             return
         view = await _safe_hook(self.hooks, "prepare_messages", self, list(self._messages))
+        sent = len(self._messages)
         try:
             async with asyncio.timeout(self.llm_timeout):
                 async for chunk in stream_chat(
@@ -988,6 +1061,8 @@ class Agent:
                         )
                     else:
                         if chunk.usage is not None:
+                            if chunk.usage.prompt_tokens:
+                                self._measured = (chunk.usage.prompt_tokens, sent)
                             self._run_usage.prompt_tokens += chunk.usage.prompt_tokens
                             self._run_usage.completion_tokens += chunk.usage.completion_tokens
                             self._run_usage.total_tokens += chunk.usage.total_tokens
