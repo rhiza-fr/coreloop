@@ -87,8 +87,10 @@ class SubRun:
     name: str
     depth: int
     started: float
+    top: str = ""  # the top-level call that started it
     calls: int = 0
     last: ToolCall | None = None
+    ended: float | None = None  # its row stays, stopped, until the call's result is shown
 
 
 class ReplUI:
@@ -820,8 +822,9 @@ class ReplUI:
         calls wait under the top-level call that started it, for Ctrl+O."""
         if isinstance(ev, RunStart):
             parent = ev.parent_call_id or ""
-            self._sub_top[ev.run_id] = self._sub_top.get(parent, parent)
-            self._sub_runs[ev.run_id] = SubRun(self.subagents.name(ev), ev.depth, time.monotonic())
+            top = self._sub_top[ev.run_id] = self._sub_top.get(parent, parent)
+            name = self.subagents.name(ev)
+            self._sub_runs[ev.run_id] = SubRun(name, ev.depth, time.monotonic(), top)
         elif isinstance(ev, ToolStart):
             self._sub_top[ev.call.id] = self._sub_top.get(ev.run_id, "")
             self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
@@ -833,10 +836,13 @@ class ReplUI:
             log = self._sub_log.setdefault(self._sub_top.get(ev.call.id, ""), [])
             log.append((call, ev.result, time.monotonic() - started, ev.depth))
         elif isinstance(ev, RunEnd):
-            run = self._sub_runs.pop(ev.run_id, None)
-            if run is not None and ev.depth == 1:
+            run = self._sub_runs.get(ev.run_id)
+            if run is not None and ev.depth > 1:
+                del self._sub_runs[ev.run_id]
+            elif run is not None:
+                run.ended = time.monotonic()
                 parts = [f"{run.calls} call{'' if run.calls == 1 else 's'}"]
-                parts.append(f"{time.monotonic() - run.started:.0f}s")
+                parts.append(f"{run.ended - run.started:.0f}s")
                 if ev.usage and ev.usage.total_tokens:
                     parts.append(f"{fmt_tokens(ev.usage.total_tokens)} tok")
                 self._sub_stats[self._sub_top.get(ev.run_id, "")] = " \u00b7 ".join(parts)
@@ -858,6 +864,7 @@ class ReplUI:
         preview = self.repl.preview_chars
         stats = self._sub_stats.pop(call.id, "")
         log = self._sub_log.pop(call.id, [])
+        self._sub_runs = {k: r for k, r in self._sub_runs.items() if r.top != call.id}
 
         def item() -> RenderableType:
             shown = tool_item(

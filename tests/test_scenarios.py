@@ -210,7 +210,8 @@ async def delegates(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[
 
 async def delegates_in_parallel(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
     """Two subagents, alpha and beta, run at once: their tool calls finish in turn,
-    and alpha's last call, with long arguments, runs until a step sets agent.released."""
+    and alpha's last call, with long arguments, runs until a step sets agent.released.
+    Both then end, and their results come back once a step sets agent.collected."""
 
     def sub(cid: str, name: str) -> ToolCall:
         args = json.dumps({"name": name, "task": f"task {name} " + "and more " * 10})
@@ -235,8 +236,11 @@ async def delegates_in_parallel(agent: FakeAgent, messages: list[Message]) -> As
         await asyncio.sleep(0.02)
     done = Message(role="tool", name="bash", content="ok")
     agent.trace(ToolEnd(run_id="sa", depth=1, call=slow, result=done))
-    for run, call in (("sa", a), ("sb", b)):
+    for run in ("sa", "sb"):
         agent.trace(RunEnd(run_id=run, depth=1, reason="done", usage=Usage()))
+    while not getattr(agent, "collected", False):  # results come when all calls are done
+        await asyncio.sleep(0.02)
+    for call in (a, b):
         yield ToolEnd(run_id="r", call=call, result=Message(role="tool", content="ok"))
     yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
     yield end()
@@ -264,6 +268,11 @@ def calls_view(mp: pytest.MonkeyPatch, root: Path) -> None:
 
 def release(s: Any) -> bool:
     s.agent.released = True
+    return True
+
+
+def collect(s: Any) -> bool:
+    s.agent.collected = True
     return True
 
 
@@ -1491,6 +1500,7 @@ SCENARIOS = [
             See("body 3"),
             Check("a running call fits the width", live_fits),
             Check("release", release),
+            Check("collect", collect),
             See("all done"),
             Check("f1 under alpha", lambda s: owner_before(s, "read(path=f1)") == "alpha"),
             Check("f2 under beta", lambda s: owner_before(s, "read(path=f2)") == "beta"),
@@ -1504,11 +1514,26 @@ SCENARIOS = [
         (),
         [
             "go" + ENTER,
-            Check("alpha's row", lambda s: re.search(r"alpha . 3 calls . \d+s . bash\(", live(s))),
-            Check("beta's row", lambda s: re.search(r"beta . 1 call . \d+s . read\(", live(s))),
+            Check(
+                "alpha's row",
+                lambda s: re.search(r"alpha \u00b7 +3 calls \u00b7 +\d+s \u00b7 bash\(", live(s)),
+            ),
+            Check(
+                "beta's row",
+                lambda s: re.search(r"beta \u00b7 +1 call +\u00b7 +\d+s \u00b7 read\(", live(s)),
+            ),
+            Check("one line per subagent", lambda s: "subagent(" not in live(s)),
             Check("rows fit the width", live_fits),
             Hidden("body 1"),
             Check("release", release),
+            Check(
+                "a finished row stays",
+                lambda s: re.search(r"alpha \u00b7 done \u00b7 +3 calls", live(s)),
+            ),
+            Check(
+                "so does beta's", lambda s: re.search(r"beta \u00b7 done \u00b7 +1 call", live(s))
+            ),
+            Check("collect", collect),
             See("all done"),
             Hidden("read(path=f1)"),
             See("3 calls"),
@@ -1522,6 +1547,7 @@ SCENARIOS = [
         [
             "go" + ENTER,
             Check("release", release),
+            Check("collect", collect),
             See("all done"),
             Hidden("read(path=f1)"),
             CTRL_O,

@@ -18,7 +18,7 @@ from ._theme import DIM, THINK
 
 if TYPE_CHECKING:
     from ..types import ToolCall
-    from ._tui import ReplUI
+    from ._tui import ReplUI, SubRun
 
 SPINNER = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
 
@@ -32,22 +32,17 @@ def live_area(ui: ReplUI) -> StyleAndTextTuples:
     if ui.running:
         out.extend(_live_stream(ui, width, max_lines))
         now = time.monotonic()
+        summary = ui.repl.subagent_view != "calls"
+        runs = list(ui._sub_runs.values()) if summary else []
+        tops = {run.top for run in runs}
         for call, started in ui._tools.values():
-            out += _running_tool("  ", call, now - started, width, 70)
-        if ui.repl.subagent_view == "calls":
+            if call.id not in tops:  # a subagent's call is its row below
+                out += _running_tool("  ", call, now - started, width, 70)
+        if not summary:
             for call, started, depth in ui._sub_tools.values():
                 out += _running_tool("  " * (depth + 1), call, now - started, width, 60)
-        for run in ui._sub_runs.values() if ui.repl.subagent_view != "calls" else ():
-            calls = f"{run.calls} call{'' if run.calls == 1 else 's'}"
-            head = f"{'  ' * (run.depth + 1)}\u25b8 {run.name}"
-            info = f" \u00b7 {calls} \u00b7 {now - run.started:.0f}s"
-            out += [("class:live.tool", head), ("class:live.dim", info)]
-            if run.last is not None:
-                name = run.last.function.name
-                room = max(10, width - len(head) - len(info) - len(name) - 6)
-                args = args_summary(run.last.function.arguments, min(60, room))
-                out.append(("class:live.dim", f" \u00b7 {name}({args})"))
-            out.append(("", "\n"))
+        for run in runs:
+            out += _subagent_row(run, now, width)
         frame = SPINNER[int(now * 10) % len(SPINNER)]
         out.append(("class:live.spinner", f"{frame} "))
         phase = "running tools" if ui._tools else "thinking" if _is_thinking(ui) else "working"
@@ -95,6 +90,24 @@ def _running_tool(
         ("class:live.dim", f"({args_summary(call.function.arguments, room)})"),
         ("class:live.dim", tail),
     ]
+
+
+def _subagent_row(run: SubRun, now: float, width: int) -> StyleAndTextTuples:
+    """A subagent's row: name, calls, time and latest call while it runs; "done" with
+    its time stopped once it has ended. Counts are padded so the row keeps its shape."""
+    done = run.ended is not None
+    head = f"{'  ' * run.depth}{'\u25cf' if done else '\u25cc'} {run.name}"
+    calls = f"{run.calls:>3} call{' ' if run.calls == 1 else 's'}"
+    seconds = (run.ended or now) - run.started
+    info = f"{' \u00b7 done' if done else ''} \u00b7 {calls} \u00b7 {seconds:>3.0f}s"
+    out: StyleAndTextTuples = [("class:live.tool", head), ("class:live.dim", info)]
+    if run.last is not None and not done:
+        name = run.last.function.name
+        room = max(10, width - len(head) - len(info) - len(name) - 6)
+        args = args_summary(run.last.function.arguments, min(60, room))
+        out.append(("class:live.dim", f" \u00b7 {name}({args})"))
+    out.append(("", "\n"))
+    return out
 
 
 def _is_thinking(ui: ReplUI) -> bool:

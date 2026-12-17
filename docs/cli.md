@@ -369,8 +369,9 @@ and all their tools are added without `--tools`.
 
 Subagents declared in `[config.agents.<name>]` and named in `tools`, and children of the
 `subagent` tool (see [tools.md](tools.md#subagents)), each get a row above the editor while
-they run: `▸ worker · 7 calls · 42s · bash(...)`, their name, calls so far, time and latest
-call. When one finishes, its reply shows as the result of the call that started it, with a
+they run: `◌ worker ·   7 calls ·  42s · bash(...)`, their name, calls so far, time and
+latest call. A finished one shows `● worker · done` with its time stopped until the results
+of parallel calls come back. Its reply then shows as the result of the call that started it, with a
 `↳ 9 calls · 61s · 12k tok` line; Ctrl+O shows its calls there (full screen). Set
 `[config.ui.core] subagents = "calls"` to print every call instead: a `▸ name task` line,
 then each call indented, with the name again when parallel subagents take turns. A
