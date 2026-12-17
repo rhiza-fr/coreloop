@@ -281,6 +281,21 @@ def live_fits(s: Any) -> bool:
     return all(len(line) <= width for line in live(s).splitlines())
 
 
+async def explores(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Reads f1 and f2, greps, lists a directory, then runs bash and answers."""
+    grep = ToolCall(id="g", function=FunctionCall(name="grep", arguments='{"pattern": "def x"}'))
+    ls = ToolCall(id="l", function=FunctionCall(name="ls", arguments='{"path": "sub"}'))
+    bash = ToolCall(id="b", function=FunctionCall(name="bash", arguments='{"command": "make"}'))
+    for calls in ([_call(1), _call(2)], [grep, ls], [bash]):
+        yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=calls))
+        for call in calls:
+            yield ToolStart(run_id="r", call=call)
+            out = Message(role="tool", name=call.function.name, content=f"out {call.id}")
+            yield ToolEnd(run_id="r", call=call, result=out)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
+    yield end()
+
+
 def card(s: Any) -> str:
     """The question on the card shown now, or ""."""
     q = s.tui._question
@@ -1540,6 +1555,38 @@ SCENARIOS = [
             See("1 call"),
         ],
         script=delegates_in_parallel,
+    ),
+    Scenario(
+        "a run of read, grep and ls calls shows as one line",
+        (),
+        [
+            "go" + ENTER,
+            See("all done"),
+            See("explored  read \u00d72 \u00b7 grep \u00d71 \u00b7 ls \u00d71"),
+            See('f1, f2, "def x", sub'),
+            Hidden("read(path=f1)"),
+            Hidden("out c1"),
+            See("bash(command=make)"),
+            Check(
+                "folded before bash",
+                lambda s: s.screen().index("explored") < s.screen().index("bash("),
+            ),
+        ],
+        script=explores,
+    ),
+    Scenario(
+        "ctrl+o shows the calls a folded line stands for",
+        ("Ctrl+O / Ctrl+T",),
+        [
+            "go" + ENTER,
+            See("all done"),
+            CTRL_O,
+            See("read(path=f1)"),
+            See("out c1"),
+            See("ls(path=sub)"),
+        ],
+        script=explores,
+        modes=("fullscreen",),
     ),
     Scenario(
         "ctrl+o shows the calls of a finished subagent under its result",

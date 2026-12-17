@@ -120,6 +120,46 @@ def tool_item(
     return Group(*rows)
 
 
+EXPLORE_TOOLS = frozenset({"read", "grep", "ls"})
+
+
+def explored_item(
+    calls: list[tuple[ToolCall, Message, float]], *, expanded: bool, preview_chars: int
+) -> RenderableType:
+    """A run of read, grep and ls calls as one line, with what they looked at; expanded,
+    each call as ``tool_item`` shows it."""
+    if expanded:
+        items = [
+            tool_item(c, r, expanded=True, preview_chars=preview_chars, seconds=s)
+            for c, r, s in calls
+        ]
+        return Group(*items)
+    counts: dict[str, int] = {}
+    targets: list[str] = []
+    for call, _, _ in calls:
+        name = call.function.name
+        counts[name] = counts.get(name, 0) + 1
+        try:
+            args = json.loads(call.function.arguments or "{}")
+        except ValueError:
+            args = {}
+        if name == "grep":
+            targets.append(json.dumps(str(args.get("pattern", "")), ensure_ascii=False))
+        else:
+            targets.append(str(args.get("path") or "."))
+    failed = sum(1 for _, r, _ in calls if r.is_error)
+    head = Text(no_wrap=True, overflow="ellipsis")
+    head.append("\u25cf ", style=ERROR if failed else OK)
+    head.append("explored", style="bold")
+    head.append("  " + " \u00b7 ".join(f"{n} \u00d7{k}" for n, k in counts.items()), style=DIM)
+    if failed:
+        head.append(f" \u00b7 {failed} failed", style=ERROR)
+    row = Text(no_wrap=True, overflow="ellipsis")
+    row.append("  \u23bf ", style=DIM)
+    row.append(", ".join(dict.fromkeys(targets)), style=DIM)
+    return Group(head, row)
+
+
 def approx_tokens(chars: int) -> str:
     """A rough token count for *chars* characters of text (4 to a token): '~600 tokens'."""
     n = max(1, round(chars / 4))

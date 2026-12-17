@@ -126,7 +126,9 @@ to select text: releasing copies it as plain text (OSC 52, and `clip`/`pbcopy`/`
 
 Replies stream in as they are written and are rendered as Markdown when complete. Tool
 calls show as `● read(path=...)` with the first lines of their result; Ctrl+O expands
-or collapses tool output. A model's thinking shows as a one-line note
+or collapses tool output. Two or more `read`, `grep` and `ls` calls in a row fold into one
+line, `● explored  read ×4 · grep ×2` with the files and patterns they looked at; Ctrl+O
+shows each call. A model's thinking shows as a one-line note
 (`∴ thought for 12s`); Ctrl+T shows it in full. Inline, output already printed stays in
 the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output and
 thinking again in full. Each run ends with a grey line of time,

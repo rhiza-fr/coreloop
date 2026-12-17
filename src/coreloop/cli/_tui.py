@@ -63,6 +63,8 @@ from ._keys import EFFORTS, key_bindings
 from ._live import footer, live_area
 from ._recap_panel import RecapPanel
 from ._render import (
+    EXPLORE_TOOLS,
+    explored_item,
     permission_preview,
     render_ansi,
     short_path,
@@ -124,6 +126,8 @@ class ReplUI:
         self._sub_top: dict[str, str] = {}  # a subagent's run or call id -> top-level call id
         self._sub_log: dict[str, list[tuple[ToolCall, Message, float, int]]] = {}
         self._sub_stats: dict[str, str] = {}
+        # A run of read/grep/ls calls, printed as one line when anything else is printed.
+        self._explored: list[tuple[ToolCall, Message, float]] = []
         self.subagents = Subagents()
         self._stream = Message(role="assistant")
         self._stream_started = 0.0
@@ -376,6 +380,8 @@ class ReplUI:
     def print(self, item: RenderableType | Callable[[], RenderableType]) -> None:
         """Add *item* (a renderable, or a function returning one so it can re-render
         when Ctrl+O/Ctrl+T change) to the conversation."""
+        if self._explored:  # a run of read/grep/ls calls ends here: fold it into one line
+            self._flush_explored()
         make = cast("Callable[[], RenderableType]", item) if callable(item) else lambda: item
         if self.fullscreen:
             self.transcript.add(make)
@@ -709,6 +715,7 @@ class ReplUI:
             self._sub_runs.clear()
             self._stream = Message(role="assistant")
             self._run_task = None
+            self._flush_explored()
             self.repl.save_turn(self.print)
             _herdr.report("idle")
             self.app.invalidate()
@@ -865,6 +872,11 @@ class ReplUI:
         stats = self._sub_stats.pop(call.id, "")
         log = self._sub_log.pop(call.id, [])
         self._sub_runs = {k: r for k, r in self._sub_runs.items() if r.top != call.id}
+        chars, window = len(result.content or ""), self.agent.served_context_window
+        large = bool(window and chars / 4 >= window / 10)
+        if call.function.name in EXPLORE_TOOLS and not large and not stats and not log:
+            self._explored.append((call, result, seconds))
+            return
 
         def item() -> RenderableType:
             shown = tool_item(
@@ -883,9 +895,24 @@ class ReplUI:
             return Group(*parts)
 
         self.print(item)
-        chars, window = len(result.content or ""), self.agent.served_context_window
-        if window and chars / 4 >= window / 10:
+        if large:
             self.print(Text(f"  \u21b3 large result: {chars:,} chars", style=WARN))
+
+    def _flush_explored(self) -> None:
+        """Print the pending read/grep/ls calls: one as itself, more as one line."""
+        calls, self._explored = self._explored, []
+        if not calls:
+            return
+        preview = self.repl.preview_chars
+        if len(calls) == 1:
+            call, result, seconds = calls[0]
+            self.print(
+                lambda: tool_item(
+                    call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
+                )
+            )
+        else:
+            self.print(lambda: explored_item(calls, expanded=self.expanded, preview_chars=preview))
 
     def _commit_end(self, end: RunEnd) -> None:
         from ._run import end_note
