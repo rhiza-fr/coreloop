@@ -190,7 +190,8 @@ message comes after them. Other text in an assistant section is fixed assistant 
 Placeholders: `{{name}}` for a parameter (an array one item per line), `{{env:VAR}}` and
 `{{coreloop:name}}` (`root`, `model`, `version`, `home`, `tools`, `package_dir`). In a
 `bash` call's `command` each value is quoted as one shell argument, since the values come
-from a model. `each = true` makes one call per item of the one array parameter the call
+from a model; so write the placeholder bare: one inside quotes or backticks (`'{{x}}'`)
+is an error when the template is read. `each = true` makes one call per item of the one array parameter the call
 names (none when it is empty or not given). A template that calls a tool missing from the
 table's `tools`, calls `subagent` or another `[config.agents]` subagent, uses an unknown
 parameter, or never uses one of its parameters (`task` when it has none) is an error when

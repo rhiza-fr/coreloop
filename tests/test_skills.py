@@ -396,6 +396,27 @@ async def test_without_a_front_end_a_skill_returns_its_text_and_names_missing_to
     assert "grep" not in agent.tools
 
 
+@pytest.mark.asyncio
+async def test_a_template_skill_fills_coreloop_placeholders_after_parsing(
+    home: Path, tmp_path: Path
+):
+    """A Windows root in a call line is not a TOML escape, and {{coreloop:x}} is filled
+    as in subagent templates ({coreloop:x} too)."""
+    (home / "skills").mkdir(parents=True)
+    (home / "skills" / "look.md").write_text(
+        "---\ndescription: d\n---\nIn {{coreloop:root}} and {coreloop:root}.\n\n"
+        '## assistant\n\n- read: { path = "{{coreloop:root}}/a.md" }\n',
+        "utf-8",
+    )
+    repl = _with_skill(tmp_path, _UI(answer=True))
+    prompt = await repl.command("/look", lambda _r: None)
+    assert isinstance(prompt, _run.Prompt)
+    root = str(tmp_path.resolve())
+    assert f"In {root} and {root}." in prompt
+    (call,) = prompt.after[0].tool_calls or []
+    assert json.loads(call.function.arguments) == {"path": f"{root}/a.md"}
+
+
 def test_the_header_lists_the_skill_tool_with_the_tools(home: Path, tmp_path: Path):
     repl = _with_skill(tmp_path, None)
     header = _run._default_header(cast("Any", repl.agent), "default")

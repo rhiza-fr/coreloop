@@ -65,7 +65,7 @@ base_url = "https://api.together.xyz/v1"
 api_key  = "{{TOGETHER_API_KEY}}"
 ```
 
-`{{VAR_NAME}}` in any string value is interpolated from the environment. A `.env` file in the current directory or a parent is loaded first. `plugins` lists
+`{{VAR_NAME}}` in any string value is interpolated from the environment. A `.env` file in the current directory or a parent is loaded first; variables already set win, and since it may come with a cloned repo it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. A key that is neither a profile key nor `config` or `plugins` logs a warning and is
 ignored. The shipped `src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai`
@@ -381,6 +381,7 @@ allow = ["edit:docs/*"]               # a path glob is more specific than a bare
 deny = ["*:~/.ssh/*"]                 # never, whatever else matches
 default = "allow"                     # calls no rule matches
 # protect = []                        # drop the built-in denies (~/.ssh, ~/.claude, sessions)
+#                                     # "!read:~/x/*" is an exception to them
 ```
 
 A `bash` command that names a path outside the root (`~/x`, `/d/other`, `../x`) asks

@@ -110,6 +110,8 @@ def _entry(path: Path, role: str, body: str) -> Entry:
 
 def _call(path: Path, tool: str, args: str) -> dict[str, Any]:
     if not args.startswith("{") or args.startswith("{{"):
+        if tool == "bash":
+            _check_quoting(path, args)
         return {"tool": tool, BARE: args}
     try:
         table = tomllib.loads(f"a = {args}")["a"]
@@ -117,7 +119,31 @@ def _call(path: Path, tool: str, args: str) -> dict[str, Any]:
         raise ValueError(f"{path}: - {tool}: {exc}") from exc
     if "tool" in table:
         raise ValueError(f"{path}: - {tool}: 'tool' is not an argument")
+    if tool == "bash" and isinstance(table.get("command"), str):
+        _check_quoting(path, table["command"])
     return {"tool": tool, **table}
+
+
+def _check_quoting(path: Path, command: str) -> None:
+    """Refuse a ``{{param}}`` inside quotes or backticks in a bash command: each value
+    is quoted as one shell argument, which is safe only for a bare placeholder (in
+    ``echo '{{x}}'``, x = ``; id;`` would run ``id``)."""
+    quote, i = "", 0
+    while i < len(command):
+        c = command[i]
+        if quote and (m := PLACEHOLDER.match(command, i)):
+            raise ValueError(
+                f"{path}: - bash: put {m.group(0)} outside quotes;"
+                " each value is already quoted as one shell argument"
+            )
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if not quote and c in "'\"`":
+            quote = c
+        elif c == quote:
+            quote = ""
+        i += 1
 
 
 def fill_namespaced(text: str, coreloop: dict[str, str]) -> str:

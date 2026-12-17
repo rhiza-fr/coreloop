@@ -143,7 +143,9 @@ attribute with `each` makes one call per item; this is the only loop.
 
 **Shell injection.** Parameter values come from a model. In a `bash` call's `command`, and
 (not built yet) inside `{{!`...`}}`, a parameter is quoted as one shell argument, as
-coreloop's own `$` does, never spliced in as shell syntax. Other call arguments reach the
+coreloop's own `$` does, never spliced in as shell syntax. A placeholder inside quotes or
+backticks is refused when the template is parsed, since `'{{x}}'` with `x = "; id;"` would
+run `id`. Other call arguments reach the
 tool as JSON and never pass through a shell.
 
 **Execution path.** Calls, and (not built yet) inline commands, run through `exec_tool()`

@@ -462,6 +462,26 @@ notes = { description = "Anything else", optional = true }
     assert [m.content for m in child[3:5]] == ["# a.py", "# b.py"]
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        "- bash: echo '{{x}}'",
+        '- bash: grep "{{x}}" .',
+        "- bash: echo `{{x}}`",
+        "- bash: { command = \"grep '{{x}}' .\" }",
+    ],
+)
+def test_templates_refuse_quoted_placeholders_in_bash(tmp_path, call: str):
+    """Each value is quoted as one shell argument, which holds only for a bare
+    placeholder: echo '{{x}}' with x = "; id;" would run id."""
+    from coreloop.templates import parse_template
+
+    with pytest.raises(ValueError, match="outside quotes"):
+        parse_template(tmp_path / "t.md", f"{{{{x}}}}\n## assistant\n{call}\n")
+    ok = "- bash: echo {{x}} '{{coreloop:root}}' 'literal'"
+    parse_template(tmp_path / "t.md", f"{{{{x}}}}\n## assistant\n{ok}\n")
+
+
 def test_check_spec_rejects_bad_params():
     from coreloop.subagents import check_spec
 

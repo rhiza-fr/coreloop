@@ -233,9 +233,9 @@ def _hooks(spec: dict[str, Any], parent: "Agent") -> list[AgentHooks]:
             spec["permissions"], asker=inherited.asker if inherited else None
         )
         if inherited is not None:
-            for mode, rule in inherited.rules:
-                if mode == "deny":
-                    own.add("deny", rule)
+            for kind, rule in inherited.rules:
+                if kind in ("protect", "except", "deny"):
+                    own.add(kind, rule)
         hooks.append(own)
     elif inherited is not None:
         hooks.append(inherited)
@@ -337,7 +337,9 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
             "properties": {
                 "name": {"type": "string", "description": "A short name, such as auditor."},
                 "task": {"type": "string", "description": "The task, standing on its own."},
-                "tools": string_list("Some of your own tools, never others (default: all of them)."),
+                "tools": string_list(
+                    "Some of your own tools, never others (default: all of them)."
+                ),
                 "system": {
                     "type": "string",
                     "description": "Its system prompt (default: a coding prompt listing its tools).",

@@ -19,7 +19,10 @@ A call is decided by:
 3. else *default* (``"allow"``).
 
 The *protect* rules are deny rules added before the others; by default they cover
-``~/.ssh``, ``~/.claude`` and coreloop's saved sessions, for every tool.
+``~/.ssh``, ``~/.claude`` and coreloop's saved sessions, for every tool. A protect rule
+that starts with ``!`` is an exception to them (not to ``deny`` rules): by default
+``read``, ``ls`` and ``grep`` may reach Claude Code's ``skills``, ``agents``,
+``commands``, ``output-styles`` and ``CLAUDE.md`` in ``~/.claude``.
 
 A ``bash`` call is also checked by the paths its command names: ``~`` and ``$HOME``,
 absolute paths (on Windows also Git Bash's ``/d/...``), and paths with a ``..`` part. A
@@ -51,6 +54,8 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 Mode = Literal["allow", "ask", "deny"]
+# How a rule is kept in Permissions.rules: protect rules and their "!" exceptions apart.
+Kind = Literal["protect", "except", "deny", "ask", "allow"]
 # Appended to denials: models read an error as a problem to fix and try another route.
 BOUNDARY = (
     "This is a boundary, not an error to work around: do not try to reach it with another"
@@ -63,8 +68,15 @@ _WORD = re.compile(r"""[^\s'"`;|&<>()=]+""")
 
 
 def default_protected() -> list[str]:
-    """The default *protect* rules: SSH keys, Claude Code's files, coreloop's sessions."""
-    return ["*:~/.ssh/*", "*:~/.claude/*", f"*:{home_dir() / 'sessions'}/*"]
+    """The default *protect* rules: SSH keys, Claude Code's files, coreloop's sessions;
+    and ``!`` exceptions that let read, ls and grep reach Claude Code's skills, agents,
+    commands, output styles and CLAUDE.md."""
+    dirs = ["~/.ssh", "~/.claude", str(home_dir() / "sessions")]
+    rules = [rule for d in dirs for rule in (f"*:{d}", f"*:{d}/*")]
+    shared = ["skills", "agents", "commands", "output-styles"]
+    readable = [f"~/.claude/{d}{tail}" for d in shared for tail in ("", "/*")]
+    readable.append("~/.claude/CLAUDE.md")
+    return rules + [f"!{tool}:{p}" for tool in ("read", "ls", "grep") for p in readable]
 
 
 def command_paths(command: str, cwd: Path) -> list[Path]:
@@ -84,8 +96,11 @@ def _word_path(word: str, cwd: Path) -> Path | None:
             return None
         mount = re.match(r"/([A-Za-z])(?:/(.*))?$", word)
         if os.name == "nt" and mount:  # Git Bash: /d/ai is D:\ai
-            return Path(f"{mount[1]}:/{mount[2] or ''}").resolve()
-        path = Path(word).resolve()
+            if mount[2] is None:
+                return None  # /c, /F: a switch (cmd /c, taskkill /F), not a drive
+            path = Path(f"{mount[1]}:/{mount[2]}").resolve()
+        else:
+            path = Path(word).resolve()
         parent = path.parent
         return path if path.exists() or (parent.exists() and parent != parent.parent) else None
     if ".." in re.split(r"[\\/]", word):
@@ -153,7 +168,7 @@ class Permissions(AgentHooks):
     default: Mode = "allow"
     asker: Asker | None = None
     protect: Iterable[str] | None = None  # None: default_protected()
-    rules: list[tuple[Mode, str]] = field(init=False)
+    rules: list[tuple[Kind, str]] = field(init=False)
 
     def __post_init__(self) -> None:
         # A bare string is one rule, not an iterable of one-letter rules.
@@ -161,7 +176,8 @@ class Permissions(AgentHooks):
         deny, ask, allow, protect = (
             [r] if isinstance(r, str) else r for r in (self.deny, self.ask, self.allow, protect)
         )
-        self.rules = [("deny", r) for r in [*protect, *deny]]
+        self.rules = [("except", r[1:]) if r.startswith("!") else ("protect", r) for r in protect]
+        self.rules += [("deny", r) for r in deny]
         self.rules += [("ask", r) for r in ask]
         self.rules += [("allow", r) for r in allow]
 
@@ -189,7 +205,7 @@ class Permissions(AgentHooks):
         """The agent's ``Permissions`` hook (also inside a hook chain), or None."""
         return find_hook(getattr(agent, "hooks", None), Permissions)
 
-    def add(self, mode: Mode, rule: str) -> None:
+    def add(self, mode: Kind, rule: str) -> None:
         """Add a rule, such as ``add("ask", "edit:~/.coreloop/*")``."""
         self.rules.append((mode, rule))
 
@@ -219,18 +235,41 @@ class Permissions(AgentHooks):
         return mode, path
 
     def _match(self, tool: str, path: Path | None, root: Path) -> Rule | None:
-        """The deciding rule for *tool* on *path*: a deny, else the most specific."""
+        """The deciding rule for *tool* on *path*: a deny or a protect rule no exception
+        lifts, else the most specific."""
         best: Rule | None = None
-        for mode, text in self.rules:
+        excepted: bool | None = None  # whether an exception matches, worked out once
+        for kind, text in self.rules:
+            if kind == "except":
+                continue
+            mode: Mode = "deny" if kind == "protect" else kind
             name, _, pattern = text.partition(":")
             rule = Rule(mode, name.strip(), _expand(pattern.strip(), root) if pattern else "")
             if not rule.matches(tool, path):
+                continue
+            if kind == "protect":
+                if excepted is None:
+                    excepted = self._excepted(tool, path, root)
+                if not excepted:
+                    return rule
                 continue
             if mode == "deny":
                 return rule
             if best is None or rule.rank > best.rank or (rule.rank == best.rank and mode == "ask"):
                 best = rule
         return best
+
+    def _excepted(self, tool: str, path: Path | None, root: Path) -> bool:
+        """Whether a ``!`` protect exception matches *tool* on *path*."""
+        for kind, text in self.rules:
+            if kind == "except":
+                name, _, pattern = text.partition(":")
+                rule = Rule(
+                    "allow", name.strip(), _expand(pattern.strip(), root) if pattern else ""
+                )
+                if rule.matches(tool, path):
+                    return True
+        return False
 
     async def on_before_tool(
         self, agent: "Agent", name: str, args: dict[str, Any], call: ToolCall

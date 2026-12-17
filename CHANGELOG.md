@@ -9,7 +9,8 @@
   path outside the root asks unless an `allow` rule with a path covers it, so `core -p`
   declines it. New `protect` rules, deny rules for every tool, cover `~/.ssh`, `~/.claude`
   and coreloop's saved sessions by default (`[config.permissions] protect = []` turns them
-  off). Denials and out-of-root errors tell the model they are a boundary, not an error
+  off); `!` entries are exceptions, and by default `read`, `ls` and `grep` may still
+  reach Claude Code's skills, agents, commands, output styles and `CLAUDE.md`. Denials and out-of-root errors tell the model they are a boundary, not an error
   to work around. A heuristic, not a sandbox: `cd ..` or a variable gets past it.
 - **Subagents.** A `[config.agents.<name>]` table declares a subagent; naming it in a
   profile's `tools` gives the model a tool that hands it a task. The table sets its
@@ -28,11 +29,13 @@
   context instead of spending turns fetching it. The calls run through the child's hooks
   and show in traces as `prepared`. TOML frontmatter gives the tool named arguments
   (strings or string arrays, optionally optional) instead of one `task`; `{{name}}`
-  fills them and `each = true` makes one call per item. In the library, prepared
+  fills them, quoted as one shell argument in a `bash` command (a placeholder inside
+  quotes is an error), and `each = true` makes one call per item. In the library, prepared
   assistant messages (`meta["prepared"]`) can sit anywhere in a starting history.
 - **Template skills.** A skill with `## assistant` call lines runs them when you type its
   `/command`: the model gets the skill, the calls' results and the next `## user`
-  section in one request. `{{args}}` is the command's text. A project's template skill
+  section in one request. `{{args}}` is the command's text, and `{{coreloop:name}}` works
+  as in subagent templates. A project's template skill
   asks before its calls run.
 - **`/tools add` and `/tools remove`** change the session's tools without restarting
   (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
@@ -113,7 +116,9 @@
   (`large result: 96,000 chars`) instead of a token guess that link-heavy pages beat
   threefold.
 - A `.env` file is read from the directory `core` runs in (or a parent). It was looked
-  for next to the installed package, so only a source checkout found one.
+  for next to the installed package, so only a source checkout found one. Since it may
+  come with a cloned repo, it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`,
+  `VISUAL`, proxy or CA-bundle variables, and variables already set win.
 - **`Agent.ask()`** returns `""` when the run ends without a reply (on tool calls, the turn
   limit or a stop); it used to return an earlier turn's answer.
 - **`web_fetch`** reads at most 1 MB of a page, also when the server sends no

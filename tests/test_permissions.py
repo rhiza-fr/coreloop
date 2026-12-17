@@ -50,7 +50,7 @@ def test_a_rule_with_a_path_does_not_match_a_call_without_one(tmp_path: Path):
 def test_from_config_checks_the_default():
     perms = Permissions.from_config({"ask": ["bash"], "default": "allow"})
     assert perms.rules[-1] == ("ask", "bash")
-    assert ("deny", "*:~/.ssh/*") in perms.rules  # the default protect rules
+    assert ("protect", "*:~/.ssh/*") in perms.rules  # the default protect rules
     with pytest.raises(ValueError, match="allow, ask or deny"):
         Permissions.from_config({"default": "maybe"})
 
@@ -162,6 +162,56 @@ def test_protected_paths_are_denied_for_every_tool(tmp_path: Path, home: Path):
     assert decide(perms, "bash", tmp_path, command="cat ~/.ssh/id_rsa") == "deny"
     assert decide(perms, "bash", tmp_path, command='grep -r x "$HOME/.claude/projects"') == "deny"
     assert decide(Permissions(protect=[]), "bash", tmp_path, command="cat ~/.ssh/id_rsa") == "ask"
+
+
+def test_the_protected_directories_themselves_are_denied(tmp_path: Path, home: Path):
+    root = tmp_path / "project"
+    perms = Permissions(allow=["*"])
+    assert decide(perms, "grep", root, path=str(home / ".ssh"), pattern=".") == "deny"
+    assert decide(perms, "ls", root, path=str(home / ".claude")) == "deny"
+    assert decide(perms, "bash", root, command="grep -r BEGIN ~/.ssh") == "deny"
+    assert decide(perms, "bash", root, command="tar cf - ~/.claude") == "deny"
+
+
+def test_claude_skills_and_agents_are_readable_but_not_writable(tmp_path: Path, home: Path):
+    root = tmp_path / "project"
+    skill = str(home / ".claude" / "skills" / "x" / "SKILL.md")
+    perms = Permissions(allow=["*"])
+    assert decide(perms, "read", root, path=skill) == "allow"
+    assert (
+        decide(perms, "grep", root, path=str(home / ".claude" / "skills"), pattern="a") == "allow"
+    )
+    assert decide(perms, "ls", root, path=str(home / ".claude" / "agents")) == "allow"
+    assert decide(perms, "read", root, path=str(home / ".claude" / "CLAUDE.md")) == "allow"
+    assert decide(perms, "write", root, path=skill) == "deny"
+    assert decide(perms, "bash", root, command=f"cat {skill}") == "deny"
+    assert decide(perms, "read", root, path=str(home / ".claude" / "settings.json")) == "deny"
+    # the exceptions lift only protect rules, never the user's own denies
+    mine = Permissions(deny=["read:~/.claude/skills/*"])
+    assert decide(mine, "read", root, path=skill) == "deny"
+    # and protect = [...] replaces them with the defaults
+    assert decide(Permissions(protect=["*:~/.claude/*"]), "read", root, path=skill) == "deny"
+
+
+def test_a_config_subagent_with_its_own_rules_keeps_protect_and_its_exceptions(
+    tmp_path: Path, home: Path
+):
+    from coreloop.subagents import _hooks
+
+    parent = Agent("m", root=str(tmp_path), hooks=Permissions())
+    (child,) = _hooks({"permissions": {"allow": ["read"]}}, parent)
+    assert isinstance(child, Permissions)
+    skill = str(home / ".claude" / "skills" / "x.md")
+    assert decide(child, "read", tmp_path, path=skill) == "allow"
+    assert decide(child, "read", tmp_path, path=str(home / ".claude" / "x.json")) == "deny"
+
+
+def test_command_switches_are_not_drive_paths(tmp_path: Path):
+    root = tmp_path / "project"
+    root.mkdir()
+    perms = Permissions(allow=["bash"])
+    for command in ["cmd /c dir", "taskkill /F /PID 12", "sed -i '/x/d' a.txt"]:
+        assert decide(perms, "bash", root, command=command) == "allow", command
 
 
 def test_bash_paths_outside_the_root_ask(tmp_path: Path, home: Path):

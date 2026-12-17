@@ -171,10 +171,16 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
         async def run(agent: Any, arg: str, skill: Skill = skill, ask: bool = ask) -> Prompt | str:
             if await open_skill(repl, skill, ask=ask, project=ask, by=f"/{skill.name}") is None:
                 return f"/{skill.name} not run: its tools were not allowed."
-            text = render(skill, repl)
-            entries = parse_body(text, skill.path)
+            # Parsed before placeholders are filled: a filled Windows path would be a
+            # TOML escape. A template fills {{coreloop:x}} itself, so {coreloop:x} too.
+            body = re.sub(r"(?<!\{)\{coreloop:(\w+)\}(?!\})", r"{{coreloop:\1}}", skill.body)
+            try:
+                entries = parse_body(body, skill.path)
+            except ValueError as exc:
+                return f"/{skill.name} not run: {exc}"
             if any(e.calls for e in entries):
                 return await _template_prompt(repl, skill, entries, arg, ask=ask)
+            text = render(skill, repl)
             request = arg or NO_REQUEST
             return Prompt(f'<skill name="{skill.name}">\n{text}\n</skill>\n\n{request}')
 

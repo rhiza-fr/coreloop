@@ -194,10 +194,7 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
     )
     rules.append("When the task is done, reply with a short summary.")
     body = "\n".join(f"- {rule}" for rule in rules)
-    return (
-        f"{head} Your tools:\n"
-        f"{listing}\n\nRules:\n{body}"
-    )
+    return f"{head} Your tools:\n{listing}\n\nRules:\n{body}"
 
 
 def _import_plugin(name: str) -> None:
