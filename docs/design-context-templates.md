@@ -202,6 +202,36 @@ Measured on the `pydev` tasks (numbers in `evals/pydev/README.md`):
 - Steps 3 and 4 go ahead anyway (decided 2026-12-17): a template written as the starting
   message history is worth having for clarity and reuse, not only for tokens.
 
+## Next (handoff, 2026-12-17)
+
+Branch `feat/context-templates` (from `feat/subagents`), not pushed. Done: `preload`,
+`params`/`each` (b6ea4f2), templates for `[config.agents]` (33e1b23), filtering docs
+(76172ef), template skills run as `/commands` (bb520ac). Prepared calls may sit anywhere
+in a starting history (`Agent._run_prepared`); the shared code is `coreloop/templates.py`.
+
+To build, in this order:
+
+1. **Inline `{{!`cmd`}}`** in message text (skills and subagent templates): run through
+   `exec_tool()` as the `bash` tool would, with the agent's hooks; parameters quoted.
+2. **Skills loaded by the model** (`skill` tool): append a prepared assistant message
+   after the `skill` result so its calls run before the next LLM call. Today the model
+   gets the call lines as text and nothing runs.
+3. **Profile templates**: a profile's starting history at session start and `/new`;
+   only `{{env:}}` and `{{coreloop:}}`. Decide whether `-p` gets it.
+4. **A total budget** for the prepared part, past which results are cut with a note.
+
+To test:
+
+- Template skill in the TUI (inline and full screen) in a herdr pane: only piped stdin
+  and scenarios have run it so far. Check how prepared calls display.
+- `/agents` with a `template` table; `/self` editing a `template` key (the file is read
+  at each call, the key is checked on reload).
+- Re-measure pydev with the reviewer and tester as templates, with filtered output
+  (`pytest -q | tail`, `git diff -U1`), against the step 1 numbers.
+- A model with a strict chat template (Mistral) on `user` right after `tool`.
+- Housekeeping: `uv run pytest -m scenario` and `ty check` collect `evals/pydev` test
+  files; add `evals` to `norecursedirs` and the ty exclude list.
+
 ## Open questions
 
 - Inline TOML and Markdown files, or Markdown only?
