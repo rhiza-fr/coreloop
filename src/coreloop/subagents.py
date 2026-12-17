@@ -25,8 +25,8 @@ system prompt, a profile name from the config and extra deny rules.
 """
 
 import asyncio
-from pathlib import Path
 from collections.abc import Collection
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .hooks import AgentHooks, MaxTurnsHook

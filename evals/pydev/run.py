@@ -22,7 +22,6 @@ so the real config is never changed. Needs the local llama.cpp server and cq.
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -36,11 +35,22 @@ CORE = Path(sys.executable).parent / ("core.exe" if os.name == "nt" else "core")
 USER_HOME = Path(os.environ.get("CORELOOP_HOME", Path.home() / ".coreloop"))
 
 
-def sh(cmd: list[str], cwd: Path, env: dict | None = None, timeout: float = 600) -> subprocess.CompletedProcess:
+def sh(
+    cmd: list[str], cwd: Path, env: dict | None = None, timeout: float = 600
+) -> subprocess.CompletedProcess:
     env = {**os.environ, **(env or {})}
     env.pop("VIRTUAL_ENV", None)  # the project's own venv, not coreloop's
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout)
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
 
 
 def last_line(text: str) -> str:
@@ -52,8 +62,13 @@ def make_repo(dest: Path, agent: str | None) -> None:
     shutil.copytree(HERE / "template", dest)
     if sh(["uv", "sync", "-q"], dest).returncode:  # before the commit, so uv.lock is in it
         sys.exit(f"uv sync failed in {dest}")
-    for args in (["init", "-q"], ["config", "user.name", "eval"], ["config", "user.email", "eval@local"],
-                 ["add", "-A"], ["commit", "-qm", "Initial ledger"]):
+    for args in (
+        ["init", "-q"],
+        ["config", "user.name", "eval"],
+        ["config", "user.email", "eval@local"],
+        ["add", "-A"],
+        ["commit", "-qm", "Initial ledger"],
+    ):
         sh(["git", *args], dest)
     if agent:
         shutil.copy(HERE / "fixtures" / "broken_core.py", dest / "src" / "ledger" / "core.py")
@@ -72,12 +87,19 @@ def make_home(home: Path, profile: str, agent: str | None) -> str:
         return profile
     raw = tomllib.loads(text)
     prof = raw["profiles"][profile]
-    spec = prof.get("config", {}).get("agents", {}).get(agent) or raw.get("config", {}).get("agents", {}).get(agent)
+    spec = prof.get("config", {}).get("agents", {}).get(agent) or raw.get("config", {}).get(
+        "agents", {}
+    ).get(agent)
     if not spec:
         sys.exit(f"profile {profile} has no subagent {agent}")
     name = f"eval-{agent}"
-    lines = [f"\n[profiles.{name}]", f"base_url = {json.dumps(prof['base_url'])}", f"model = {json.dumps(prof['model'])}",
-             f"tools = {json.dumps(spec.get('tools', []))}", f"system = {json.dumps(spec.get('system', ''))}"]
+    lines = [
+        f"\n[profiles.{name}]",
+        f"base_url = {json.dumps(prof['base_url'])}",
+        f"model = {json.dumps(prof['model'])}",
+        f"tools = {json.dumps(spec.get('tools', []))}",
+        f"system = {json.dumps(spec.get('system', ''))}",
+    ]
     if spec.get("max_turns"):
         lines.append(f"[profiles.{name}.config.ui.core]\nmax_turns = {int(spec['max_turns'])}")
     (home / "config.toml").write_text(text + "\n" + "\n".join(lines) + "\n", encoding="utf-8")
@@ -86,12 +108,21 @@ def make_home(home: Path, profile: str, agent: str | None) -> str:
 
 def agent_stats(trace: Path) -> list[dict]:
     """Per agent run: turns, tokens, peak prompt tokens, end reason."""
-    events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line.strip()]
-    names = {e["call"]["id"]: e["call"]["function"]["name"] for e in events if e["kind"] == "tool_start"}
+    events = [
+        json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    names = {
+        e["call"]["id"]: e["call"]["function"]["name"] for e in events if e["kind"] == "tool_start"
+    }
     runs: dict[str, dict] = {}
     for e in events:
         if e["kind"] == "run_start":
-            runs[e["run_id"]] = {"agent": names.get(e.get("parent_call_id"), "top"), "turns": 0, "tokens": 0, "peak": 0}
+            runs[e["run_id"]] = {
+                "agent": names.get(e.get("parent_call_id"), "top"),
+                "turns": 0,
+                "tokens": 0,
+                "peak": 0,
+            }
         run = runs.get(e["run_id"])
         if run and e["kind"] == "turn_end":
             usage = (e.get("assistant") or {}).get("usage") or {}
@@ -114,22 +145,48 @@ def run_once(kind: str, profile: str, n: int, out: Path, dry: bool) -> dict:
     if agent:
         pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
         prompt = f'Context:\n\n<file path="pyproject.toml">\n{pyproject}\n</file>\n\nTask: {prompt}'
-    env = {"CORELOOP_HOME": str(home), "CORELOOP_CONFIG": str(home / "config.toml"), "NO_COLOR": "1"}
+    env = {
+        "CORELOOP_HOME": str(home),
+        "CORELOOP_CONFIG": str(home / "config.toml"),
+        "NO_COLOR": "1",
+    }
     t0 = time.monotonic()
     reply = ""
     if not dry:
-        res = sh([str(CORE), "-p", prompt, "--profile", used, "--root", str(repo), "--trace", str(trace)],
-                 repo, env, timeout=2400)
+        res = sh(
+            [
+                str(CORE),
+                "-p",
+                prompt,
+                "--profile",
+                used,
+                "--root",
+                str(repo),
+                "--trace",
+                str(trace),
+            ],
+            repo,
+            env,
+            timeout=2400,
+        )
         reply = res.stdout.strip()[-1500:]
     seconds = round(time.monotonic() - t0)
     hidden = HERE / "hidden" / f"test_{'t1' if agent else kind}.py"
     pytest = ["uv", "run", "pytest", "-q", "--tb=no", "-p", "no:cacheprovider"]
     result = {
-        "kind": kind, "profile": profile, "n": n, "seconds": seconds, "dir": str(work),
+        "kind": kind,
+        "profile": profile,
+        "n": n,
+        "seconds": seconds,
+        "dir": str(work),
         # -c and --rootdir: the hidden test lives in coreloop's tree, whose pytest config must not apply.
-        "hidden": last_line(sh([*pytest, "-c", "pyproject.toml", "--rootdir", ".", str(hidden)], repo).stdout),
+        "hidden": last_line(
+            sh([*pytest, "-c", "pyproject.toml", "--rootdir", ".", str(hidden)], repo).stdout
+        ),
         "own": last_line(sh(pytest, repo).stdout),
-        "ruff": last_line(sh(["uv", "run", "ruff", "check", "--output-format", "concise", "."], repo).stdout),
+        "ruff": last_line(
+            sh(["uv", "run", "ruff", "check", "--output-format", "concise", "."], repo).stdout
+        ),
         "commits": len(sh(["git", "log", "--oneline"], repo).stdout.strip().splitlines()) - 1,
         "uncommitted": sh(["git", "status", "--short"], repo).stdout.strip().splitlines(),
         "agents": agent_stats(trace) if trace.exists() else [],
@@ -137,31 +194,41 @@ def run_once(kind: str, profile: str, n: int, out: Path, dry: bool) -> dict:
     }
     if agent == "tester":
         result["src_changed"] = (repo / "src/ledger/core.py").read_text(encoding="utf-8") != (
-            HERE / "fixtures/broken_core.py").read_text(encoding="utf-8")
+            HERE / "fixtures/broken_core.py"
+        ).read_text(encoding="utf-8")
     if agent == "worker":
         result["tests_changed"] = (repo / "tests/test_core.py").read_text(encoding="utf-8") != (
-            HERE / "fixtures/failing_tests.py").read_text(encoding="utf-8")
+            HERE / "fixtures/failing_tests.py"
+        ).read_text(encoding="utf-8")
     (work / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("kind", choices=["t1", "t2", "t3", "tester", "worker"])
     p.add_argument("--profile", default="pydev")
     p.add_argument("--runs", type=int, default=1)
     p.add_argument("--out", default="D:/tmp/pydev-eval/" + datetime.now().strftime("%Y%m%d-%H%M%S"))
-    p.add_argument("--dry-run", action="store_true", help="Set up and score without running the agent")
+    p.add_argument(
+        "--dry-run", action="store_true", help="Set up and score without running the agent"
+    )
     args = p.parse_args()
     out = Path(args.out)
     for n in range(1, args.runs + 1):
         r = run_once(args.kind, args.profile, n, out, args.dry_run)
         total = sum(a["tokens"] for a in r["agents"])
         peak = max((a["peak"] for a in r["agents"]), default=0)
-        print(f"{args.profile} {args.kind} #{n}: {r['seconds']}s hidden [{r['hidden']}] own [{r['own']}] "
-              f"ruff [{r['ruff']}] commits {r['commits']} tokens {total} peak {peak}")
+        print(
+            f"{args.profile} {args.kind} #{n}: {r['seconds']}s hidden [{r['hidden']}] own [{r['own']}] "
+            f"ruff [{r['ruff']}] commits {r['commits']} tokens {total} peak {peak}"
+        )
         for a in r["agents"]:
-            print(f"    {a['agent']:<9} turns {a['turns']:>3} tokens {a['tokens']:>7} peak {a['peak']:>6} {a.get('reason', '')}")
+            print(
+                f"    {a['agent']:<9} turns {a['turns']:>3} tokens {a['tokens']:>7} peak {a['peak']:>6} {a.get('reason', '')}"
+            )
     print(f"results: {out}")
 
 
