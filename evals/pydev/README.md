@@ -68,3 +68,22 @@ lead used the parameters every time, but passed `files` only in t1.
 Whole task: t1 115k to 161k, t2 181k to 339k (step 2 runs had more review rounds, and
 one reviewer hit `max_turns` testing behaviour with bash). No saving: step 2 is kept as
 a feature for structured input, not applied to the installed config.
+
+## templates (context templates steps 3 and 4), 2026-12-17
+
+The installed config, now with `template` in place of `preload` (same calls), against a copy
+whose reviewer and tester templates run `git diff -U1` instead of `git diff`. t1 and t2,
+two runs each, all passing the hidden tests with ruff clean. Mean per subagent call:
+
+| Agent | Templates calls, turns, tokens | `-U1` calls, turns, tokens |
+|---|---|---|
+| reviewer | 5, 3.0, 16.9k | 5, 4.0, 21.1k |
+| tester | 5, 8.0, 45.3k | 8, 6.5, 41.3k |
+| worker | 5, 8.4, 39.0k | 6, 8.7, 36.1k |
+
+Whole task, tokens and time: templates t1 175k / 200 s and 211k / 253 s (two review
+rounds), t2 139k / 150 s and 134k / 137 s; `-U1` t1 404k / 400 s (two worker and four tester
+rounds) and 180k / 204 s, t2 158k / 142 s and 146k / 142 s. Templates hold the step 1
+saving against the baseline (t1 194k / 265 s, t2 225k); the spread comes from the number of
+worker, tester and review rounds the lead runs. `-U1` saves nothing on diffs this small and
+is not applied. Traces: `D:/tmp/ctx-tpl2/`.
