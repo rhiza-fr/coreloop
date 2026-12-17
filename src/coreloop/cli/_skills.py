@@ -429,7 +429,7 @@ class SelfFiles(AgentHooks):
         )
         for name in changed:
             if name in new:
-                check_spec(name, new[name])
+                check_spec(name, new[name], new)
         agent = self.repl.agent
         for name in changed:
             if name in new:

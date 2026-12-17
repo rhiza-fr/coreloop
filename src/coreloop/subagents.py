@@ -26,6 +26,7 @@ system prompt, a profile name from the config and extra deny rules.
 
 import asyncio
 from pathlib import Path
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from .hooks import AgentHooks, MaxTurnsHook
@@ -63,9 +64,11 @@ SUBAGENT_NOTE = (
 )
 
 
-def check_spec(name: str, spec: Any) -> dict[str, Any]:
+def check_spec(name: str, spec: Any, agents: Collection[str] = ()) -> dict[str, Any]:
     """The table of subagent *name*, checked; raises ``TypeError`` when it is not a
-    table and ``ValueError`` for a bad one."""
+    table and ``ValueError`` for a bad one. *agents* are the names of the config's
+    subagents, which a template may not call (nor ``subagent``): that would start a
+    child before the parent's first turn."""
     from .toolset import BUILTIN_TOOL_NAMES
 
     if name in BUILTIN_TOOL_NAMES:
@@ -86,6 +89,8 @@ def check_spec(name: str, spec: Any) -> dict[str, Any]:
         raise ValueError(f"config.agents.{name}: template: {exc}") from exc
     spec = {**spec, "params": tpl.meta.get("params", {})}
     calls = [c for e in tpl.entries for c in e.calls]
+    if children := sorted({c["tool"] for c in calls} & ({"subagent"} | set(agents))):
+        raise ValueError(f"config.agents.{name}: a template cannot call {', '.join(children)}")
     tools = spec.get("tools")
     if isinstance(tools, list) and (
         missing := sorted({c["tool"] for c in calls} - {str(t) for t in tools})
@@ -151,7 +156,8 @@ def make_subagent_tool(
     *profile* is the caller's merged profile; its ``[config.tool.*]`` settings
     configure the child's tools when the table names no profile of its own.
     """
-    params = check_spec(name, spec).get("params") or {}
+    agents = (get_config("agents", profile) or {}) if profile is not None else {}
+    params = check_spec(name, spec, agents).get("params") or {}  # agents: an early error
 
     async def run(ctx: RunContext, **values: Any) -> ToolResult:
         from .agent import delegate
@@ -160,6 +166,9 @@ def make_subagent_tool(
         tpl = _template(spec) if "template" in spec else None  # read at each call
         system = spec.get("system") or (tpl.meta.get("system") if tpl else None)
         child = _build({**spec, "system": system}, parent, profile)
+        if tpl and (children := _agent_calls(tpl, child.tools)):
+            # The file is read at each call and the config can change, so check again.
+            return _refuse(f"the {name} template cannot call {', '.join(children)}.")
         return await delegate(
             child,
             _render(params, values),
@@ -335,6 +344,18 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
         fn=run,
         context_param="ctx",
     )
+
+
+def is_agent_tool(info: ToolInfo) -> bool:
+    """Whether calling *info* runs a subagent."""
+    return getattr(info.fn, "__module__", None) in ("coreloop.subagents", "coreloop.agent")
+
+
+def _agent_calls(tpl: Template, tools: "dict[str, ToolInfo]") -> list[str]:
+    """The tools *tpl* calls that run a subagent: templates prepare context, they do
+    not orchestrate."""
+    called = {c["tool"] for e in tpl.entries for c in e.calls}
+    return sorted(n for n in called if n in tools and is_agent_tool(tools[n]))
 
 
 def _refuse(text: str) -> ToolResult:

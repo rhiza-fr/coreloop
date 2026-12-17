@@ -26,6 +26,7 @@ from ..events import Event, RunStart, ToolEnd, ToolStart
 from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
 from ..profiles import config_path, get_config
+from ..subagents import is_agent_tool
 from ..tool_registry import ToolInfo, list_tools
 from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
@@ -607,11 +608,6 @@ def tool_source(info: ToolInfo) -> str:
     if info.name == "coreloop_config":
         return "/self"
     return "built-in" if module.startswith("coreloop.") else "plugin"
-
-
-def is_agent_tool(info: ToolInfo) -> bool:
-    """Whether calling *info* runs a subagent."""
-    return getattr(info.fn, "__module__", None) in ("coreloop.subagents", "coreloop.agent")
 
 
 def _default_header(agent: Agent, profile: str | None = None) -> Text:

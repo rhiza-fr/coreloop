@@ -192,8 +192,10 @@ Placeholders: `{{name}}` for a parameter (an array one item per line), `{{env:VA
 `bash` call's `command` each value is quoted as one shell argument, since the values come
 from a model. `each = true` makes one call per item of the one array parameter the call
 names (none when it is empty or not given). A template that calls a tool missing from the
-table's `tools`, uses an unknown parameter, or never uses one of its parameters (`task`
-when it has none) is an error when the config loads.
+table's `tools`, calls `subagent` or another `[config.agents]` subagent, uses an unknown
+parameter, or never uses one of its parameters (`task` when it has none) is an error when
+the config loads. Templates are a quickstart, not orchestration: a call that would start an
+agent is also refused at each call, since the file is read again then.
 
 The calls go through the child's hooks: permissions, validation, timeouts and the tools'
 output limits apply, and in `core -p` a call that would ask is declined. A failed call

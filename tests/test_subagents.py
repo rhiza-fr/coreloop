@@ -883,5 +883,41 @@ def test_check_spec_rejects_a_bad_template(tmp_path):
         check("Do {{task}} {{x}}")
     with pytest.raises(ValueError, match="template calls bash, not in tools"):
         check("{{task}}\n## assistant\n- bash: ls", tools=["read"])
+    with pytest.raises(ValueError, match="template cannot call subagent"):
+        check("{{task}}\n## assistant\n- subagent: x")
+    with pytest.raises(ValueError, match="template cannot call b"):
+        path.write_text("{{task}}\n## assistant\n- b: x", encoding="utf-8")
+        check_spec("a", {"description": "d", "template": str(path)}, {"b": {}})
     with pytest.raises(ValueError, match="template:"):
         check_spec("a", {"description": "d", "template": str(tmp_path / "none.md")})
+
+
+@pytest.mark.asyncio
+async def test_config_agent_template_cannot_start_a_subagent_at_call_time(monkeypatch, tmp_path):
+    """The file is read at each call: an edit after load that calls an agent is refused."""
+    from coreloop.toolset import build_tools
+
+    path = tmp_path / "t.md"
+    path.write_text("Do {{task}}", encoding="utf-8")
+    seen: list[Message] = []
+
+    def reply(messages: list[Message]) -> Message:
+        if messages[-1].content == "go":
+            return _call("a", json.dumps({"task": "x"}), call_id="call_a")
+        if messages[0].content == "go":
+            seen.append(messages[-1])
+            return _text("parent done")
+        raise AssertionError("the child must not start")
+
+    _fake_llm(monkeypatch, reply)
+    profile = _profile(
+        a={"description": "A", "tools": ["b"], "template": str(path)},
+        b={"description": "B", "tools": ["read"]},
+    )
+    (tool,) = build_tools(["a"], tmp_path, profile)
+    path.write_text("{{task}}\n## assistant\n- b: x", encoding="utf-8")
+    parent = Agent(model="t", cache_dir=None, root=str(tmp_path), tools=[tool])
+    await parent.ask("go")
+
+    (result,) = seen
+    assert result.role == "tool" and "the a template cannot call b" in (result.content or "")
