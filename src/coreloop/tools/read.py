@@ -79,7 +79,7 @@ def make_read_tool(
             result += f"\n[Truncated: showing lines {_offset + 1}-{_offset + _limit}. Call again with offset={_offset + _limit + 1} to continue.]"
         return result
 
-    info = _make_tool_info(read)
+    info = _make_tool_info(read, truncate="end")
     info.parameters["properties"]["limit"]["description"] = (
         f"Maximum number of lines to return (default and at most {max_lines})."
     )

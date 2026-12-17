@@ -23,6 +23,7 @@ from ._api_client import (
     stream_chat,
 )
 from ._cache import make_cache
+from ._result_cap import cap_text, result_limit
 from ._tool_execution import exec_tool
 from .events import (
     Event,
@@ -179,6 +180,7 @@ class Agent:
         backend: Backend | None = None,
         llm_extra_body: dict[str, Any] | None = None,
         context_window: int | None = None,
+        max_result_tokens: int | None = None,
         # Prompt, tools and hooks
         system: str | None = None,
         system_nonce: bool = False,
@@ -210,6 +212,8 @@ class Agent:
         # Context window (tokens) for the current model: context_window, else what the
         # server reported (discover_context_window()).
         self.served_context_window: int | None = context_window
+        # Tokens one tool result may add to the history; None: min(window // 8, 8192).
+        self.max_result_tokens = max_result_tokens
         # Retries for requests that fail before streaming (429/5xx, connection errors).
         self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
@@ -781,6 +785,7 @@ class Agent:
             "llm_timeout": self.llm_timeout,
             "llm_extra_body": self.llm_extra_body,
             "context_window": self.context_window,
+            "max_result_tokens": self.max_result_tokens,
             "cache_dir": None,
             "backend": self.backend,
             "system_nonce": self.system_nonce,
@@ -934,8 +939,14 @@ class Agent:
                 else:
                     self._messages.append(_tool_message(*outcome))
             raise
+        limit = result_limit(self.max_result_tokens, self.served_context_window)
         for tc, result, tool_duration in results:
             tool_msg = _tool_message(tc, result, tool_duration)
+            info = self._resolve_tool(tc.function.name)
+            capped = cap_text(tool_msg.content or "", limit, info.truncate if info else "middle")
+            if capped != tool_msg.content:
+                tool_msg.meta["full_output"] = tool_msg.content
+                tool_msg.content = capped
             self._messages.append(tool_msg)
             yield self._emit(
                 ToolEnd(run_id=self._run_id, turn=turn, call=tc, result=tool_msg, prepared=prepared)

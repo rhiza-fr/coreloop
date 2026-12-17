@@ -84,4 +84,5 @@ def _make_tool_info(fn, **overrides) -> ToolInfo:
         fn=fn,
         context_param=_context_param(fn),
         parallel_safe=overrides.pop("parallel_safe", True),
+        truncate=overrides.pop("truncate", "middle"),
     )

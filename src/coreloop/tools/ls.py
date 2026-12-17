@@ -65,4 +65,4 @@ def make_ls_tool(
 
         return "\n".join(lines) if lines else "(empty directory)"
 
-    return _make_tool_info(ls)
+    return _make_tool_info(ls, truncate="end")

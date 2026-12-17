@@ -77,6 +77,7 @@ Agent(
     backend: Backend | None = None,       # request/stream format; default OpenAI-compatible
     llm_extra_body: dict | None = None,   # merged into every request body
     context_window: int | None = None,    # tokens; for servers that do not report it
+    max_result_tokens: int | None = None, # cap per tool result; default min(window // 8, 8192)
     # Prompt, tools and hooks
     system: str | None = None,
     system_nonce: bool = False,           # per-run nonce in the system prompt (defeats Ollama prefix reuse)

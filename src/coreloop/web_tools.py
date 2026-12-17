@@ -172,7 +172,7 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
             page += f"\n\n[... {len(text) - start - len(page)} more characters; call again with offset={start + len(page)}]"
         return page
 
-    fetch = _make_tool_info(web_fetch)
+    fetch = _make_tool_info(web_fetch, truncate="end")
     cap = (
         f"{max_chars}"
         if max_chars
@@ -181,4 +181,4 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
     fetch.parameters["properties"]["limit"]["description"] = (
         f"Maximum number of characters to return (default and at most {cap})."
     )
-    return [_make_tool_info(web_search), fetch]
+    return [_make_tool_info(web_search, truncate="end"), fetch]

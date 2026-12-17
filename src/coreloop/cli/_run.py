@@ -1022,6 +1022,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         agent.http_request_timeout = cfg.http_request_timeout
         agent.tool_timeout = cfg.tool_timeout
         agent.context_window = cfg.context_window
+        agent.max_result_tokens = cfg.max_result_tokens
         repl._probed = None  # the window may differ even for the same model and endpoint
         repl.profile_name = arg
         repl.profile = raw

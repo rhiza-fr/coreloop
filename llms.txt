@@ -90,6 +90,7 @@ Agent(
     model, *,
     base_url="http://localhost:11434/v1", api_key=None, backend=None, llm_extra_body=None,
     context_window=None,  # tokens; skips discovery (hosted APIs do not report it)
+    max_result_tokens=None,  # cap per tool result (any tool); default min(window // 8, 8192); full text in meta["full_output"]
     system=None, system_nonce=False,
     tools=None,      # built-in names, @tool names, or ToolInfo objects
     root=None,       # file and bash tools are scoped to it

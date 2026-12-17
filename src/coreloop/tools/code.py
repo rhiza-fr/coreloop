@@ -106,13 +106,13 @@ def make_code_tool(
     name: str = "python",
     tools: Sequence[str] | None = None,
     python: str = sys.executable,
-    max_chars: int = 20_000,
+    max_chars: int | None = None,
 ) -> ToolInfo:
     """Build the code-mode tool.
 
     *tools* limits which of the agent's tools the script may call (default: all
     except code tools). *python* is the interpreter to run scripts with. Output
-    beyond *max_chars* is truncated. The agent's ``tool_timeout`` bounds the
+    beyond *max_chars* is truncated (default: only the agent's result cap). The agent's ``tool_timeout`` bounds the
     whole script; the process is killed when it expires.
     """
 
@@ -195,8 +195,8 @@ async def _write(proc: asyncio.subprocess.Process, obj: dict) -> None:
     await proc.stdin.drain()
 
 
-def _result(text: str, is_error: bool, calls: int, max_chars: int) -> ToolResult:
-    if len(text) > max_chars:
+def _result(text: str, is_error: bool, calls: int, max_chars: int | None) -> ToolResult:
+    if max_chars is not None and len(text) > max_chars:
         text = text[:max_chars] + f"\n[truncated: {len(text) - max_chars} more characters]"
     return ToolResult(content=text, data={"tool_calls": calls}, is_error=is_error)
 

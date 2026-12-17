@@ -23,6 +23,17 @@ All file tools reject path traversal and are scoped to `root`.
 | `ask_user` | Ask the user a question, with up to 9 options, and wait for the answer. The `core` REPL shows it in a question card; in the library, `make_ask_tool(asker)` with `async def asker(question, options) -> str \| None`. Without an asker the model is told to decide itself |
 | `skill` | Load a skill by name: the instructions in `<name>/SKILL.md` or `<name>.md` from the bundled skills, `~/.coreloop/skills/` and `<root>/.coreloop/skills/`. The description lists them. The `core` REPL also adds the tools a skill names, after asking you; elsewhere the text notes the tools the session lacks. Library: `make_skill_tool(root)`, `SkillLoader.of(agent).opener` |
 
+Every tool result, built-in, MCP, plugin or subagent, is capped where it joins the
+history: at most `max_result_tokens` (profile key or `Agent` argument; default
+`min(window // 8, 8192)` tokens, 8192 when the window is unknown), counted as 3 chars per
+token. A longer result keeps its head and tail with a marker in the middle:
+`[showing the first N and last M of T chars (~K tokens); narrow the call (| tail, rg, fewer
+files) to see the rest]`. Tools that page (`read`, `ls`, `grep`, `web_search`,
+`web_fetch`) keep the head instead (`ToolInfo.truncate = "end"`). The full text stays on
+the tool message as `meta["full_output"]`, never sent to the model, so the trace and the
+session file have it. `[config.tool.bash]`, `[config.tool.grep]` and `[config.tool.python]`
+`max_chars` cut a tool's output earlier; none is set by default.
+
 To extend the bash blocklist, build the tool yourself:
 `make_bash_tool(root=".", dangerous_patterns=DEFAULT_DANGEROUS_PATTERNS + [r"\bcurl\b"])`.
 
@@ -76,7 +87,7 @@ script prints is returned to the LLM, so large intermediate results stay out of 
 agent = Agent(model="...", tools=[list_items, stock_level, "python"], hooks=Policy())
 ```
 
-`make_code_tool(name="python", tools=None, python=sys.executable, max_chars=20_000)`:
+`make_code_tool(name="python", tools=None, python=sys.executable, max_chars=None)`:
 `tools` limits which tools scripts may call. The agent's `tool_timeout` bounds the whole
 script, and the process is killed when it expires. Scripts run with `python -I` in the
 agent's `root`.
