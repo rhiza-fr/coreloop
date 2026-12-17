@@ -428,7 +428,9 @@ All are profile keys too; `compact_at = 200000` keeps a 1M model fast and cheap.
   Key Decisions, Files, Next Steps); a summary without them gets one nudge. A later
   compaction updates the earlier summary.
 - The new history: the system message, messages with `meta["pinned"]` (a subagent's
-  context files) and loaded skills, then one user message with the summary, the files
+  context files), loaded skills and the `<skill>` block of a user message with
+  `meta["skill"]` (the REPL's `/name` skill commands; the request after the block becomes
+  the task), then one user message with the summary, the files
   `edit` and `write` changed, and, mid-run, the task in the user's words. Between prompts
   an assistant acknowledgement follows it.
 - The replaced messages stay on the summary message as `meta["compacted"]` (never sent),

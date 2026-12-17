@@ -182,7 +182,10 @@ def skill_commands(repl: "_Repl") -> "dict[str, Command]":
                 return await _template_prompt(repl, skill, entries, arg, ask=ask)
             text = render(skill, repl)
             request = arg or NO_REQUEST
-            return Prompt(f'<skill name="{skill.name}">\n{text}\n</skill>\n\n{request}')
+            return Prompt(
+                f'<skill name="{skill.name}">\n{text}\n</skill>\n\n{request}',
+                meta={"skill": skill.name},
+            )
 
         run.__doc__ = f"{skill.description}  (skill)"
         commands["/" + skill.name] = run
@@ -216,7 +219,11 @@ async def _template_prompt(
         "args" in refs(c) for c in calls
     )
     request = "" if uses_args else f"\n\n{arg or NO_REQUEST}"
-    return Prompt(f'<skill name="{skill.name}">\n{head}\n</skill>{request}', after=messages)
+    return Prompt(
+        f'<skill name="{skill.name}">\n{head}\n</skill>{request}',
+        after=messages,
+        meta={"skill": skill.name},
+    )
 
 
 def _call_summary(call: dict[str, Any]) -> str:

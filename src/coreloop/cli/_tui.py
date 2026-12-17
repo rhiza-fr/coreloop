@@ -656,7 +656,7 @@ class ReplUI:
             self.quit()
             return
         if isinstance(result, Prompt):
-            await self.prompt(str(result), after=result.after)
+            await self.prompt(str(result), after=result.after, meta=result.meta)
             return
         if result is not None:
             if self.repl.resumed:
@@ -680,9 +680,11 @@ class ReplUI:
         *,
         history: list[Message] | None = None,
         after: Sequence[Message] = (),
+        meta: dict[str, Any] | None = None,
     ) -> None:
         """Send *text* (with @file attachments and pending !shell output) to the agent,
-        followed by *after* (a template skill's prepared calls and later turns)."""
+        followed by *after* (a template skill's prepared calls and later turns); *meta*
+        goes on the user message."""
         content, notes = expand_mentions(text, self.root)
         for note in notes:
             self.print(Text(f"  \u21b3 {note}", style=WARN if note.startswith("not ") else DIM))
@@ -692,7 +694,7 @@ class ReplUI:
         from ._run import answered
 
         base = self.agent.messages if history is None else history
-        messages = [*answered(base), Message(role="user", content=content), *after]
+        messages = [*answered(base), Message(role="user", content=content, meta=meta or {}), *after]
         await self.run_agent(messages)
 
     async def run_agent(self, messages: list[Message]) -> None:

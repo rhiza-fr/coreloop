@@ -89,6 +89,8 @@ class FakeAgent:
         self.received.append(messages)
         self._messages = list(messages)
         async for ev in self._script(self, messages):
+            if self.trace is not None:  # Agent sends every event to its trace sink
+                self.trace(ev)
             if isinstance(ev, LLMEnd):
                 self._messages.append(ev.message)
             if isinstance(ev, ToolEnd):

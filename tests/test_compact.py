@@ -125,6 +125,20 @@ def test_pinned_messages_and_skills_survive():
     assert all(m.role != "tool" for m in new)
 
 
+def test_skill_command_text_is_pinned_and_the_request_is_the_task():
+    text = '<skill name="review">\nreview rules\n</skill>\n\ncheck a.py'
+    history = [
+        Message(role="user", content=text, meta={"skill": "review"}),
+        Message(role="assistant", tool_calls=[_call("read", {"path": "a.py"}, "r1")]),
+        Message(role="tool", content="code", tool_call_id="r1", name="read"),
+    ]
+    new = compacted_history(history, SUMMARY)
+    assert new[0].content == '<skill name="review">\nreview rules\n</skill>'
+    assert new[0].meta["pinned"]
+    task = new[1].content or ""
+    assert "check a.py" in task and "review rules" not in task
+
+
 def _complete(replies: list[str], seen: list[dict[str, Any]]):
     async def complete(messages: list[Message], **kwargs: Any) -> Message:
         seen.append({"messages": messages, **kwargs})

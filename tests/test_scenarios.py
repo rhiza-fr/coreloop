@@ -52,7 +52,7 @@ from _tui_harness import (
 
 from coreloop.cli import _recap_panel, _tui
 from coreloop.cli._live import live_area
-from coreloop.events import LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
+from coreloop.events import Compacted, LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
 from coreloop.types import FunctionCall, Message, ToolCall, Usage
 
 DOCS = Path(__file__).parent.parent / "docs" / "cli.md"
@@ -140,6 +140,15 @@ async def streams_then_waits(agent: FakeAgent, messages: list[Message]) -> Async
     )
     await agent.aborted.wait()
     yield end(reason="aborted")
+
+
+async def compacts_then_answers(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Compacts on its own (812k -> 6k tokens) before it answers."""
+    yield Compacted(
+        run_id="r", reason="auto", tokens_before=812 * 1024, tokens_after=6 * 1024, summary="sum"
+    )
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="answer"))
+    yield end()
 
 
 async def thinks(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
@@ -994,6 +1003,13 @@ SCENARIOS = [
         setup=summariser,
     ),
     Scenario(
+        "auto-compaction shows one Compacted line",
+        (),
+        ["hi" + ENTER, See("Compacted 812k -> 6.0k tokens"), See("answer")],
+        script=compacts_then_answers,
+        modes=ALL,
+    ),
+    Scenario(
         "/recap says where the conversation stands and leaves it unchanged",
         ("/recap",),
         [
@@ -1063,7 +1079,15 @@ SCENARIOS = [
     Scenario(
         "/self sends the self skill and the request to the model",
         ("/self",),
-        ["/self what can you do" + ENTER, Sent('<skill name="self"'), Sent("what can you do")],
+        [
+            "/self what can you do" + ENTER,
+            Sent('<skill name="self"'),
+            Sent("what can you do"),
+            Check(
+                "marked for compaction",
+                lambda s: s.agent.received[-1][-1].meta.get("skill") == "self",
+            ),
+        ],
         modes=ALL,
     ),
     Scenario(

@@ -9,8 +9,8 @@ message, with the agent's tools and extra body, so the server reuses its cached 
 When that would not fit the window, or the server rejects it (HTTP 400), the history is
 sent as a text transcript instead, degraded oldest exchange first (``transcript()``).
 
-The new history is the system message, the pinned messages (``meta["pinned"]`` and loaded
-skills), and one user message holding the summary, the files the edit and write tools
+The new history is the system message, the pinned messages (``meta["pinned"]``, loaded
+skills and the skill text of ``meta["skill"]`` messages), and one user message holding the summary, the files the edit and write tools
 changed, and, mid-run, the task in the user's words. The replaced messages stay on the
 summary message as ``meta["compacted"]`` (never sent), so the session file keeps them.
 """
@@ -107,11 +107,13 @@ def summary_prompt(words: int, *, update: bool, focus: str | None = None) -> str
         "- Carry forward user requests that are still unanswered, in the user's exact words.\n"
         "- Keep the workflow state: whether changes are uncommitted, committed, pushed or "
         "merged.\n"
+        "- Under Progress, list only what the transcript shows was done. Work that is planned, "
+        "started or promised but not shown as finished goes under Next Steps.\n"
         "- Keep exact names: files, functions, commands, error messages.\n"
         "- Leave out instruction files, the environment and skill text: they are added back "
         "separately.\n"
         "- Do not mention the summary process. Do not call tools.\n"
-        f"- At most {words} words."
+        f"- At most {words} words; shorter is better."
     )
     if focus:
         text += f"\n\nFocus on: {focus}"
@@ -194,14 +196,31 @@ def transcript(messages: list[Message], budget_chars: int) -> str:
     return _clip(text(), budget_chars)
 
 
+_SKILL_END = "\n</skill>"
+
+
+def _split_skill(m: Message) -> tuple[str, str]:
+    """A skill command's message (``meta["skill"]``) as the ``<skill>`` block and the
+    request after it."""
+    text = m.content or ""
+    end = text.find(_SKILL_END)
+    if end < 0:
+        return text, ""
+    end += len(_SKILL_END)
+    return text[:end], text[end:].strip()
+
+
 def _pinned(messages: list[Message]) -> list[Message]:
     """Messages compaction keeps verbatim: ``meta["pinned"]`` ones and loaded skills (the
-    ``skill`` tool's results, as user messages)."""
+    ``skill`` tool's results, and the ``<skill>`` block of a skill command, as user
+    messages)."""
     kept = []
     for m in messages:
         if m.meta.get("summary"):
             continue
-        if m.meta.get("pinned") and m.role != "tool":
+        if m.role == "user" and m.meta.get("skill") and not m.meta.get("pinned"):
+            kept.append(Message(role="user", content=_split_skill(m)[0], meta={"pinned": True}))
+        elif m.meta.get("pinned") and m.role != "tool":
             kept.append(m)
         elif (m.meta.get("pinned") or m.name == "skill") and m.role == "tool" and not m.is_error:
             kept.append(Message(role="user", content=m.content, meta={"pinned": True}))
@@ -209,9 +228,12 @@ def _pinned(messages: list[Message]) -> list[Message]:
 
 
 def _task(messages: list[Message]) -> str | None:
-    """The newest user message that is neither a summary nor pinned."""
+    """The newest user message that is neither a summary nor pinned (of a skill command,
+    the request after the pinned skill text)."""
     for m in reversed(messages):
         if m.role == "user" and not m.meta.get("summary") and not m.meta.get("pinned"):
+            if m.meta.get("skill"):
+                return _split_skill(m)[1] or f"/{m.meta['skill']} (the skill above)"
             return m.content
     return None
 

@@ -39,13 +39,18 @@ class Prompt(str):
     """Returned by a slash command, a message to send to the model (as if typed)
     instead of text to print. Skills are commands that return one. *after* are
     messages sent after it in the same request: a template skill's prepared calls
-    and later turns."""
+    and later turns. *meta* goes on the user message (a skill command sets
+    ``{"skill": name}``, so compaction keeps the skill text)."""
 
     after: tuple[Message, ...] = ()
+    meta: dict[str, Any]
 
-    def __new__(cls, text: str = "", after: Sequence[Message] = ()) -> Self:
+    def __new__(
+        cls, text: str = "", after: Sequence[Message] = (), meta: dict[str, Any] | None = None
+    ) -> Self:
         self = super().__new__(cls, text)
         self.after = tuple(after)
+        self.meta = dict(meta or {})
         return self
 
 
@@ -1233,6 +1238,15 @@ async def _plain_repl(state: _Repl) -> None:
     if perms is not None and perms.asker is None:
         perms.asker = ask_permission
     unwatch = watch_subagents(agent, on_subagent)
+    watched = agent.trace
+
+    def sink(event: Event) -> None:
+        if watched is not None:
+            watched(event)
+        if isinstance(event, Compacted) and event.depth == 0:
+            _console.print(f"  {compacted_line(event)}", style=DIM, markup=False)
+
+    agent.trace = sink
     _herdr.report("idle")
     try:
         while True:
@@ -1251,15 +1265,16 @@ async def _plain_repl(state: _Repl) -> None:
             if result == "quit":
                 break
             after: tuple[Message, ...] = ()
+            meta: dict[str, Any] = {}
             if isinstance(result, Prompt):
-                user_input, after = str(result), result.after
+                user_input, after, meta = str(result), result.after, result.meta
             elif result is not None:
                 continue
 
             _herdr.report("working")
             messages = [
                 *answered(agent.messages),
-                Message(role="user", content=user_input),
+                Message(role="user", content=user_input, meta=meta),
                 *after,
             ]
             typer.echo()
@@ -1295,6 +1310,8 @@ async def _plain_repl(state: _Repl) -> None:
             typer.echo()
             _herdr.report("idle")
     finally:
+        if agent.trace is sink:
+            agent.trace = watched
         unwatch()
         if perms is not None and perms.asker == ask_permission:
             perms.asker = None
