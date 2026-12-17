@@ -239,6 +239,20 @@ def test_bash_paths_outside_the_root_ask(tmp_path: Path, home: Path):
     assert decide(perms, "bash", root, command=f"cat {other}/x.py") == "allow"
 
 
+def test_quoted_pieces_of_a_bash_word_are_one_path(tmp_path: Path, home: Path):
+    root = tmp_path / "project"
+    root.mkdir()
+    perms = Permissions(allow=["bash"])
+    for command in [
+        'cat ~/".ssh"/id_rsa',
+        "cat ~/'.ssh'/id_rsa",
+        'cat "$HOME"/.ssh/id_rsa',
+        "cat ~/.s\\sh/id_rsa",
+        'bash -c "cat ~/.ssh/id_rsa"',
+    ]:
+        assert decide(perms, "bash", root, command=command) == "deny", command
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Git Bash drive paths")
 def test_git_bash_drive_paths_are_windows_paths(tmp_path: Path):
     root = tmp_path / "project"

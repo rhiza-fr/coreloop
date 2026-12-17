@@ -104,6 +104,11 @@ async def delegate(
             content=f"Error: subagent depth limit ({max_depth}) reached; do this task yourself.",
             is_error=True,
         )
+    if parent.stopped:  # e.g. a call that waited for a slot while the caller was stopped
+        return ToolResult(
+            content=f"Error: subagent not started: the caller was {parent.stop_reason}.",
+            is_error=True,
+        )
     child._link(parent, ctx.call.id)
     if child.trace is None:  # keep the subagent tree in the caller's trace
         child.trace = parent.trace

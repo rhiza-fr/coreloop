@@ -355,3 +355,14 @@ def test_redirected_output_is_utf8(monkeypatch: pytest.MonkeyPatch):
     print(text)
     out.flush()
     assert raw.getvalue().decode("utf-8").strip() == text
+
+
+def test_redirected_stderr_keeps_its_error_handler(monkeypatch: pytest.MonkeyPatch):
+    import io
+
+    from coreloop import cli
+
+    err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="backslashreplace")
+    monkeypatch.setattr(cli.sys, "stderr", err)
+    cli._utf8_output()
+    assert (err.encoding, err.errors) == ("utf-8", "backslashreplace")

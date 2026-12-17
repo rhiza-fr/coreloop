@@ -81,7 +81,12 @@ def default_protected() -> list[str]:
 
 def command_paths(command: str, cwd: Path) -> list[Path]:
     """The resolved paths a shell *command* names (see the module docstring)."""
-    paths = (_word_path(word, cwd) for word in _WORD.findall(command))
+    # Also read the words as the shell joins them, so ~/".ssh" and ~/.s\sh are ~/.ssh.
+    unquoted = re.sub(r"['\"]", "", command)
+    unescaped = re.sub(r"\\(.)", r"\1", unquoted)
+    texts = (command, unquoted, unescaped)
+    words = dict.fromkeys(word for text in texts for word in _WORD.findall(text))
+    paths = (_word_path(word, cwd) for word in words)
     return [p for p in paths if p is not None]
 
 

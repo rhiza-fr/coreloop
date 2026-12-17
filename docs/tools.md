@@ -100,7 +100,7 @@ description = "Search the code base read-only and answer with file:line findings
 profile = "qq"                     # model, endpoint and key (default: the caller's)
 tools = ["read", "ls", "grep"]     # default: that profile's tools, else the caller's
 system = "..."                     # default: that profile's, else a prompt for these tools
-context = ["docs/cli.md"]          # files under the root, sent with the task
+context = ["docs/cli.md"]          # files under the root (read rules apply), sent with the task
 template = "templates/explore.md"  # its starting history: a file, or the text (see below)
 permissions = { deny = ["bash"] }  # default: the caller's rules
 max_turns = 20                     # default: no limit

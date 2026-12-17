@@ -262,9 +262,14 @@ def _with_context(spec: dict[str, Any], task: str, parent: "Agent") -> str:
     if not files:
         return task
     root = Path(parent.root or ".").resolve()
+    perms = Permissions.of(parent)
     parts = []
     for name in files:
         path = (root / Path(name).expanduser()).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"context file {name!r} is outside the root {root}")
+        if perms and perms.decide("read", {"path": str(path)}, root)[0] == "deny":
+            raise ValueError(f"the permission rules deny reading context file {name!r}")
         text = path.read_text(encoding="utf-8", errors="replace")
         parts.append(f'<file path="{name}">\n{text}\n</file>')
     body = "\n\n".join(parts)

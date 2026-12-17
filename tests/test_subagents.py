@@ -370,6 +370,43 @@ async def test_config_agent_runs_with_its_tools_context_and_the_callers_trace(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["../outside.md", "secret.md"])
+async def test_config_agent_context_keeps_to_the_root_and_the_rules(monkeypatch, tmp_path, name):
+    from coreloop.permissions import Permissions
+    from coreloop.toolset import build_tools
+
+    root = tmp_path / "project"
+    root.mkdir()
+    (tmp_path / "outside.md").write_text("outside", encoding="utf-8")
+    (root / "secret.md").write_text("secret", encoding="utf-8")
+    children: list[list[Message]] = []
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text("parent done")
+        if last.content == "go":
+            return _call("explore", '{"task": "find x"}')
+        children.append(messages)
+        return _text("found")
+
+    _fake_llm(monkeypatch, reply)
+    spec = {"description": "Look around", "tools": ["read"], "context": [name]}
+    tools = build_tools(["read", "explore"], root, _profile(explore=spec))
+    parent = Agent(
+        model="t",
+        cache_dir=None,
+        root=str(root),
+        tools=tools,
+        hooks=Permissions(deny=["read:secret.md"]),
+    )
+    await parent.ask("go")
+    (tool_msg,) = [m for m in parent.messages if m.role == "tool"]
+    assert tool_msg.is_error and name in (tool_msg.content or "")
+    assert children == []
+
+
+@pytest.mark.asyncio
 async def test_config_agent_inline_template_runs_calls_before_its_first_turn(monkeypatch, tmp_path):
     from coreloop.events import ToolStart
     from coreloop.toolset import build_tools
@@ -759,6 +796,43 @@ async def test_adhoc_runs_at_most_max_parallel_children_at_once(
     parent = Agent(model="t", cache_dir=None, tools=build_tools(["subagent"], tmp_path, profile))
     await parent.ask("go")
     assert max(seen) == peak and len(seen) == 3
+
+
+@pytest.mark.asyncio
+async def test_stop_reaches_adhoc_children_waiting_for_a_slot(monkeypatch, tmp_path):
+    from coreloop.toolset import build_tools
+
+    started: list[str] = []
+    parent: Agent
+
+    async def fake_stream_chat(*, messages: list[Message], **_: Any):
+        last = messages[-1]
+        if last.role == "tool":
+            yield _text("done")
+        elif last.content == "go":
+            calls = [
+                ToolCall(
+                    id=f"c{i}",
+                    function=FunctionCall(
+                        name="subagent", arguments=f'{{"name": "w{i}", "task": "t{i}"}}'
+                    ),
+                )
+                for i in range(3)
+            ]
+            yield Message(role="assistant", tool_calls=calls, model="t", usage=_U)
+        else:
+            started.append(last.content or "")
+            parent.stop()
+            yield _text("ok")
+
+    monkeypatch.setattr("coreloop.agent.stream_chat", fake_stream_chat)
+    profile = {"config": {"tool": {"subagent": {"max_parallel": 1}}}}
+    parent = Agent(model="t", cache_dir=None, tools=build_tools(["subagent"], tmp_path, profile))
+    await parent.ask("go")
+    assert started == ["t0"]
+    results = [m for m in parent.messages if m.role == "tool"]
+    assert [m.is_error for m in results] == [False, True, True]
+    assert "stopped" in (results[1].content or "")
 
 
 @pytest.mark.asyncio
