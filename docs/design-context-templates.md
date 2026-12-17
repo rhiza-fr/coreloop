@@ -225,17 +225,15 @@ in a starting history (`Agent._run_prepared`); the shared code is `coreloop/temp
 
 To build, in this order:
 
-1. **Trust for project templates** (before merging): calls from a project's `.coreloop/`
-   ask first; declined in `-p`. Today they run without asking, under the permission rules.
-2. **Inline `{{!`cmd`}}`** in message text (skills and subagent templates): run through
+1. **Inline `{{!`cmd`}}`** in message text (skills and subagent templates): run through
    `exec_tool()` as the `bash` tool would, with the agent's hooks; parameters quoted.
-3. **Skills loaded by the model** (`skill` tool): append a prepared assistant message
+2. **Skills loaded by the model** (`skill` tool): append a prepared assistant message
    after the `skill` result so its calls run before the next LLM call. Today the model
    gets the call lines as text and nothing runs.
-4. **Profile templates**: a profile's starting history at session start and `/new`;
+3. **Profile templates**: a profile's starting history at session start and `/new`;
    only `{{env:}}` and `{{coreloop:}}`. Decide whether `-p` gets it.
-5. **A total budget** for the prepared part, past which results are cut with a note.
-6. **`required`** on a call: a failure stops the agent's start with an error for the caller.
+4. **A total budget** for the prepared part, past which results are cut with a note.
+5. **`required`** on a call: a failure stops the agent's start with an error for the caller.
 
 To test:
 
