@@ -29,6 +29,7 @@ import math
 from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 from .hooks import AgentHooks, MaxTurnsHook
 from .permissions import Permissions
@@ -166,7 +167,7 @@ def make_subagent_tool(
         parent = ctx.agent
         tpl = _template(spec) if "template" in spec else None  # read at each call
         system = spec.get("system") or (tpl.meta.get("system") if tpl else None)
-        child = _build({**spec, "system": system}, parent, profile)
+        child = await _build({**spec, "system": system}, parent, profile)
         if tpl and (children := _agent_calls(tpl, child.tools)):
             # The file is read at each call and the config can change, so check again.
             return _refuse(f"the {name} template cannot call {', '.join(children)}.")
@@ -205,7 +206,7 @@ def make_subagent_tool(
     )
 
 
-def _build(spec: dict[str, Any], parent: "Agent", profile: dict[str, Any] | None) -> "Agent":
+async def _build(spec: dict[str, Any], parent: "Agent", profile: dict[str, Any] | None) -> "Agent":
     from .agent import Agent
     from .toolset import build_tools, default_system
 
@@ -215,6 +216,8 @@ def _build(spec: dict[str, Any], parent: "Agent", profile: dict[str, Any] | None
         if spec.get("system"):
             overrides["system"] = spec["system"]
         child = Agent.from_profile(spec["profile"], tools=tools, **overrides)
+        # Perhaps another model: its own window sizes the result cap and compaction.
+        await child.discover_context_window()
     else:
         built = (
             build_tools(tools, parent.root, profile)
@@ -295,7 +298,7 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
     """
     limit = int(get_config("tool.subagent.max_parallel", settings, 4) if settings else 4)
     own_timeout = get_config("tool.subagent.timeout", settings, None) if settings else None
-    slots: dict[int, asyncio.Semaphore] = {}  # by id() of the calling agent
+    slots: WeakKeyDictionary[Agent, asyncio.Semaphore] = WeakKeyDictionary()  # by caller
 
     async def run(
         name: str,
@@ -318,12 +321,12 @@ def make_adhoc_subagent_tool(settings: dict[str, Any] | None = None) -> ToolInfo
             return _refuse(f"subagent takes a profile name ({', '.join(known)}), not {profile!r}.")
         chosen = tools if tools is not None else list(parent.tools)
         spec = {"tools": [parent.tools[t] for t in chosen], "system": system, "profile": profile}
-        slot = slots.setdefault(id(parent), asyncio.Semaphore(limit))
+        slot = slots.setdefault(parent, asyncio.Semaphore(limit))
         async with slot:
             timeout = float(own_timeout) if own_timeout is not None else parent.tool_timeout
-            child = _build(spec, parent, settings)
             try:
                 async with asyncio.timeout(timeout):
+                    child = await _build(spec, parent, settings)
                     return await delegate(
                         child, task, ctx, hooks=lambda caller: _adhoc_hooks(deny, caller)
                     )

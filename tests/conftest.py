@@ -21,6 +21,16 @@ def _isolate_tool_registry():
     clear_registry()
 
 
+@pytest.fixture(autouse=True)
+def _no_window_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Agents in tests do not ask a server for its context window."""
+
+    async def unknown(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("coreloop.agent.discover_context_window", unknown)
+
+
 @pytest.fixture
 def short_drain(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make bash stop reading a killed or finished command's children after 0.1 s

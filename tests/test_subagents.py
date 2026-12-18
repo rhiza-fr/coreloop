@@ -1063,3 +1063,110 @@ def test_adhoc_description_states_limits():
     text = make_adhoc_subagent_tool(settings).description
     assert "at most 2 at once" in text and "at most 90s" in text and "3 levels" in text
     assert "at most 4 at once" in make_adhoc_subagent_tool().description
+
+
+def _slow_tool() -> ToolInfo:
+    async def slow() -> str:
+        await asyncio.sleep(30)
+        return "x"
+
+    return ToolInfo(
+        name="slow", description="", parameters={"type": "object", "properties": {}}, fn=slow
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adhoc", [True, False])
+async def test_a_timed_out_subagents_usage_still_counts(monkeypatch, adhoc: bool):
+    from coreloop.subagents import make_adhoc_subagent_tool, make_subagent_tool
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool":
+            return _text("done")
+        if last.content == "child task":
+            return _call("slow", "{}", "s1")
+        if adhoc:
+            return _adhoc_call(name="w", task="child task")
+        return _call("worker", '{"task": "child task"}')
+
+    _fake_llm(monkeypatch, reply)
+    settings = {"config": {"tool": {"subagent": {"timeout": 0.2}}}}
+    tool = (
+        make_adhoc_subagent_tool(settings)
+        if adhoc
+        else make_subagent_tool("worker", {"description": "d", "timeout": 0.2})
+    )
+    parent = Agent(model="t", cache_dir=None, tools=[_slow_tool(), tool])
+    await parent.ask("go")
+    (result,) = [m for m in parent.messages if m.role == "tool"]
+    assert result.is_error and "timed out" in (result.content or "")
+    assert parent.last_run is not None
+    assert parent.last_run.usage.total_tokens == 33  # two parent calls and the child's one
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_whose_context_is_full_is_an_error_that_says_so(monkeypatch):
+    from coreloop.subagents import make_subagent_tool
+
+    def reply(messages: list[Message]) -> Message:
+        if messages[-1].role == "tool":
+            return _text("done")
+        return _call("worker", '{"task": "child task"}')
+
+    _fake_llm(monkeypatch, reply)
+    tool = make_subagent_tool("worker", {"description": "d", "system": "long " * 8000})
+    parent = Agent(model="t", cache_dir=None, tools=[tool], context_window=4000)
+    await parent.ask("go")
+    (result,) = [m for m in parent.messages if m.role == "tool"]
+    assert result.is_error and "context_full" in (result.content or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adhoc", [True, False])
+async def test_a_subagent_on_another_profile_learns_its_own_window(monkeypatch, adhoc: bool):
+    from coreloop import profiles as profiles_module
+    from coreloop.subagents import make_adhoc_subagent_tool, make_subagent_tool
+
+    profiles_module.config_path().write_text(
+        '[profiles.default]\nmodel = "m"\n[profiles.small]\nmodel = "small-model"\n',
+        encoding="utf-8",
+    )
+    profiles_module._load_config.cache_clear()
+
+    async def discover(_url: str, *, model: str | None = None, **_: Any) -> int | None:
+        return 8192 if model == "small-model" else None
+
+    monkeypatch.setattr("coreloop.agent.discover_context_window", discover)
+    windows: list[int | None] = []
+
+    class Watch(AgentHooks):
+        async def on_before_turn(self, agent: Agent) -> None:
+            windows.append(agent.served_context_window)
+
+    monkeypatch.setattr("coreloop.subagents._hooks", lambda _spec, _parent: [Watch()])
+    monkeypatch.setattr("coreloop.subagents._adhoc_hooks", lambda _deny, _parent: [Watch()])
+
+    def reply(messages: list[Message]) -> Message:
+        last = messages[-1]
+        if last.role == "tool" or last.content == "child task":
+            return _text("done")
+        if adhoc:
+            return _adhoc_call(name="w", task="child task", profile="small")
+        return _call("worker", '{"task": "child task"}')
+
+    _fake_llm(monkeypatch, reply)
+    tool = (
+        make_adhoc_subagent_tool()
+        if adhoc
+        else make_subagent_tool("worker", {"description": "d", "profile": "small"})
+    )
+    await Agent(model="t", cache_dir=None, tools=[tool]).ask("go")
+    assert windows == [8192]
+
+
+def test_a_template_call_may_name_a_tool_with_a_hyphen(tmp_path):
+    from coreloop.templates import parse_body
+
+    (entry,) = parse_body("## assistant\n\n- my-tool: x\n", tmp_path)
+    assert [c["tool"] for c in entry.calls] == ["my-tool"] and not entry.text

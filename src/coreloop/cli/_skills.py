@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from .. import tool_registry
 from ..hooks import AgentHooks, find_hook
 from ..profiles import config_path
+from ..subagents import is_agent_tool
 from ..templates import BARE, CALL_KEYS, PLACEHOLDER, Entry, parse_body, refs
 from ..templates import render as render_template
 from ..tool_registry import ToolInfo, list_tools
@@ -74,6 +75,7 @@ RESERVED = frozenset(
         "/root",
         "/think",
         "/usage",
+        "/context",
         "/system",
         "/resume",
         "/rename",
@@ -205,6 +207,8 @@ async def _template_prompt(
     calls = [c for e in entries for c in e.calls]
     if missing := sorted({c["tool"] for c in calls} - agent.tools.keys()):
         return f"/{skill.name} not run: it calls {', '.join(missing)}, which this session lacks."
+    if children := sorted({c["tool"] for c in calls if is_agent_tool(agent.tools[c["tool"]])}):
+        return f"/{skill.name} not run: a template cannot call {', '.join(children)}."
     if ask:
         listed = "; ".join(f"{c['tool']}: {_call_summary(c)}" for c in calls)
         question = f"/{skill.name} ({skill.path}) runs {listed}. Allow?"
@@ -432,7 +436,7 @@ class SelfFiles(AgentHooks):
     def _reload_agents(self) -> str:
         """Rebuild the subagent tools whose ``[config.agents]`` table changed; raises
         for a bad table. Returns a note for the model, or ""."""
-        from ..subagents import check_spec, make_subagent_tool
+        from ..subagents import make_subagent_tool
 
         profile = self._profile()
         if profile is None:
@@ -441,14 +445,14 @@ class SelfFiles(AgentHooks):
         changed = sorted(
             n for n in self.agents.keys() | new.keys() if self.agents.get(n) != new.get(n)
         )
-        for name in changed:
-            if name in new:
-                check_spec(name, new[name], new)
         agent = self.repl.agent
+        if changed:
+            # Unchanged ones too: they may call a changed one. All are built (and
+            # checked) before any is replaced.
+            names = [n for n in new if n in changed or n in agent.tools]
+            agent.add_tools(*(make_subagent_tool(n, new[n], profile) for n in names))
         for name in changed:
-            if name in new:
-                agent.add_tools(make_subagent_tool(name, new[name], profile))
-            else:
+            if name not in new:
                 agent.tools.pop(name, None)
         self.agents = new
         if isinstance(self.repl.profile, dict):  # so /root and skills can rebuild them

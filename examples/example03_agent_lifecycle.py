@@ -5,7 +5,8 @@ The agent loop has no built-in turn limit; you control it via:
   MaxTurnsHook(n)  -- stop cleanly after n turns (one LLM call + its tools)
   agent.stop()     -- request a clean exit after the current turn finishes
   agent.abort()    -- cancel immediately (on_after_agent hook is NOT called)
-  agent.reset()    -- clear agent.messages (a prompt string always starts fresh)
+  agent.reset()    -- clear agent.messages and the stop flag (a prompt string
+                      always starts fresh)
 
 MaxTurnsHook resets its counter at on_before_agent, so reusing one instance
 across multiple run() calls gives each run its own fresh budget.
@@ -65,7 +66,7 @@ async def main() -> None:
     print(f"run 2 (continued): {await agent.ask(follow_up)}")
 
     # A prompt string starts a fresh history; model, tools and hooks are kept.
-    # agent.reset() clears agent.messages without running anything.
+    # agent.reset() clears agent.messages and the stop flag without running anything.
     print(f"run 3 (fresh): {await agent.ask('What did I ask you just before?')}")
 
 

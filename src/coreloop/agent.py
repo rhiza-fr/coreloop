@@ -118,13 +118,18 @@ async def delegate(
     if hooks is not None:
         child.hooks = as_hooks(hooks(parent))
     prompt: str | list[Message] = prepare(task, parent) if prepare is not None else task
-    answer = await child.ask(prompt, schema=schema)
-    end = child.last_run
-    if end is not None:
-        _add_usage(ctx.usage, end.usage)
-    failed = end is None or end.reason in ("error", "cancelled", "aborted")
+    try:
+        answer = await child.ask(prompt, schema=schema)
+    finally:  # also when the call times out, which cancels the child
+        end = child.last_run
+        if end is not None:
+            _add_usage(ctx.usage, end.usage)
+    failed = end is None or end.reason in ("error", "cancelled", "aborted", "context_full")
     if isinstance(answer, BaseModel):
         return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
+    if not answer and end is not None and end.reason != "done":
+        why = f"{end.reason}: {end.error}" if end.error else end.reason
+        answer = f"(no answer; the subagent's run ended with {why})"
     return ToolResult(content=answer or "(no answer)", is_error=failed)
 
 
@@ -522,7 +527,9 @@ class Agent:
         old, self._messages = self._messages, _as_messages(messages)
         if self._measured is not None:
             n = self._measured[1]
-            if len(self._messages) < n or any(a is not b for a, b in zip(old[:n], self._messages[:n], strict=False)):
+            if len(self._messages) < n or any(
+                a is not b for a, b in zip(old[:n], self._messages[:n], strict=False)
+            ):
                 self._measured = None  # a different history: the measurement no longer applies
 
         if self.system and not (self._messages and self._messages[0].role == "system"):

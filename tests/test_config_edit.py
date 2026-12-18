@@ -125,6 +125,24 @@ def test_core_uses_default_profile(config: Path, monkeypatch: pytest.MonkeyPatch
     assert seen == ["w"]
 
 
+def test_a_one_shot_run_asks_for_the_context_window(config: Path, monkeypatch: pytest.MonkeyPatch):
+    """Without it the result cap and auto-compaction do not know a local server's window."""
+    seen: list[int | None] = []
+
+    async def discover(*_: object, **__: object) -> int:
+        return 8192
+
+    async def run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
+        seen.append(self.served_context_window)
+        yield Message(role="assistant", content="ok")
+
+    monkeypatch.setattr("coreloop.agent.discover_context_window", discover)
+    monkeypatch.setattr(Agent, "run", run)
+    result = CliRunner().invoke(app, ["--no-cache", "-p", "hi"])
+    assert result.exit_code == 0, result.output
+    assert seen == [8192]
+
+
 @pytest.mark.asyncio
 async def test_list_models():
     def handler(request: httpx.Request) -> httpx.Response:

@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _HEADING = re.compile(r"^## (user|assistant)\s*$", re.MULTILINE)
-_CALL = re.compile(r"^- (\w+):\s*(.+?)\s*$")
+_CALL = re.compile(r"^- ([\w-]+):\s*(.+?)\s*$")
 _NAMESPACED = re.compile(r"\{\{(env|coreloop):(\w+)\}\}")
 BARE = "_"  # the key of a bare-string argument until the tool's schema names it
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
@@ -203,7 +203,10 @@ def prepared_message(
             }
         rounds = [values]
         if call.get("each"):
-            key = next((r for r in refs(call) if isinstance(values.get(r), list)), None)
+            names_used = refs(call)
+            key = next((r for r in names_used if isinstance(values.get(r), list)), None)
+            if key is None and (not names_used or any(values.get(r) for r in names_used)):
+                raise ValueError(f"- {call['tool']}: each needs an array parameter")
             rounds = [{**values, key: item} for item in values[key]] if key else []
         for vals in rounds:
             filled = {

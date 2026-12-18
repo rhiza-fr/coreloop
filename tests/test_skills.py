@@ -469,3 +469,58 @@ async def test_a_project_skill_loaded_by_the_model_asks_before_adding_tools(
     assert isinstance(result, ToolError)
     assert "declined" in result
     assert ui.questions and "bash" not in repl.agent.tools
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("call", "why"),
+    [
+        ("subagent: { name = 'a', task = 'b' }", "cannot call subagent"),
+        ("read: { path = '{{args}}', each = true }", "each needs an array parameter"),
+    ],
+)
+async def test_a_template_skill_refuses_agents_and_each_on_a_string(
+    home: Path, tmp_path: Path, call: str, why: str
+):
+    from coreloop.subagents import make_adhoc_subagent_tool
+
+    (home / "skills").mkdir(parents=True)
+    (home / "skills" / "look.md").write_text(f"Look.\n\n## assistant\n\n- {call}\n", "utf-8")
+    repl = _with_skill(tmp_path, _UI(answer=True))
+    repl.agent.tools["subagent"] = make_adhoc_subagent_tool()
+    printed: list[Any] = []
+    assert await repl.command("/look a.md", printed.append) == "handled"
+    assert why in " ".join(str(p) for p in printed)
+
+
+def test_skills_may_not_take_any_repl_command(home: Path, tmp_path: Path):
+    repl = _with_skill(tmp_path, None)
+    built_in = set(repl.commands()) - {f"/{s.name}" for s in _skills.listed_skills(tmp_path)}
+    assert built_in <= _skills.RESERVED
+
+
+@pytest.mark.asyncio
+async def test_a_changed_subagent_reaches_the_subagents_that_call_it(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    s = _Self(tmp_path)
+    await s.start()
+    config = Path(_skills._config_file()).resolve()
+    tables = (
+        '\n[config.agents.lead]\ndescription = "Lead"\ntools = ["helper"]\n'
+        '\n[config.agents.helper]\ndescription = "Old"\n'
+    )
+    out = await s.call("write", path=str(config), content=config.read_text("utf-8") + tables)
+    assert not out.is_error, out
+    out = await s.call("edit", path=str(config), old_text='"Old"', new_text='"New"')
+    assert not out.is_error, out
+
+    seen: list[str] = []
+
+    async def fake_stream_chat(*, messages: list[Message], tools: Any = None, **_: Any):
+        seen.append(str(tools))
+        yield Message(role="assistant", content="ok", model="t")
+
+    monkeypatch.setattr("coreloop.agent.stream_chat", fake_stream_chat)
+    await s.call("lead", task="go")
+    assert len(seen) == 1 and "New" in seen[0] and "Old" not in seen[0]

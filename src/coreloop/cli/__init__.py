@@ -427,6 +427,7 @@ def main(
             if agent_cfg.system is None and built_tools:
                 agent.system = default_system(list(agent.tools.values()), agent_cfg.root)
             if prompt is not None:
+                await agent.discover_context_window()  # for the result cap and compaction
                 return await once(agent, prompt, json_out=json_out, session=session_path)
             header = _default_header(agent, profile)
             await repl(

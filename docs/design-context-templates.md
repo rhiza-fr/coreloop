@@ -155,8 +155,7 @@ no `bash` tool, so its permission rules (`deny`, `ask`) still apply.
 
 **Trust.** A template in the user's config or `~/.coreloop` is the user's and runs without
 asking, subject to permission rules. A template from a project's `.coreloop/` came with
-the repository: its commands and calls ask first, as a project skill does before adding
-tools (not built yet: project template calls run without asking). In `core -p`, a call that would ask is declined.
+the repository: its calls ask first, as a project skill does before adding tools. In `core -p`, a call that would ask is declined.
 
 **Failures.** By default a failed call or command inserts its error (and exit code) where
 its result would be, so the model sees why. `optional` drops the call and its result

@@ -18,8 +18,8 @@ pip install "coreloop[mcp]"     # adds MCP servers as tools
 
 On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop/config.toml` and says so. Edit that
 file to set your default model, tools and provider credentials. The default profile
-talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-only file
-tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
+talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b`, the read-only file
+tools `read`, `ls` and `grep`, scoped to the current directory, and the `skill` tool. `--tools ""` runs with no
 tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more. With
 `$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop/config.toml`.
 When the profile's server cannot be reached, `core` names
@@ -280,7 +280,7 @@ The diff is above. Give your findings.
 their results, then the next `## user` section, all in one request. `{{args}}` is the text
 after the command (shell-quoted in a `bash` command); a skill that does not use it gets the
 request appended, as other skills do. `{{coreloop:name}}` and `{{env:VAR}}` work too. A
-call to a tool the session lacks stops the command; a project's template skill asks before
+call to a tool the session lacks, or to one that runs a subagent, stops the command; a project's template skill asks before
 its calls run. When the model loads such a skill with its `skill` tool, it gets the text,
 call lines included, and nothing runs.
 
