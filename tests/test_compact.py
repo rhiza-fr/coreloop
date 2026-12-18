@@ -150,7 +150,9 @@ def _complete(replies: list[str], seen: list[dict[str, Any]]):
 def _stream(seen: list[list[Message]], prompt_tokens: int = 0):
     async def stream_chat(*, messages: list[Message], **_k: Any) -> AsyncIterator[Message]:
         seen.append(list(messages))
-        usage = Usage(prompt_tokens=prompt_tokens, completion_tokens=1, total_tokens=prompt_tokens + 1)
+        usage = Usage(
+            prompt_tokens=prompt_tokens, completion_tokens=1, total_tokens=prompt_tokens + 1
+        )
         yield Message(role="assistant", content="answer", usage=usage)
 
     return stream_chat
@@ -161,7 +163,9 @@ async def test_agent_compacts_before_the_call_that_would_overflow(monkeypatch: p
     sent: list[list[Message]] = []
     asked: list[dict[str, Any]] = []
     monkeypatch.setattr("coreloop.agent.stream_chat", _stream(sent))
-    monkeypatch.setattr(importlib.import_module("coreloop.complete"), "complete", _complete([SUMMARY], asked))
+    monkeypatch.setattr(
+        importlib.import_module("coreloop.complete"), "complete", _complete([SUMMARY], asked)
+    )
     agent = Agent(model="m", system="sys", context_window=65536, llm_extra_body={"x": 1})
     history = [m for i in range(20) for m in _exchange(i, 8000)]  # ~54k tokens: over 52k
     events = [ev async for ev in agent.events([*history, Message(role="user", content="next")])]
@@ -206,7 +210,9 @@ async def test_measured_prompt_tokens_drive_the_trigger(monkeypatch: pytest.Monk
 async def test_thrashing_ends_the_run_with_the_history_unchanged(monkeypatch: pytest.MonkeyPatch):
     sent: list[list[Message]] = []
     monkeypatch.setattr("coreloop.agent.stream_chat", _stream(sent))
-    monkeypatch.setattr(importlib.import_module("coreloop.complete"), "complete", _complete([SUMMARY], []))
+    monkeypatch.setattr(
+        importlib.import_module("coreloop.complete"), "complete", _complete([SUMMARY], [])
+    )
     agent = Agent(model="m", system="s" * 30_000, context_window=8192)
     history = [Message(role="user", content="hi")]
     events = [ev async for ev in agent.events(history)]
@@ -221,7 +227,9 @@ async def test_thrashing_ends_the_run_with_the_history_unchanged(monkeypatch: py
 async def test_missing_headings_get_one_nudge(monkeypatch: pytest.MonkeyPatch):
     asked: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        importlib.import_module("coreloop.complete"), "complete", _complete(["just text", SUMMARY], asked)
+        importlib.import_module("coreloop.complete"),
+        "complete",
+        _complete(["just text", SUMMARY], asked),
     )
     agent = Agent(model="m")
     agent.start([*_exchange(1, 10)])
@@ -232,7 +240,9 @@ async def test_missing_headings_get_one_nudge(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 async def test_empty_summary_raises_and_keeps_history(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(importlib.import_module("coreloop.complete"), "complete", _complete(["", ""], []))
+    monkeypatch.setattr(
+        importlib.import_module("coreloop.complete"), "complete", _complete(["", ""], [])
+    )
     agent = Agent(model="m")
     agent.start([*_exchange(1, 10)])
     with pytest.raises(CompactionError):
@@ -248,7 +258,9 @@ async def test_a_rejected_request_falls_back_to_the_transcript(monkeypatch: pyte
         asked.append({"messages": messages, **kwargs})
         if len(asked) == 1:
             request = httpx.Request("POST", "http://x")
-            raise httpx.HTTPStatusError("400", request=request, response=httpx.Response(400, request=request))
+            raise httpx.HTTPStatusError(
+                "400", request=request, response=httpx.Response(400, request=request)
+            )
         return Message(role="assistant", content=SUMMARY)
 
     monkeypatch.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
@@ -256,7 +268,9 @@ async def test_a_rejected_request_falls_back_to_the_transcript(monkeypatch: pyte
     agent.start([*_exchange(1, 10)])
     await agent.compact("the bug")
     [request] = asked[1]["messages"]
-    assert "<transcript>" in (request.content or "") and "Focus on: the bug" in (request.content or "")
+    assert "<transcript>" in (request.content or "") and "Focus on: the bug" in (
+        request.content or ""
+    )
     assert asked[1]["tools"] is None
 
 
@@ -264,7 +278,9 @@ async def test_a_rejected_request_falls_back_to_the_transcript(monkeypatch: pyte
 async def test_second_compaction_updates_the_summary(monkeypatch: pytest.MonkeyPatch):
     asked: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        importlib.import_module("coreloop.complete"), "complete", _complete([SUMMARY, SUMMARY], asked)
+        importlib.import_module("coreloop.complete"),
+        "complete",
+        _complete([SUMMARY, SUMMARY], asked),
     )
     agent = Agent(model="m")
     agent.start([*_exchange(1, 10)])

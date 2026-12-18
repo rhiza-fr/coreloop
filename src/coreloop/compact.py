@@ -294,7 +294,11 @@ async def summarise(agent: "Agent", focus: str | None, usage: Usage) -> str:
             f"The summary is missing these headings: {', '.join(missing)}. Write the whole "
             "summary again with all of them."
         )
-        retry = [*request, Message(role="assistant", content=summary), Message(role="user", content=nudge)]
+        retry = [
+            *request,
+            Message(role="assistant", content=summary),
+            Message(role="user", content=nudge),
+        ]
         summary = await _ask(agent, retry, tools, usage) or summary
     if not summary:
         raise CompactionError("the model returned no summary")
@@ -314,7 +318,9 @@ def compacted_history(messages: list[Message], summary: str) -> list[Message]:
     last = rest[-1] if rest else None
     between = last is None or (last.role == "assistant" and not last.tool_calls)
     if not between and (task := _task(rest)):
-        text += f"\n\nThe task in progress, in the user's words:\n\n{task}\n\nContinue from Next Steps."
+        text += (
+            f"\n\nThe task in progress, in the user's words:\n\n{task}\n\nContinue from Next Steps."
+        )
     meta = {
         "summary": True,
         "edited_files": files,

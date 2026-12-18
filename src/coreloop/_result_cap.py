@@ -16,7 +16,9 @@ def result_limit(max_result_tokens: int | None, window: int | None) -> int:
     tokens, else 8192 tokens when the window is unknown."""
     tokens = max_result_tokens
     if tokens is None:
-        tokens = min(window // 8, DEFAULT_MAX_RESULT_TOKENS) if window else DEFAULT_MAX_RESULT_TOKENS
+        tokens = (
+            min(window // 8, DEFAULT_MAX_RESULT_TOKENS) if window else DEFAULT_MAX_RESULT_TOKENS
+        )
     return max(tokens, 1) * CHARS_PER_TOKEN
 
 

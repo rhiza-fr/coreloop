@@ -88,4 +88,3 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         "/compact": compact,
         "/recap": recap,
     }
-

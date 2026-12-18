@@ -24,10 +24,10 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from coreloop._api_client import OPENAI_BACKEND
 from coreloop.cli import _run, _tui, _ui_commands
 from coreloop.compact import compacted_history, estimate_tokens, summarise
 from coreloop.events import Compacted, LLMDelta, LLMEnd, RunEnd, ToolEnd
-from coreloop._api_client import OPENAI_BACKEND
 from coreloop.hooks import AgentHooks, HookChain
 from coreloop.types import Message, Usage
 

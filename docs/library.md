@@ -410,10 +410,10 @@ than failing, so the check never waits for an error.
 ```python
 Agent(
     ...,
-    context_window=None,    # tokens; else what discover_context_window() found
-    auto_compact=True,      # off when neither the window nor compact_at is known
-    compact_reserve=None,   # tokens kept free; default clamp(window // 5, 1024, 16384)
-    compact_at=None,        # compact at this many tokens even when the window allows more
+    context_window=None,  # tokens; else what discover_context_window() found
+    auto_compact=True,  # off when neither the window nor compact_at is known
+    compact_reserve=None,  # tokens kept free; default clamp(window // 5, 1024, 16384)
+    compact_at=None,  # compact at this many tokens even when the window allows more
 )
 ```
 
