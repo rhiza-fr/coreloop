@@ -1017,6 +1017,8 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         load_plugins(raw.get("plugins") or [])
         # Build the new profile's tools before changing anything, so a bad name fails cleanly.
         new_tools = build_tools(cfg.tools or [], agent.root, raw, **self_roots(agent))
+        new_rules = Permissions.from_config(get_config("permissions", raw))
+        old_rules = Permissions.from_config(get_config("permissions", repl.profile)).rules
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
         # Replace the tools a profile gives (built-ins and the old profile's list); keep
         # the ones the session added (MCP servers, /self tools, plugins loaded since).
@@ -1046,6 +1048,12 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         agent.auto_compact = cfg.auto_compact
         agent.compact_reserve = cfg.compact_reserve
         agent.compact_at = cfg.compact_at
+        # The profile's permission rules replace the old one's; rules the session added
+        # ("always" answers, /self) stay. A hook with other rules is left alone.
+        perms = Permissions.of(agent)
+        if perms and perms.rules[: len(old_rules)] == old_rules:
+            perms.rules[: len(old_rules)] = new_rules.rules
+            perms.default = new_rules.default
         repl._probed = None  # the window may differ even for the same model and endpoint
         repl.profile_name = arg
         repl.profile = raw

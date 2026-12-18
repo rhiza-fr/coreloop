@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-18
+
 ### Added
 
 - **Bash path checks.** `Permissions` (below) also checks the paths a `bash` command names
@@ -71,7 +73,7 @@
 - **Permissions.** `[config.permissions]` lists tools, or tools on paths, to `ask` about,
   `allow` or `deny` (`ask = ["edit", "write", "bash"]`). The REPL shows the diff, content or
   command and asks: yes, always for this session, no, or a reply that tells the model what
-  to do instead. `-p` declines what would ask. In the library, `Permissions` is the hook,
+  to do instead. `/profile` switches to the new profile's rules. `-p` declines what would ask. In the library, `Permissions` is the hook,
   with an `asker` you supply.
 - **`/recap`** says where the conversation stands: goal, what is done, decisions, the open
   question, a suggested next message and the files edited. It does not change the history.
@@ -108,18 +110,26 @@
   run, so a config from 0.5 still has `max_chars` limits for `bash` and `grep`, reads 100 lines at
   a time, and has no `skill` tool. Remove those `max_chars` lines, set
   `[config.tool.read] max_lines = 200` and add `"skill"` to `tools` to get the new defaults.
+- **`.env` is read from the directory `core` runs in (or a parent; breaking if you relied on
+  the old place).** It was looked for next to the installed package, so only a source
+  checkout found one. Since it may come with a cloned repo, it can no longer set
+  `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables, or
+  ones that make a shell, git or the loader run code (`BASH*`, `GIT_*`, `LD_*`, `PATH`,
+  `HOME`, ...); set those in your shell. Variables already set win.
 - **`read` returns up to 200 lines per call** (was 100).
 - **The default system prompt** gives the date and operating system, and names `CLAUDE.md` and
   `AGENTS.md` only when they exist.
 - **Every tool result is capped in one place**, also those of MCP, plugin and subagent tools:
   `max_result_tokens`, by default an eighth of the context window and at most 8192 tokens. A
   cut result says so and asks the model for a narrower call; the full text stays in the
-  session. `bash`, `grep` and `python` have no `max_chars` default of their own any more.
+  session. `bash`, `grep` and `python` have no `max_chars` default of their own any more
+  (`make_tools(search_max_chars=)` defaults to `None`).
 - **`/self` uses the file tools.** It lets `read`, `ls`, `grep`, `edit` and `write` reach
   the config file, `~/.coreloop/plugins/` and `~/.coreloop/skills/` (and coreloop's source,
   read-only), and every change there asks you. A config edit that is not valid TOML or
   adds a literal API key is undone; a plugin loads and a skill becomes a command as soon as
-  it is written. `coreloop_extensions` is gone, and `coreloop_config` only shows the
+  it is written. The `coreloop_extensions` tool is gone (breaking for a skill or profile that
+  names it), and `coreloop_config` only shows the
   config and picks the default profile.
 - **Library:** `make_tools()` and `build_tools()` take `read_roots` and `write_roots`:
   more directories or files the file tools accept by absolute path.
@@ -153,10 +163,6 @@
 - **`core config edit`** creates the config file when there is none, like the other commands.
 - **Redirected output on Windows is UTF-8**, so `core -p` no longer fails on characters the
   console code page lacks.
-- A `.env` file is read from the directory `core` runs in (or a parent). It was looked
-  for next to the installed package, so only a source checkout found one. Since it may
-  come with a cloned repo, it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`,
-  `VISUAL`, proxy or CA-bundle variables, and variables already set win.
 - **`Agent.ask()`** returns `""` when the run ends without a reply (on tool calls, the turn
   limit or a stop); it used to return an earlier turn's answer.
 - **`web_fetch`** reads at most 1 MB of a page, also when the server sends no

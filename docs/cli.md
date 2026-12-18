@@ -64,7 +64,7 @@ base_url = "https://api.together.xyz/v1"
 api_key  = "{{TOGETHER_API_KEY}}"
 ```
 
-`{{VAR_NAME}}` in a profile key's string value (`api_key`, `base_url`, ...), a `[config]` setting or an MCP server table is interpolated from the environment; strings inside other tables and lists, such as `llm_extra_body`, are not. A `.env` file in the current directory or a parent is loaded first; variables already set win, and since it may come with a cloned repo it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables. `plugins` lists
+`{{VAR_NAME}}` in a profile key's string value (`api_key`, `base_url`, ...), a `[config]` setting or an MCP server table is interpolated from the environment; strings inside other tables and lists, such as `llm_extra_body`, are not. A `.env` file in the current directory or a parent is loaded first; variables already set win, and since it may come with a cloned repo it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables, or ones that make a shell, git or the loader run code (`BASH*`, `GIT_*`, `LD_*`, `PATH`, `HOME`, ...). `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. A key that is neither a profile key nor `config` or `plugins` logs a warning and is
 ignored. The shipped `src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai`

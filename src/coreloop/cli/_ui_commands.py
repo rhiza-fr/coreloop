@@ -43,7 +43,12 @@ def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
         )
         if idx is None:
             return "Nothing to retry."
-        await ui.run_agent(messages[: idx + 1])
+        end = idx + 1  # with the calls a template skill prepared after it, and their results
+        while end < len(messages) and messages[end].meta.get("prepared"):
+            end += 1
+            while end < len(messages) and messages[end].role == "tool":
+                end += 1
+        await ui.run_agent(messages[:end])
         return None
 
     async def compact(agent: Any, arg: str) -> str:

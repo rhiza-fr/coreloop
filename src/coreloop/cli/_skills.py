@@ -6,6 +6,7 @@ teaches the model how coreloop is configured and extended; it changes coreloop's
 with the general file tools, which ``SelfFiles`` lets reach them.
 """
 
+import glob
 import os
 import re
 import tomllib
@@ -543,8 +544,8 @@ def enable_self(repl: "_Repl") -> None:
         added.append(perms)
     for tool in ("edit", "write"):
         for folder in (hook.plugins, hook.skills):
-            perms.add("ask", f"{tool}:{folder / '*'}")
-        perms.add("ask", f"{tool}:{hook.config}")
+            perms.add("ask", f"{tool}:{glob.escape(str(folder))}/*")
+        perms.add("ask", f"{tool}:{glob.escape(str(hook.config))}")
     for h in (*added, hook):
         agent.add_hook(h)
     present = [n for n in agent.tools if n in FILE_TOOL_NAMES]

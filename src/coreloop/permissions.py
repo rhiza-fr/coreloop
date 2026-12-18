@@ -40,6 +40,7 @@ is denied. Calls made in parallel ask one at a time if the asker serialises them
 """
 
 import fnmatch
+import glob
 import os
 import re
 from collections.abc import Awaitable, Callable, Iterable
@@ -74,7 +75,7 @@ def default_protected() -> list[str]:
     """The default *protect* rules: SSH keys, Claude Code's files, coreloop's sessions;
     and ``!`` exceptions that let read, ls and grep reach Claude Code's skills, agents,
     commands, output styles and CLAUDE.md."""
-    dirs = ["~/.ssh", "~/.claude", str(home_dir() / "sessions")]
+    dirs = ["~/.ssh", "~/.claude", glob.escape(str(home_dir() / "sessions"))]
     rules = [rule for d in dirs for rule in (f"*:{d}", f"*:{d}/*")]
     shared = ["skills", "agents", "commands", "output-styles"]
     readable = [f"~/.claude/{d}{tail}" for d in shared for tail in ("", "/*")]
@@ -155,7 +156,8 @@ class Rule:
         """How specific the rule is: 0 any path, 1 a glob, 2 an exact path."""
         if not self.path:
             return 0
-        return 1 if any(c in self.path for c in "*?[") else 2
+        literal = re.sub(r"\[[*?[]\]", "", self.path)  # without glob.escape()d characters
+        return 1 if any(c in literal for c in "*?[") else 2
 
     def matches(self, tool: str, path: Path | None) -> bool:
         if not fnmatch.fnmatchcase(tool, self.tool):
@@ -166,7 +168,10 @@ class Rule:
 
 
 def _expand(pattern: str, root: Path) -> str:
-    return os.path.abspath(root / os.path.expanduser(pattern))
+    """*pattern* as an absolute glob; *root* and the home directory are literal in it."""
+    if re.match(r"~(?=[\\/]|$)", pattern):
+        pattern = glob.escape(os.path.expanduser("~")) + pattern[1:]
+    return os.path.abspath(os.path.join(glob.escape(str(root)), os.path.expanduser(pattern)))
 
 
 @dataclass
@@ -304,7 +309,7 @@ class Permissions(AgentHooks):
         answer = await self.asker(Request(name, args, path, call))
         if answer.always:
             if path:
-                self.add("allow", f"{name}:{path}")
+                self.add("allow", f"{name}:{glob.escape(str(path))}")
             else:
                 self.add("always", name)
         if answer.allow:
