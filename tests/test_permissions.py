@@ -200,6 +200,8 @@ def test_the_protected_directories_themselves_are_denied(tmp_path: Path, home: P
 def test_claude_skills_and_agents_are_readable_but_not_writable(tmp_path: Path, home: Path):
     root = tmp_path / "project"
     skill = str(home / ".claude" / "skills" / "x" / "SKILL.md")
+    # on POSIX a bash path counts only if it or its parent exists
+    Path(skill).parent.mkdir(parents=True)
     perms = Permissions(allow=["*"])
     assert decide(perms, "read", root, path=skill) == "allow"
     assert (
