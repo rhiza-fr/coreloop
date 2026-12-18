@@ -162,7 +162,7 @@ wheels = [
 
 [[package]]
 name = "coreloop"
-version = "0.5.1.dev0"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "diskcache" },

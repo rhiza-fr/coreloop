@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-18
+
 ### Added
 
 - **Bash path checks.** `Permissions` (below) also checks the paths a `bash` command names
