@@ -1,9 +1,8 @@
 """Tests for the bash tool: execution, exit-code reporting, the dangerous-pattern
 guard, workdir scoping, and output truncation.
 
-Safety note: the dangerous-pattern tests assert the guard *blocks* the command.
-The guard returns before any subprocess is spawned, so no destructive command is
-ever executed -- these tests cannot harm the machine.
+Safety note: the guard tests use the ``no_spawn`` fixture, so no command in them
+is ever executed, even if the guard fails to block it.
 """
 
 import os
@@ -43,9 +42,10 @@ def sandbox():
         "mkfs.ext4 /dev/sda1",
         ":(){ :|:& };:",
         "chmod 777 /",
+        "echo mkswap",  # harmless: test_bash.py uses it to show the list is replaced
     ],
 )
-async def test_dangerous_command_is_blocked(sandbox, command):
+async def test_dangerous_command_is_blocked(sandbox, no_spawn, command):
     """Each pattern in the default blocklist must reject the matching command."""
     bash = make_bash_tool(sandbox)
     result = await bash.fn(command=command)
@@ -62,9 +62,8 @@ async def test_dangerous_command_is_blocked(sandbox, command):
         "ls -la",
     ],
 )
-async def test_safe_command_not_blocked(sandbox, command):
-    """These must NOT trip the guard. We only check the guard verdict, so for
-    commands that would still run we assert merely that no block error fired."""
+async def test_safe_command_not_blocked(sandbox, no_spawn, command):
+    """These must NOT trip the guard. Only its verdict is checked; nothing runs."""
     bash = make_bash_tool(sandbox)
     result = await bash.fn(command=command)
     assert not result.startswith("Error: command matches blocked pattern")

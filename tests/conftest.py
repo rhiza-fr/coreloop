@@ -56,3 +56,13 @@ def _isolate_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytes
     profiles._load_config.cache_clear()
     yield
     profiles._load_config.cache_clear()
+
+
+@pytest.fixture
+def no_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make starting any subprocess fail, for tests whose commands must never run."""
+
+    async def refuse(*args, **kwargs):
+        raise FileNotFoundError("no_spawn: subprocesses are off in this test")
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", refuse)
