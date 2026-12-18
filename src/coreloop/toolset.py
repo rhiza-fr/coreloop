@@ -7,8 +7,10 @@
 import importlib
 import importlib.util
 import os
+import platform
 import sys
 from collections.abc import Iterable, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +19,17 @@ from .tool_registry import ToolInfo, get_tool
 
 FILE_TOOL_NAMES = frozenset({"read", "ls", "edit", "write", "grep"})
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
-BUILTIN_TOOL_NAMES = FILE_TOOL_NAMES | WEB_TOOL_NAMES | {"bash", "python", "ask_user"}
+BUILTIN_TOOL_NAMES = (
+    FILE_TOOL_NAMES
+    | WEB_TOOL_NAMES
+    | {
+        "bash",
+        "python",
+        "ask_user",
+        "subagent",
+        "skill",
+    }
+)
 
 # make_tools() keyword -> [config] key. Only keys present in the profile are passed,
 # so the factory defaults apply otherwise.
@@ -34,6 +46,7 @@ _BASH_SETTINGS = {
     "max_raw_bytes": "tool.bash.max_raw_bytes",
     "default_timeout": "tool.bash.default_timeout",
     "max_timeout": "tool.bash.max_timeout",
+    "dangerous_patterns": "tool.bash.dangerous_patterns",
 }
 
 # Rules for the default system prompt, included only when the tool they mention is enabled.
@@ -42,6 +55,8 @@ _TOOL_RULES = {
     "edit": "Use edit for small changes to long files. old_text must match the file exactly, "
     "including indentation, and appear exactly once.",
     "bash": "Use bash to run code and tests and check your work.",
+    "subagent": "Use subagent for a self-contained side task, or several at once; its task must "
+    "say everything it needs, since it does not see this conversation.",
     "ask_user": "When you cannot go on without the user's decision, ask with ask_user. "
     "Otherwise do not stop to ask.",
 }
@@ -76,7 +91,8 @@ def build_tools(
 
     *tools* is a comma-separated string or a list mixing names and ``ToolInfo``.
     Names resolve to built-in tools (file tools and bash scoped to *root*), then to
-    globally registered ``@tool`` functions. *profile* is a merged profile from
+    the profile's subagents (``[config.agents.<name>]``, see ``coreloop.subagents``),
+    then to globally registered ``@tool`` functions. *profile* is a merged profile from
     ``load_profile()``; its ``[config.tool.*]`` settings configure the built-ins.
     Later entries win on name collisions. *read_roots* and *write_roots* give the file
     tools more places (see ``make_tools``). Raises ``ValueError`` for an unknown name
@@ -103,6 +119,14 @@ def build_tools(
         from .tools.ask import make_ask_tool
 
         built["ask_user"] = make_ask_tool()
+    if "skill" in names:
+        from .tools.skill import make_skill_tool
+
+        built["skill"] = make_skill_tool(root)
+    if "subagent" in names:
+        from .subagents import make_adhoc_subagent_tool
+
+        built["subagent"] = make_adhoc_subagent_tool(profile)
     if "python" in names:
         from .tools.code import make_code_tool
 
@@ -119,10 +143,15 @@ def build_tools(
         max_chars = get_config("tool.web_fetch.max_chars", profile)
         built |= {t.name: t for t in make_web_tools(searxng_url=url, max_chars=max_chars)}
 
+    agents = (get_config("agents", profile) or {}) if profile is not None else {}
     resolved: dict[str, ToolInfo] = {}
     for item in items:
         if isinstance(item, ToolInfo):
             resolved[item.name] = item
+        elif item in agents:  # before built-ins, so check_spec refuses a built-in name
+            from .subagents import make_subagent_tool
+
+            resolved[item] = make_subagent_tool(item, agents[item], profile)
         elif item in built:
             resolved[item] = built[item]
         elif (info := get_tool(item)) is not None:
@@ -130,6 +159,7 @@ def build_tools(
         else:
             msg = (
                 f"Unknown tool {item!r}. Built-ins: {', '.join(sorted(BUILTIN_TOOL_NAMES))}; "
+                "a [config.agents.<name>] subagent; "
                 "or register one with @tool (and load its module with plugins)."
             )
             raise ValueError(msg)
@@ -140,19 +170,24 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
     """System prompt for a coding agent with *tools*, used when none is configured."""
     names = {t.name for t in tools}
     where = str(Path(root).resolve()) if root else str(Path.cwd())
+    head = (
+        f"You are a coding agent for the project in {where}. "
+        f"Today is {date.today().isoformat()}; the computer runs {platform.system()}."
+    )
     if not tools:
         return (
-            f"You are a coding agent for the project in {where}. You have no tools, "
+            f"{head} You have no tools, "
             "so you cannot read or change its files: work from what the user gives you."
         )
     listing = "\n".join(f"- {t.name}: {t.description.partition('\n')[0]}" for t in tools)
     rules = [rule for name, rule in _TOOL_RULES.items() if name in names]
     if names & _CHANGING_TOOLS:
         rules.append("Make changes only with tool calls. Code in a text reply is not saved.")
-    if names & _READING_TOOLS:
+    guides = [n for n in ("CLAUDE.md", "AGENTS.md") if (Path(where) / n).is_file()]
+    if guides and names & _READING_TOOLS:
         rules.append(
-            "If CLAUDE.md or AGENTS.md exists in the project, read it: it describes the "
-            "project's commands and conventions."
+            f"Before you start, read {' and '.join(guides)}: the project's commands and "
+            "conventions."
         )
     rules.append(
         "A question to the user must make sense on its own: name the file, option or "
@@ -160,10 +195,7 @@ def default_system(tools: Sequence[ToolInfo], root: str | Path | None = None) ->
     )
     rules.append("When the task is done, reply with a short summary.")
     body = "\n".join(f"- {rule}" for rule in rules)
-    return (
-        f"You are a coding agent for the project in {where}. Your tools:\n"
-        f"{listing}\n\nRules:\n{body}"
-    )
+    return f"{head} Your tools:\n{listing}\n\nRules:\n{body}"
 
 
 def _import_plugin(name: str) -> None:

@@ -54,6 +54,16 @@ def test_a_question_not_in_the_last_reply_is_dropped_with_its_answer(last: Messa
     assert [label for label, _ in recap_rows(RECAP, history)] == ["Goal", "Done"]
 
 
+def test_a_reworded_question_from_the_last_reply_is_kept_with_its_answer():
+    reply = "subagents.py also has uncommitted changes. Let me know if you want it committed."
+    text = (
+        "Goal: x\nQuestion: subagents.py has uncommitted changes; let me know if you want "
+        "it committed\nNext: commit it"
+    )
+    rows = dict(recap_rows(text, [_assistant(reply)]))
+    assert rows["Next"] == "commit it"
+
+
 def test_a_suggestion_without_a_question_is_kept():
     text = "**Goal:** x\nDecided: None, still exploring.\nQuestion: none\nNext: run the tests"
     assert recap_rows(text, [_assistant("ok")]) == [("Goal", "x"), ("Next", "run the tests")]
@@ -110,6 +120,16 @@ def test_a_reply_in_another_format_gives_no_rows():
     assert recap_rows("I would rather chat.", [_assistant("ok")]) == []
 
 
+def test_next_comes_after_edited():
+    history = [
+        _assistant(None, _call(1, "edit", "a.py")),
+        Message(role="tool", content="", tool_call_id="c1"),
+        _assistant("Done."),
+    ]
+    rows = recap_rows("Goal: x\nNext: run the tests", history)
+    assert [label for label, _ in rows] == ["Goal", "Edited", "Next"]
+
+
 def test_edited_files_come_from_successful_edit_and_write_calls():
     calls = [
         _call(1, "edit", "a.py"),
@@ -126,7 +146,7 @@ def test_edited_files_come_from_successful_edit_and_write_calls():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["/recap", "/compact"])
+@pytest.mark.parametrize("command", ["/recap"])
 async def test_side_calls_repeat_the_agents_request(
     command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

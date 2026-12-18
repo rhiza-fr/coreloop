@@ -46,11 +46,18 @@ async def main() -> None:
         model=MODEL,
         system="Answer using the population tool.",
         tools=[population],
-        hooks=MaxTurnsHook(3),  # hooks are not copied into forks; pass them per agent
     )
     lead = Agent(
         model=MODEL,
-        tools=[researcher.as_tool("research", "Look up one city's population.", schema=Facts)],
+        tools=[
+            researcher.as_tool(
+                "research",
+                "Look up one city's population.",
+                schema=Facts,
+                # Each call runs a fork, and forks do not copy hooks: build them per call.
+                hooks=lambda caller: MaxTurnsHook(3),
+            )
+        ],
         tool_timeout=120.0,  # bounds each subagent call
         system="Delegate lookups to the research tool, one call per city.",
         trace="subagents.jsonl",  # parent and child runs, linked by parent_run_id

@@ -1,7 +1,9 @@
 """The `core` CLI, and the pieces to build your own: `once`, `repl`, `builtin_commands`."""
 
 import asyncio
+import io
 import json
+import os
 import sys
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -19,6 +21,7 @@ from ..permissions import Permissions
 from ..profiles import (
     default_profile_name,
     get_config,
+    home_dir,
     load_profile,
     resolve_profile,
 )
@@ -57,6 +60,16 @@ __all__ = [
     "timeout_message",
     "turn_limit",
 ]
+
+
+def _utf8_output() -> None:
+    """Write UTF-8 to a redirected stdout and stderr: on Windows a pipe or file gets
+    the ANSI code page (cp1252), which cannot encode most of what a model writes."""
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if encoding != "utf8" and isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
+
 
 commands: dict[str, Command | None] = {}
 """Extra REPL slash commands for ``core``. A plugin module adds to it on import
@@ -103,12 +116,21 @@ def _mcp_lifespan(profile: dict[str, Any]) -> list[Lifespan]:
 
 def _ensure_home_config() -> None:
     """Create ``~/.coreloop/config.toml`` from the bundled config on first run, and read it
-    from then on (``$CORELOOP_CONFIG`` names the file to use instead)."""
+    from then on (``$CORELOOP_CONFIG`` names the file to use instead). Says so on stderr,
+    and asks to move a ``~/.coreloop.toml`` from coreloop 0.5 and earlier."""
     try:
-        from ._config import ensure_file
+        from ._config import config_file, ensure_file
     except ImportError:  # no tomlkit: core still runs, from the config it found
         return
-    ensure_file()
+    path = config_file()
+    new = home_dir() / "config.toml"
+    if path.exists() and path != new and not os.environ.get("CORELOOP_CONFIG"):
+        typer.echo(f"Note: core reads {path}, its old place; move it to {new}", err=True)
+    elif not path.exists() and ensure_file().exists():
+        typer.echo(
+            f"Created {path} with the default profiles; core config or /config shows them.",
+            err=True,
+        )
 
 
 @app.callback(invoke_without_command=True)
@@ -283,6 +305,7 @@ def main(
       core -m gpt-4o --tools read,ls,grep --root .      override model and add file tools
       core --base-url http://localhost:11434/v1 -m qwen  direct endpoint, no config needed
     """
+    _utf8_output()
     if ctx.invoked_subcommand is not None:
         return
 
@@ -404,6 +427,7 @@ def main(
             if agent_cfg.system is None and built_tools:
                 agent.system = default_system(list(agent.tools.values()), agent_cfg.root)
             if prompt is not None:
+                await agent.discover_context_window()  # for the result cap and compaction
                 return await once(agent, prompt, json_out=json_out, session=session_path)
             header = _default_header(agent, profile)
             await repl(

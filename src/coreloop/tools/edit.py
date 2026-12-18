@@ -32,7 +32,8 @@ def make_edit_tool(
         path :
             Path to the file, relative to the root or absolute inside it.
         old_text :
-            Exact text to replace, including indentation. It must appear exactly once in the file.
+            Exact text to replace, including indentation. It must appear exactly once in the
+            file. Empty creates the file, only when it does not exist yet.
         new_text :
             Text to put in its place.
         """

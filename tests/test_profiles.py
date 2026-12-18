@@ -238,7 +238,8 @@ def test_bundled_config_default_profile_has_read_only_tools(caplog, monkeypatch)
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     bundled = Path(coreloop.__file__).parent / ".coreloop.toml"
-    assert resolve_profile("default", config_path=bundled).tools == ["read", "ls", "grep"]
+    tools = resolve_profile("default", config_path=bundled).tools
+    assert tools == ["read", "ls", "grep", "skill"]
     assert resolve_profile("openai", config_path=bundled).model
     assert "unknown keys" not in caplog.text
 

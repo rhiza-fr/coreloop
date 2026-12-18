@@ -10,7 +10,7 @@ from typing import Literal
 
 import httpx
 
-from .tool_registry import ToolInfo
+from .tool_registry import RunContext, ToolInfo
 from .tools._shared import _fail, _make_tool_info
 
 _DEFAULT_TIMEOUT = 15.0
@@ -54,7 +54,9 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         Base URL of your SearXNG instance. Falls back to ``SEARXNG_URL`` env var.
     max_chars:
         Cap on the text ``web_fetch`` returns. Default: 100 000 chars for markdown,
-        50 000 for raw. Lower it for models with a small context window.
+        50 000 for raw, and at most one char per four tokens of the context window
+        the server reports (16 000 chars for 64k), since link-heavy pages run near
+        one char per token.
     """
     try:
         from html_to_markdown import convert as _convert
@@ -116,15 +118,23 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
     async def web_fetch(
         url: str,
         extract_mode: Literal["markdown", "raw", "metadata"] = "markdown",
+        offset: int = 0,
+        limit: int | None = None,
+        ctx: RunContext = None,  # ty: ignore[invalid-parameter-default]
     ) -> str:
-        """Use this to read a specific web page when you already have its URL. Long pages are cut off.
+        """Use this to read a specific web page when you already have its URL. Long pages are cut off at max_chars; use offset to page through the rest.
 
         Parameters
         ----------
         url:
             HTTP/HTTPS URL to fetch.
         extract_mode:
-            How to extract content: ``markdown`` (default), ``raw`` (HTML), or ``metadata``.
+            How to extract content: ``markdown`` (default), ``raw`` (HTML), or ``metadata``
+            (only the title, description and ``og:`` tags).
+        offset:
+            Character offset to start returning content from, for paging through long pages.
+        limit:
+            Maximum number of characters to return. Defaults to the configured max_chars.
         """
         try:
             async with (
@@ -145,10 +155,30 @@ def make_web_tools(searxng_url: str | None = None, max_chars: int | None = None)
         except Exception as exc:  # noqa: BLE001 -- any fetch failure becomes a tool error string
             return _fail(f"Error: {exc}")
 
+        cap = limit if limit is not None else (max_chars or _MAX_MARKDOWN_CHARS)
         if extract_mode == "raw":
-            return page_html[: max_chars or _MAX_RAW_CHARS]
-        if extract_mode == "metadata":
+            text, default_cap = page_html, max_chars or _MAX_RAW_CHARS
+        elif extract_mode == "metadata":
             return _metadata(page_html)
-        return (_convert(page_html).content or "")[: max_chars or _MAX_MARKDOWN_CHARS]
+        else:
+            text, default_cap = _convert(page_html).content or "", max_chars or _MAX_MARKDOWN_CHARS
+        window = ctx.agent.served_context_window if ctx is not None else None
+        if max_chars is None and window:
+            default_cap = min(default_cap, window // 4)  # keep one page from filling the context
+        cap = min(cap, default_cap)  # a limit above the configured max is clamped
+        start = max(0, offset)
+        page = text[start : start + cap]
+        if len(text) > start + len(page):
+            page += f"\n\n[... {len(text) - start - len(page)} more characters; call again with offset={start + len(page)}]"
+        return page
 
-    return [_make_tool_info(web_search), _make_tool_info(web_fetch)]
+    fetch = _make_tool_info(web_fetch, truncate="end")
+    cap = (
+        f"{max_chars}"
+        if max_chars
+        else f"{_MAX_MARKDOWN_CHARS} ({_MAX_RAW_CHARS} for raw), less for a small context window"
+    )
+    fetch.parameters["properties"]["limit"]["description"] = (
+        f"Maximum number of characters to return (default and at most {cap})."
+    )
+    return [_make_tool_info(web_search, truncate="end"), fetch]

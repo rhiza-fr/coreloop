@@ -1,0 +1,90 @@
+"""Slash commands that need the terminal UI: /hotkeys, /copy, /retry, /compact, /recap."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from rich.markdown import Markdown
+from rich.table import Table
+from rich.text import Text
+
+from ..compact import CompactionError
+from ..types import Message
+from ._keys import HOTKEYS
+from ._recap import RECAP_PROMPT, recap_rows
+from ._run import compacted_line
+from ._theme import KEY
+
+if TYPE_CHECKING:
+    from ._tui import ReplUI
+
+
+def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
+    """Commands that need the terminal UI: /hotkeys, /copy, /retry, /compact, /recap."""
+
+    def hotkeys(_agent: Any, _arg: str) -> str:
+        """List the keyboard shortcuts."""
+        width = max(len(k) for k, _ in HOTKEYS)
+        return "\n".join(f"  {k + ':':<{width + 1}} {v}" for k, v in HOTKEYS)
+
+    def copy(_agent: Any, _arg: str) -> str:
+        """Copy the last reply to the clipboard."""
+        if not ui._last_reply:
+            return "Nothing to copy yet."
+        ui.copy(ui._last_reply)
+        return f"Copied the last reply ({len(ui._last_reply)} chars)."
+
+    async def retry(agent: Any, _arg: str) -> str | None:
+        """Send the last message again (drops the reply it got)."""
+        messages = agent.messages
+        idx = next(
+            (i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "user"), None
+        )
+        if idx is None:
+            return "Nothing to retry."
+        await ui.run_agent(messages[: idx + 1])
+        return None
+
+    async def compact(agent: Any, arg: str) -> str:
+        """Summarise the conversation to free context: /compact [focus]."""
+        if not any(m.role != "system" for m in agent.messages):
+            return "Nothing to compact."
+        try:
+            ev = await ui.side_run(agent.compact(arg or None))
+        except CompactionError as exc:
+            return f"Compact failed: {exc}; the history is unchanged."
+        if ev is None:
+            return "Compact interrupted; the history is unchanged."
+        ui.print(Markdown(ev.summary))
+        return f"{compacted_line(ev)}."
+
+    async def recap(agent: Any, _arg: str) -> str | None:
+        """Say where the conversation stands: goal, done, open question, next step."""
+        from ._run import answered
+
+        history = answered(agent.messages)
+        if not any(m.role == "assistant" for m in history):
+            return "Nothing to recap."
+        reply = await ui.side_call([*history, Message(role="user", content=RECAP_PROMPT)])
+        if reply is None:
+            return "Recap interrupted."
+        rows = recap_rows(reply.content or "", history)
+        if not rows:
+            return "Recap failed: the model did not write one."
+        ui.recap.suggestion = dict(rows).get("Next", "")
+        table = Table.grid(padding=(0, 2))
+        table.add_column(style=KEY, no_wrap=True)
+        table.add_column(overflow="fold")
+        for label, value in rows:
+            table.add_row(label, Text(value))
+        ui.print(table)
+        return None
+
+    return {
+        "/hotkeys": hotkeys,
+        "/copy": copy,
+        "/retry": retry,
+        "/compact": compact,
+        "/recap": recap,
+    }

@@ -126,7 +126,44 @@ async def test_web_fetch_respects_max_chars():
     with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
         tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
         result = await tool.fn(url="https://example.com")
-    assert len(result) == 100
+    assert result.startswith("x" * 100)
+    assert "more characters" in result
+    assert "offset=100" in result
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_default_cap_fits_the_context_window():
+    ctx = MagicMock()
+    ctx.agent.served_context_window = 400  # cap: 100 chars
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools() if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", ctx=ctx)
+    assert result.startswith("x" * 100) and "offset=100" in result
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_offset_pages_through_a_long_page():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", offset=500)
+    assert result == "\n"  # past the text: just the conversion's trailing newline, no tail marker
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_limit_below_max_chars():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", offset=10, limit=20)
+    assert result.startswith("x" * 20)
+    assert "offset=30" in result
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_limit_is_clamped_to_max_chars():
+    with patch("coreloop.web_tools.httpx.AsyncClient", _fetch_client("<p>" + "x" * 500 + "</p>")):
+        tool = next(t for t in make_web_tools(max_chars=100) if t.name == "web_fetch")
+        result = await tool.fn(url="https://example.com", limit=1_000_000)
+    assert result.startswith("x" * 100)
 
 
 @pytest.mark.asyncio
@@ -160,3 +197,15 @@ async def test_web_fetch_reports_http_errors():
         tool = next(t for t in make_web_tools() if t.name == "web_fetch")
         result = await tool.fn(url="https://example.com")
     assert result.startswith("Error:") and "404" in result
+
+
+def test_the_bundled_config_keeps_the_context_window_cap_of_web_fetch():
+    """An explicit max_chars turns off the cap at a quarter of the context window."""
+    import tomllib
+    from pathlib import Path
+
+    import coreloop
+
+    bundled = Path(coreloop.__file__).parent / ".coreloop.toml"
+    config = tomllib.loads(bundled.read_text(encoding="utf-8"))
+    assert "max_chars" not in config["config"]["tool"].get("web_fetch", {})

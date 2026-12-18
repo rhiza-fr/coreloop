@@ -5,7 +5,8 @@ messages. Every event carries the ``run_id`` (set by ``Agent.start()``), the
 ``turn`` index (0 before the first turn), the agent's ``depth`` (0 for the top
 agent, 1 for its subagents, ...) and a timestamp.
 
-    RunStart  -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
+    RunStart -> (TurnStart -> Compacted? -> LLMDelta* -> LLMEnd
+                 -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
 
 ``RunStart`` and ``RunEnd`` bracket ``run()``/``events()`` only; ``step()`` emits the
 turn events. A run that raises still writes a ``RunEnd`` (reason "error") to the
@@ -60,10 +61,12 @@ class LLMEnd(_Event):
 
 
 class ToolStart(_Event):
-    """A tool call is about to run (before on_before_tool)."""
+    """A tool call is about to run (before on_before_tool). *prepared* marks a call
+    the harness made before the first turn (a subagent's template), not the model."""
 
     kind: Literal["tool_start"] = "tool_start"
     call: ToolCall
+    prepared: bool = False
 
 
 class ToolEnd(_Event):
@@ -72,6 +75,7 @@ class ToolEnd(_Event):
     kind: Literal["tool_end"] = "tool_end"
     call: ToolCall
     result: Message
+    prepared: bool = False
 
 
 class TurnEnd(_Event):
@@ -83,12 +87,25 @@ class TurnEnd(_Event):
     done: bool
 
 
+class Compacted(_Event):
+    """The history was replaced by a summary to free context. *reason*: "auto" (the
+    next request would pass the compaction limit) or "manual" (``Agent.compact()``).
+    Token counts are estimates."""
+
+    kind: Literal["compacted"] = "compacted"
+    reason: str
+    tokens_before: int
+    tokens_after: int
+    summary: str
+
+
 class RunEnd(_Event):
     """A run ended.
 
     *reason*: "done" (the LLM answered without tool calls), "aborted",
-    "error", "cancelled" (cancelled from outside), or the reason given to ``stop()`` ("stopped" by default,
-    "max_turns" from MaxTurnsHook). *usage* sums the LLM calls of this run.
+    "error", "cancelled" (cancelled from outside), "context_full" (compaction could not
+    free enough context; *error* says why), or the reason given to ``stop()`` ("stopped"
+    by default, "max_turns" from MaxTurnsHook). *usage* sums the LLM calls of this run.
     """
 
     kind: Literal["run_end"] = "run_end"
@@ -97,7 +114,9 @@ class RunEnd(_Event):
     error: str | None = None
 
 
-type Event = RunStart | TurnStart | LLMDelta | LLMEnd | ToolStart | ToolEnd | TurnEnd | RunEnd
+type Event = (
+    RunStart | TurnStart | LLMDelta | LLMEnd | ToolStart | ToolEnd | TurnEnd | Compacted | RunEnd
+)
 
 
 class JsonlTrace:

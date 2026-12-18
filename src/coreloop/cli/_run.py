@@ -8,10 +8,10 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Self, cast
 
 import httpx
 import typer
@@ -22,27 +22,118 @@ from rich.console import Console
 from rich.text import Text
 
 from ..agent import Agent
+from ..events import Compacted, Event, RunStart, ToolEnd, ToolStart
 from ..hooks import MaxTurnsHook
 from ..permissions import Decision, Permissions, Request
-from ..profiles import get_config
-from ..tool_registry import list_tools
+from ..profiles import config_path, get_config
+from ..subagents import is_agent_tool
+from ..tool_registry import ToolInfo, list_tools
 from ..tools.ask import AskUser
 from ..toolset import BUILTIN_TOOL_NAMES, FILE_TOOL_NAMES, build_tools, default_system
-from ..types import Message, load_messages, save_messages
+from ..types import Message, ToolCall, load_messages, save_messages
 from . import _herdr
 from ._theme import ACCENT, DIM, ERROR, KEY, MARKDOWN, WARN
 
 
 class Prompt(str):
     """Returned by a slash command, a message to send to the model (as if typed)
-    instead of text to print. Skills are commands that return one."""
+    instead of text to print. Skills are commands that return one. *after* are
+    messages sent after it in the same request: a template skill's prepared calls
+    and later turns. *meta* goes on the user message (a skill command sets
+    ``{"skill": name}``, so compaction keeps the skill text)."""
 
-    __slots__ = ()
+    after: tuple[Message, ...] = ()
+    meta: dict[str, Any]
+
+    def __new__(
+        cls, text: str = "", after: Sequence[Message] = (), meta: dict[str, Any] | None = None
+    ) -> Self:
+        self = super().__new__(cls, text)
+        self.after = tuple(after)
+        self.meta = dict(meta or {})
+        return self
 
 
 Command = Callable[[Agent, str], str | None | Awaitable[str | None]]
 """A REPL slash command: called with the agent and the text after the command name;
 returns text to print, a ``Prompt`` to send to the model, or None."""
+
+
+def watch_subagents(agent: Agent, on_event: Callable[[Event], None]) -> Callable[[], None]:
+    """Also send the events of *agent*'s subagents (depth above 0) to *on_event*.
+
+    Subagents write to their caller's trace sink, so this wraps the sink (an existing
+    ``--trace`` file keeps getting every event). Returns the function that undoes it.
+    """
+    old = getattr(agent, "trace", None)
+
+    def sink(event: Event) -> None:
+        if old is not None:
+            old(event)
+        if event.depth > 0:
+            on_event(event)
+
+    agent.trace = sink
+
+    def restore() -> None:
+        if agent.trace is sink:
+            agent.trace = old
+
+    return restore
+
+
+class Subagents:
+    """Who is who among the subagents of a run, from their events: ``track()`` each
+    event (and ``note()`` the top agent's calls), then ``name()`` says which subagent
+    an event or tool call belongs to."""
+
+    def __init__(self) -> None:
+        self.calls: dict[str, ToolCall] = {}  # every call seen, by id
+        self.runs: dict[str, str] = {}  # subagent run id -> its tool name
+        self.owners: dict[str, str] = {}  # a subagent's call id -> the subagent's name
+
+    def note(self, call: ToolCall) -> None:
+        self.calls[call.id] = call
+
+    def track(self, event: Event) -> None:
+        if isinstance(event, RunStart):
+            parent = self.calls.get(event.parent_call_id or "")
+            self.runs[event.run_id] = _subagent_label(parent) if parent else "subagent"
+        elif isinstance(event, ToolStart):
+            self.note(event.call)
+            self.owners[event.call.id] = self.name(event)
+
+    def name(self, event: Event) -> str:
+        return self.runs.get(event.run_id, "subagent")
+
+    def owner(self, call: ToolCall | None) -> str | None:
+        """The subagent making *call*, or None for the top agent's own calls."""
+        return self.owners.get(call.id) if call is not None else None
+
+    def task(self, event: RunStart) -> str:
+        """The first line of the task the subagent of *event* was given."""
+        parent = self.calls.get(event.parent_call_id or "")
+        try:
+            args = json.loads(parent.function.arguments) if parent else {}
+            strings = (v for v in args.values() if isinstance(v, str))
+            task = args.get("task") or next(strings, "")  # first parameter for params
+        except (ValueError, AttributeError):
+            task = ""
+        lines = str(task).strip().splitlines()
+        return lines[0] if lines else ""
+
+
+def _subagent_label(call: ToolCall) -> str:
+    """The tool name, or for ``subagent`` the name the model gave the child."""
+    if call.function.name == "subagent":
+        try:
+            name = json.loads(call.function.arguments).get("name")
+        except (ValueError, AttributeError):
+            name = None
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return call.function.name
+
 
 _console = Console(theme=MARKDOWN)
 _COMMAND_STYLE = KEY
@@ -54,6 +145,18 @@ _HTTP_HINTS: dict[int, str] = {
     404: "Endpoint not found. Check the base URL and model name.",
     429: "Rate limited. Wait before retrying, or reduce request frequency.",
 }
+
+
+def request_error_message(exc: httpx.RequestError, base_url: str | None = None) -> str:
+    """The message for a request that got no HTTP response. A server that cannot be
+    reached is named, with what to do next."""
+    if not (isinstance(exc, httpx.ConnectError) and base_url):
+        return f"Error: request failed: {exc}"
+    return (
+        f"Error: cannot reach {base_url} ({exc})\n"
+        "  Is the model server running? Or pick another profile: /profile NAME, core --profile NAME\n"
+        f"  Add one with core config add; profiles are in {config_path()}"
+    )
 
 
 def print_http_error(exc: httpx.HTTPStatusError) -> None:
@@ -172,13 +275,18 @@ def cli_errors(agent: Agent | None = None) -> Generator[None]:
         typer.echo(msg, err=True)
         raise typer.Exit(1) from None
     except httpx.RequestError as exc:
-        typer.echo(f"Error: request failed: {exc}", err=True)
+        typer.echo(request_error_message(exc, getattr(agent, "base_url", None)), err=True)
         raise typer.Exit(1) from None
     except (FileNotFoundError, ConnectionError, KeyError, ValueError, ImportError) as exc:
         # KeyError's str() adds quotes around the message.
         detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         typer.echo(f"Error: {detail}", err=True)
         raise typer.Exit(1) from None
+
+
+def compacted_line(ev: Compacted) -> str:
+    """One line for a compaction: 'Compacted 812k -> 6.1k tokens'."""
+    return f"Compacted {fmt_tokens(ev.tokens_before)} -> {fmt_tokens(ev.tokens_after)} tokens"
 
 
 async def once(
@@ -198,6 +306,15 @@ async def once(
     history = answered(agent.messages) if session is not None else []
     messages = [*history, Message(role="user", content=prompt)]
     final: str | None = None
+    trace = agent.trace
+
+    def sink(ev: Event) -> None:
+        if isinstance(ev, Compacted) and ev.depth == 0:
+            typer.echo(compacted_line(ev), err=True)
+        if trace is not None:
+            trace(ev)
+
+    agent.trace = sink
     try:
         for attempt in range(_MAX_NUDGES + 1):
             if json_out:
@@ -214,6 +331,7 @@ async def once(
                 break
             messages = agent.messages + [Message(role="user", content=nudge)]
     finally:
+        agent.trace = trace
         if session is not None:
             save_messages(agent.messages, session)
     if not json_out and final is not None:
@@ -235,7 +353,14 @@ _NAME_STYLE = f"bold {ACCENT}"
 _VALUE_STYLE = ""
 _HINT_STYLE = DIM
 _WARN_STYLE = WARN
-_WARN_PREFIXES = ("Not a directory:", "Unknown command:", "No saved session:")
+_WARN_PREFIXES = (
+    "Not a directory:",
+    "Unknown command:",
+    "No saved session:",
+    "Not added:",
+    "Not removed:",
+    "Usage:",
+)
 # "/help  List..." or "  read: ..."
 _NAME_ROW = re.compile(r"(\s*)(/[\w-]+|(?<=\s)[\w-]+:)(\s+.*)?")
 _LABEL_ROW = re.compile(r"([A-Z][^:]{0,40}:)( .*)?")  # "Model: x" or "Enabled:"
@@ -274,7 +399,7 @@ def _command_output(text: str, out: Callable[[Any], None] | None = None) -> None
 
 
 def _sessions_dir() -> Path:
-    from ._tui import home_dir
+    from ..profiles import home_dir
 
     return home_dir() / "sessions"
 
@@ -337,24 +462,28 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
             return f"Model changed to {arg}"
         lines = [f"Model: {agent.model}  (/model <name> to change)"]
         lister = getattr(agent, "list_models", None)
-        if lister is not None and (models := await lister()):
-            lines.append(f"Endpoint: {agent.base_url}")
-            lines.append("Available:")
-            lines += [f"  {m}{'  (current)' if m == agent.model else ''}" for m in models]
+        if lister is None:
+            return lines[0]
+        if not (models := await lister()):
+            lines.append(f"Endpoint: {agent.base_url} listed no models (is it running?)")
+            return "\n".join(lines)
+        lines.append(f"Endpoint: {agent.base_url}")
+        lines.append("Available:")
+        lines += [f"  {m}{'  (current)' if m == agent.model else ''}" for m in models]
         return "\n".join(lines)
 
     def tools(agent: Agent, _arg: str) -> str:
-        """List enabled tools and those --tools can enable."""
-        lines = ["Enabled:" if agent.tools else "No tools enabled."]
-        for t in agent.tools.values():
-            summary = t.description.strip().split("\n", 1)[0]
-            lines.append(f"  {t.name}: {summary}")
-        available = sorted(BUILTIN_TOOL_NAMES - agent.tools.keys())
+        """List the enabled tools, each with where it comes from, and those --tools can enable."""
+        tools = [t for t in agent.tools.values() if not is_agent_tool(t)]
+        lines = ["Tools:"] if tools else ["No tools enabled."]
+        lines += [_row(t.name, t.description, tool_source(t)) for t in tools]
+        available = sorted(BUILTIN_TOOL_NAMES - agent.tools.keys() - {"subagent"})
         if available:
-            lines.append(f"Available (enable with --tools): {', '.join(available)}")
+            lines.append(f"Available (enable with /tools add): {', '.join(available)}")
         registered = sorted({t.name for t in list_tools()} - agent.tools.keys())
         if registered:
-            lines.append(f"Registered (enable with --tools): {', '.join(registered)}")
+            lines.append(f"Registered (enable with /tools add): {', '.join(registered)}")
+        lines.append("Agents: /agents  Skills: /skills")
         return "\n".join(lines)
 
     def root(agent: Agent, arg: str) -> str:
@@ -368,7 +497,7 @@ def builtin_commands(profile: dict[str, Any] | None = None) -> dict[str, Command
         was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
         from ._skills import self_roots
 
-        scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash"}]
+        scoped = [n for n in agent.tools if n in FILE_TOOL_NAMES | {"bash", "skill"}]
         built = build_tools(scoped, arg, profile, **self_roots(agent))
         agent.tools.update({t.name: t for t in built})
         agent.root = arg
@@ -427,12 +556,96 @@ def _describe(cmds: Mapping[str, Command]) -> list[tuple[str, str]]:
     return [(name, (inspect.getdoc(fn) or "").split("\n", 1)[0]) for name, fn in cmds.items()]
 
 
+def _row(name: str, description: str, source: str) -> str:
+    """A listing line: name, the description's first line, and the source."""
+    return f"  {name}: {description.strip().split(chr(10), 1)[0]}  ({source})"
+
+
+def agents_report(agent: Agent, profile: dict[str, Any] | None) -> str:
+    """``/agents``: the enabled subagent tools, the ``[config.agents]`` tables (with their
+    settings) and the file that defines them."""
+    from ._skills import _config_file
+
+    defined: dict[str, Any] = get_config("agents", profile) or {}
+    enabled = [t for t in agent.tools.values() if is_agent_tool(t)]
+
+    def settings(spec: dict[str, Any]) -> list[str]:
+        parts = []
+        for key in (
+            "profile",
+            "tools",
+            "context",
+            "template",
+            "permissions",
+            "max_turns",
+            "timeout",
+        ):
+            if (value := spec.get(key)) is not None:
+                if isinstance(value, list):
+                    value = ",".join(map(str, value))
+                elif isinstance(value, dict):
+                    value = json.dumps(value)
+                elif key == "template" and "\n" in str(value):
+                    value = "inline"
+                parts.append(f"{key}={value}")
+        if spec.get("system"):
+            parts.append("system=set")
+        return [f"    {'  '.join(parts)}"] if parts else []
+
+    lines = ["Enabled:"] if enabled else ["No agents enabled."]
+    for t in enabled:
+        source = tool_source(t)
+        label = f"[config.agents.{t.name}]" if source == "config" else source
+        lines.append(_row(t.name, t.description, label))
+        if source == "config" and isinstance(spec := defined.get(t.name), dict):
+            lines += settings(spec)
+    if "subagent" not in agent.tools:
+        lines.append("Available (enable with /tools add): subagent, agents the model designs")
+    if idle := [n for n in defined if n not in agent.tools]:
+        lines.append("Defined, not enabled (add the name to a profile's tools):")
+        for name in idle:
+            spec = defined[name] if isinstance(defined[name], dict) else {}
+            lines.append(_row(name, str(spec.get("description", "")), f"[config.agents.{name}]"))
+            lines += settings(spec)
+    if defined:
+        lines.append(f"Defined in {_config_file()}")
+        lines.append("Change them with /self or by editing that file.")
+    else:
+        lines.append("Define one with a [config.agents.<name>] table (see docs/tools.md).")
+    return "\n".join(lines)
+
+
+def tool_source(info: ToolInfo) -> str:
+    """Where a tool comes from, by the module that defines its function: "built-in",
+    "config" (a [config.agents] subagent), "Agent.as_tool", "mcp", "/self" or "plugin"."""
+    module = getattr(info.fn, "__module__", None) or ""
+    if module == "coreloop.subagents":
+        return "built-in" if info.name == "subagent" else "config"
+    if module == "coreloop.agent":
+        return "Agent.as_tool"
+    if module == "coreloop.mcp":
+        return "mcp"
+    if info.name == "coreloop_config":
+        return "/self"
+    return "built-in" if module.startswith("coreloop.") else "plugin"
+
+
 def _default_header(agent: Agent, profile: str | None = None) -> Text:
-    """The `[profile=...]  model=...  tools=...  root=...` status line, keys greyed orange."""
+    """The `[profile=...]  model=...  tools=...  agents=...  skills=...  root=...` status
+    line, keys greyed orange."""
+    from ._skills import listed_skills
+
     pairs = [("profile", profile)] if profile else []
     pairs.append(("model", agent.model))
+    tools = [t for t in agent.tools.values() if not is_agent_tool(t)]
+    agents = [t for t in agent.tools.values() if is_agent_tool(t)]
+    if tools:
+        pairs.append(("tools", ",".join(t.name for t in tools)))
+    if agents:
+        pairs.append(("agents", ",".join(t.name for t in agents)))
+    if skills := listed_skills(agent.root):
+        pairs.append(("skills", ",".join(s.name for s in skills)))
     if agent.tools:
-        pairs.append(("tools", ",".join(agent.tools)))
         pairs.append(("root", str(Path(agent.root or os.getcwd()).resolve())))
     header = Text()
     for key, value in pairs:
@@ -455,7 +668,7 @@ def context_report(agent: Agent) -> str:
     """Where the context goes: the system prompt, the tool schemas and each kind of
     message, and the three largest messages. Shares are estimated from sizes (4
     characters a token), scaled to the total the server last reported."""
-    from ._tui import args_summary
+    from ._render import args_summary
 
     calls = {tc.id: tc for m in agent.messages for tc in m.tool_calls or []}
     schemas = [
@@ -546,6 +759,8 @@ class _Repl:
         self.ui_commands: dict[str, Command] = {}
         self.ui: Any = None  # the terminal UI (_tui.ReplUI) when there is one
         self.preview_chars = int(get_config("ui.core.tool_result_preview", profile, 300))
+        # "summary": a live row per running subagent; "calls": all their calls printed.
+        self.subagent_view = str(get_config("ui.core.subagents", profile, "summary"))
         self.autosave = bool(get_config("ui.core.autosave", profile, True))
         # The file save_session() writes: the resumed or named one, else a new one.
         self.session_path: Path | None = None
@@ -553,7 +768,13 @@ class _Repl:
         self._probed: tuple[str, str] | None = None
         from ._skills import skill_commands
 
+        # The tools /new returns to: the session's start, changed by /tools and /profile.
+        self.base_tools = set(agent.tools)
+        self._new_builtin = cast(Callable[[Agent, str], str], self.builtins["/new"])
+        self._list_tools = cast(Callable[[Agent, str], str], self.builtins["/tools"])
+        self.builtins.update({"/new": self._new, "/tools": self._tools})
         self.builtins.update({"/resume": self._resume, "/rename": self._rename})
+        self.builtins.update({"/agents": self._agents, "/skills": self._skills})
         self.builtins.update(skill_commands(self))
         if profile_name is not None:
             self.builtins.update(_session_commands(self))
@@ -587,6 +808,51 @@ class _Repl:
             self.save_session()
         except OSError as exc:
             out(Text(f"  Session not saved: {exc}", style=ERROR))
+
+    def _new(self, agent: Agent, arg: str) -> str:
+        """Start a new conversation (also /clear), without the tools skills added."""
+        result = self._new_builtin(agent, arg)
+        dropped = [n for n in agent.tools if n not in self.base_tools]
+        if not dropped:
+            return result
+        _change_tools(agent, remove=dropped)
+        return f"{result}\nRemoved the tools skills added: {', '.join(dropped)}"
+
+    def _tools(self, agent: Agent, arg: str) -> str:
+        """List the enabled tools, or change them: /tools [add|remove] <names>."""
+        sub, _, rest = arg.partition(" ")
+        names = [n for n in re.split(r"[,\s]+", rest) if n]
+        if not sub:
+            return self._list_tools(agent, arg)
+        if sub not in ("add", "remove") or not names:
+            return "Usage: /tools [add|remove] <names>, e.g. /tools add bash,edit"
+        if sub == "remove":
+            if missing := [n for n in names if n not in agent.tools]:
+                return f"Not removed: not enabled: {', '.join(missing)}"
+            _change_tools(agent, remove=names)
+            self.base_tools -= set(names)
+            return f"Tools removed: {', '.join(names)}"
+        if not (new := [n for n in names if n not in agent.tools]):
+            return f"Already enabled: {', '.join(names)}"
+        from ._skills import self_roots
+
+        try:
+            built = build_tools(new, agent.root, self.profile, **self_roots(agent))
+        except (ValueError, ImportError) as exc:
+            return f"Not added: {exc}"
+        _change_tools(agent, add=built)
+        self.base_tools |= {t.name for t in built}
+        return f"Tools added: {', '.join(t.name for t in built)}"
+
+    def _agents(self, agent: Agent, _arg: str) -> str:
+        """List the subagents: enabled, defined in [config.agents], and where."""
+        return agents_report(agent, self.profile)
+
+    def _skills(self, agent: Agent, _arg: str) -> str:
+        """List the skills with their files and tools, and the ones not loaded."""
+        from ._skills import skills_report
+
+        return skills_report(agent)
 
     def _resume(self, agent: Agent, arg: str) -> str:
         """Continue a saved session: /resume <number|name|path>; no argument lists them."""
@@ -692,10 +958,35 @@ class _Repl:
             _command_output(result, out)
         # Commands that change the session show where it now stands.
         failed = bool(result) and result.startswith(_WARN_PREFIXES)
-        changed = key == "/new" or (arg and key in ("/model", "/root", "/profile") and not failed)
+        changed = key == "/new" or (
+            arg and key in ("/model", "/root", "/profile", "/tools") and not failed
+        )
         if status_line and changed:
             out(Text.assemble(_default_header(self.agent), style=ACCENT))
         return "handled"
+
+
+def addable_tools(agent: Agent, profile: dict[str, Any] | None) -> list[str]:
+    """The names ``/tools add`` can enable: built-ins, ``@tool`` functions and the
+    ``[config.agents]`` subagents that are not enabled yet."""
+    names = (
+        BUILTIN_TOOL_NAMES
+        | {t.name for t in list_tools()}
+        | set(get_config("agents", profile) or {})
+    )
+    return sorted(names - agent.tools.keys())
+
+
+def _change_tools(
+    agent: Agent, *, add: Sequence[ToolInfo] = (), remove: Sequence[str] = ()
+) -> None:
+    """Add and remove tools; a default system prompt is regenerated to match."""
+    was_default = agent.system == default_system(list(agent.tools.values()), agent.root)
+    for name in remove:
+        agent.tools.pop(name, None)
+    agent.tools.update({t.name: t for t in add})
+    if was_default:
+        agent.system = default_system(list(agent.tools.values()), agent.root)
 
 
 def _tool_names(tools: str | list[str] | None) -> list[str]:
@@ -733,6 +1024,7 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         for name in [n for n in agent.tools if n in old]:
             del agent.tools[name]
         agent.tools.update({t.name: t for t in new_tools})
+        repl.base_tools = (repl.base_tools - old) | {t.name for t in new_tools}
         if cfg.system is not None:
             agent.system = cfg.system
         elif was_default:
@@ -749,9 +1041,16 @@ def _session_commands(repl: _Repl) -> dict[str, Command]:
         agent.llm_timeout = cfg.llm_timeout
         agent.http_request_timeout = cfg.http_request_timeout
         agent.tool_timeout = cfg.tool_timeout
+        agent.context_window = cfg.context_window
+        agent.max_result_tokens = cfg.max_result_tokens
+        agent.auto_compact = cfg.auto_compact
+        agent.compact_reserve = cfg.compact_reserve
+        agent.compact_at = cfg.compact_at
+        repl._probed = None  # the window may differ even for the same model and endpoint
         repl.profile_name = arg
         repl.profile = raw
         repl.preview_chars = int(get_config("ui.core.tool_result_preview", raw, 300))
+        repl.subagent_view = str(get_config("ui.core.subagents", raw, "summary"))
         tools = ", ".join(agent.tools) or "none"
         return f"Profile changed to {arg}: {cfg.model} at {cfg.base_url}, tools: {tools}"
 
@@ -857,7 +1156,8 @@ async def repl(
     state.session_path = session
     try:
         if sys.stdin.isatty() and sys.stdout.isatty():
-            from ._tui import ReplUI, ui_commands
+            from ._tui import ReplUI
+            from ._ui_commands import ui_commands
 
             if fullscreen is None:
                 fullscreen = bool(get_config("ui.core.fullscreen", profile, False))
@@ -879,6 +1179,8 @@ def _rgb(color: str) -> tuple[int, int, int]:
 
 async def _plain_repl(state: _Repl) -> None:
     """The REPL for piped stdin (and tests): one line per message, plain output."""
+    from ._skills import attach_skill_opener
+
     agent = state.agent
     _console.print(state.header or _default_header(agent), style=ACCENT, highlight=False)
     names = "  ".join(["/quit", *state.commands()])
@@ -889,7 +1191,10 @@ async def _plain_repl(state: _Repl) -> None:
 
     async def ask_permission(request: Request) -> Decision:
         target = f" {request.path}" if request.path else ""
-        _console.print(f"  {request.tool}{target}: {json.dumps(request.args)[:300]}", style=WARN)
+        by = f" (for {name})" if (name := subagents.owner(request.call)) else ""
+        _console.print(
+            f"  {request.tool}{target}{by}: {json.dumps(request.args)[:300]}", style=WARN
+        )
         try:
             text = typer.prompt("Allow? y yes, a always, n no, or type a reply", default="n")
         except (EOFError, KeyboardInterrupt, typer.Abort):
@@ -911,14 +1216,43 @@ async def _plain_repl(state: _Repl) -> None:
             return options[int(text) - 1]
         return text or None
 
+    subagents = Subagents()
+
+    def on_subagent(event: Event) -> None:
+        subagents.track(event)
+        indent = "  " * event.depth
+        name = subagents.name(event)
+        if isinstance(event, RunStart):
+            _console.print(f"{indent}{name}: {subagents.task(event)}", style=DIM, markup=False)
+        elif isinstance(event, ToolStart):
+            call = event.call
+            text = f"{indent}tool: {call.function.name}({call.function.arguments})"
+            _console.print(text, style="bold", markup=False)
+        elif isinstance(event, ToolEnd):
+            display = (event.result.content or "")[: state.preview_chars]
+            _console.print(
+                f"{indent}[{event.call.function.name}] {display}", style=DIM, markup=False
+            )
+
     perms = Permissions.of(agent)
     if perms is not None and perms.asker is None:
         perms.asker = ask_permission
+    unwatch = watch_subagents(agent, on_subagent)
+    watched = agent.trace
+
+    def sink(event: Event) -> None:
+        if watched is not None:
+            watched(event)
+        if isinstance(event, Compacted) and event.depth == 0:
+            _console.print(f"  {compacted_line(event)}", style=DIM, markup=False)
+
+    agent.trace = sink
     _herdr.report("idle")
     try:
         while True:
             if (tool := AskUser.of(agent)) is not None and tool.asker is None:
                 tool.asker = ask_user
+            attach_skill_opener(state)
             await state.discover()
             try:
                 label = _context_label(agent) + typer.style("You", fg=_rgb(ACCENT), bold=True)
@@ -930,13 +1264,19 @@ async def _plain_repl(state: _Repl) -> None:
             result = await state.command(user_input, out, status_line=True)
             if result == "quit":
                 break
+            after: tuple[Message, ...] = ()
+            meta: dict[str, Any] = {}
             if isinstance(result, Prompt):
-                user_input = str(result)
+                user_input, after, meta = str(result), result.after, result.meta
             elif result is not None:
                 continue
 
             _herdr.report("working")
-            messages = answered(agent.messages) + [Message(role="user", content=user_input)]
+            messages = [
+                *answered(agent.messages),
+                Message(role="user", content=user_input, meta=meta),
+                *after,
+            ]
             typer.echo()
 
             try:
@@ -944,6 +1284,7 @@ async def _plain_repl(state: _Repl) -> None:
                     if msg.role == "assistant":
                         if msg.tool_calls:
                             for tc in msg.tool_calls:
+                                subagents.note(tc)
                                 _console.print(
                                     f"  tool: {tc.function.name}({tc.function.arguments})",
                                     style="bold",
@@ -959,7 +1300,9 @@ async def _plain_repl(state: _Repl) -> None:
             except (httpx.TimeoutException, TimeoutError) as exc:
                 _console.print(timeout_message(exc, agent), style=ERROR, markup=False)
             except httpx.RequestError as exc:
-                _console.print(f"Error: request failed: {exc}", style=ERROR)
+                _console.print(
+                    request_error_message(exc, agent.base_url), style=ERROR, markup=False
+                )
             else:
                 if note := end_note(agent):
                     _console.print(f"  {note}", style=WARN, markup=False)
@@ -967,6 +1310,9 @@ async def _plain_repl(state: _Repl) -> None:
             typer.echo()
             _herdr.report("idle")
     finally:
+        if agent.trace is sink:
+            agent.trace = watched
+        unwatch()
         if perms is not None and perms.asker == ask_permission:
             perms.asker = None
         if (tool := AskUser.of(agent)) is not None and tool.asker == ask_user:

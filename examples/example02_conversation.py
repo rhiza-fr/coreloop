@@ -24,7 +24,7 @@ async def main() -> None:
     agent = Agent(
         model="qwen3.5:9b",
         system="You are a helpful assistant. Keep answers brief.",
-        # system= is injected as the first Message(role="system", ...) on every run
+        # system= becomes the first message when the history has no system message yet
     )
 
     # Turn 1 -- agent has no history yet

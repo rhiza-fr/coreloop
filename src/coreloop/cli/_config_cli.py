@@ -239,8 +239,10 @@ def models(
 @config_app.command()
 def edit() -> None:
     """Open the config file in $VISUAL / $EDITOR (else notepad, or a terminal editor over SSH)."""
+    from . import _ensure_home_config
     from ._run import run_editor
 
+    _ensure_home_config()
     if error := run_editor(_config.config_file()):
         typer.echo(error, err=True)
         raise typer.Exit(1)

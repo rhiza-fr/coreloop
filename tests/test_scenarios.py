@@ -12,11 +12,12 @@ To add one: write what the user does and sees, run it, watch it fail, then fix t
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -49,9 +50,10 @@ from _tui_harness import (
     wait_for_abort,
 )
 
-from coreloop.cli import _tui
-from coreloop.events import LLMDelta, LLMEnd, ToolEnd, ToolStart
-from coreloop.types import FunctionCall, Message, ToolCall
+from coreloop.cli import _recap_panel, _tui
+from coreloop.cli._live import live_area
+from coreloop.events import Compacted, LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
+from coreloop.types import FunctionCall, Message, ToolCall, Usage
 
 DOCS = Path(__file__).parent.parent / "docs" / "cli.md"
 
@@ -140,6 +142,15 @@ async def streams_then_waits(agent: FakeAgent, messages: list[Message]) -> Async
     yield end(reason="aborted")
 
 
+async def compacts_then_answers(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Compacts on its own (812k -> 6k tokens) before it answers."""
+    yield Compacted(
+        run_id="r", reason="auto", tokens_before=812 * 1024, tokens_after=6 * 1024, summary="sum"
+    )
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="answer"))
+    yield end()
+
+
 async def thinks(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
     msg = Message(role="assistant", content="answer", reasoning="deep thoughts")
     yield LLMEnd(run_id="r", message=msg)
@@ -177,6 +188,140 @@ async def reads_big_file(agent: FakeAgent, messages: list[Message]) -> AsyncIter
     yield ToolEnd(run_id="r", call=call, result=result)
     yield LLMEnd(run_id="r", message=Message(role="assistant", content="done"))
     yield end()
+
+
+async def delegates(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Calls the explore subagent, which reads notes.md (asking permission first);
+    the subagent's events reach the UI through the trace sink, as a real one's do."""
+    from coreloop.permissions import Permissions, Request
+
+    args = json.dumps({"task": "find the notes " + "and more " * 20 + "TAIL\nin detail"})
+    call = ToolCall(id="e1", function=FunctionCall(name="explore", arguments=args))
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[call]))
+    yield ToolStart(run_id="r", call=call)
+    assert agent.trace is not None
+    agent.trace(RunStart(run_id="s1", depth=1, model="m1", parent_call_id="e1"))
+    inner = _call(7)
+    agent.trace(ToolStart(run_id="s1", depth=1, call=inner))
+    perms = Permissions.of(cast("Any", agent))
+    allowed = True
+    if perms is not None and perms.asker is not None:
+        decision = await perms.asker(Request("read", {"path": "f7"}, None, inner))
+        allowed = decision.allow
+    result = Message(role="tool", name="read", content="the notes body" if allowed else "denied")
+    agent.trace(ToolEnd(run_id="s1", depth=1, call=inner, result=result))
+    agent.trace(RunEnd(run_id="s1", depth=1, reason="done", usage=Usage()))
+    found = Message(role="tool", name="explore", content="notes are in f7")
+    yield ToolEnd(run_id="r", call=call, result=found)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
+    yield end()
+
+
+async def delegates_in_parallel(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Two subagents, alpha and beta, run at once: their tool calls finish in turn,
+    and alpha's last call, with long arguments, runs until a step sets agent.released.
+    Both then end, and their results come back once a step sets agent.collected."""
+
+    def sub(cid: str, name: str) -> ToolCall:
+        args = json.dumps({"name": name, "task": f"task {name} " + "and more " * 10})
+        return ToolCall(id=cid, function=FunctionCall(name="subagent", arguments=args))
+
+    a, b = sub("pa", "alpha"), sub("pb", "beta")
+    yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=[a, b]))
+    yield ToolStart(run_id="r", call=a)
+    yield ToolStart(run_id="r", call=b)
+    assert agent.trace is not None
+    agent.trace(RunStart(run_id="sa", depth=1, model="m1", parent_call_id="pa"))
+    agent.trace(RunStart(run_id="sb", depth=1, model="m1", parent_call_id="pb"))
+    for run, n in (("sa", 1), ("sb", 2), ("sa", 3)):
+        inner = _call(n)
+        agent.trace(ToolStart(run_id=run, depth=1, call=inner))
+        result = Message(role="tool", name="read", content=f"body {n}")
+        agent.trace(ToolEnd(run_id=run, depth=1, call=inner, result=result))
+    long = json.dumps({"command": "x" * 300})
+    slow = ToolCall(id="slow", function=FunctionCall(name="bash", arguments=long))
+    agent.trace(ToolStart(run_id="sa", depth=1, call=slow))
+    while not getattr(agent, "released", False):
+        await asyncio.sleep(0.02)
+    done = Message(role="tool", name="bash", content="ok")
+    agent.trace(ToolEnd(run_id="sa", depth=1, call=slow, result=done))
+    for run in ("sa", "sb"):
+        agent.trace(RunEnd(run_id=run, depth=1, reason="done", usage=Usage()))
+    while not getattr(agent, "collected", False):  # results come when all calls are done
+        await asyncio.sleep(0.02)
+    for call in (a, b):
+        yield ToolEnd(run_id="r", call=call, result=Message(role="tool", content="ok"))
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
+    yield end()
+
+
+def owner_before(s: Any, line: str) -> str:
+    """The name of the last subagent heading above *line*."""
+    screen = s.screen()
+    heads = re.findall(r"\u25b8 (\w+)", screen[: screen.index(line)])
+    return heads[-1] if heads else ""
+
+
+def calls_view(mp: pytest.MonkeyPatch, root: Path) -> None:
+    """[config.ui.core] subagents = "calls": every subagent call in the transcript."""
+    from coreloop import profiles
+
+    config = Path(os.environ["CORELOOP_CONFIG"])
+    text, n = re.subn(
+        r'subagents\s*=\s*"summary"', 'subagents = "calls"', config.read_text("utf-8")
+    )
+    assert n == 1
+    config.write_text(text, encoding="utf-8")
+    profiles._load_config.cache_clear()
+
+
+def release(s: Any) -> bool:
+    s.agent.released = True
+    return True
+
+
+def collect(s: Any) -> bool:
+    s.agent.collected = True
+    return True
+
+
+def live_fits(s: Any) -> bool:
+    width = s.tui._width()
+    return all(len(line) <= width for line in live(s).splitlines())
+
+
+async def explores(agent: FakeAgent, messages: list[Message]) -> AsyncIterator[Any]:
+    """Reads f1 and f2, greps, lists a directory, then runs bash and answers."""
+    grep = ToolCall(id="g", function=FunctionCall(name="grep", arguments='{"pattern": "def x"}'))
+    ls = ToolCall(id="l", function=FunctionCall(name="ls", arguments='{"path": "sub"}'))
+    bash = ToolCall(id="b", function=FunctionCall(name="bash", arguments='{"command": "make"}'))
+    for calls in ([_call(1), _call(2)], [grep, ls], [bash]):
+        yield LLMEnd(run_id="r", message=Message(role="assistant", tool_calls=calls))
+        for call in calls:
+            yield ToolStart(run_id="r", call=call)
+            out = Message(role="tool", name=call.function.name, content=f"out {call.id}")
+            yield ToolEnd(run_id="r", call=call, result=out)
+    yield LLMEnd(run_id="r", message=Message(role="assistant", content="all done"))
+    yield end()
+
+
+def card(s: Any) -> str:
+    """The question on the card shown now, or ""."""
+    q = s.tui._question
+    return q.text if q is not None else ""
+
+
+def asks_permission(mp: pytest.MonkeyPatch, root: Path) -> None:
+    """The agent gets a Permissions hook that asks before read."""
+    from coreloop.permissions import Permissions
+
+    real = FakeAgent.__init__
+
+    def init(self: FakeAgent, *a: Any, **k: Any) -> None:
+        real(self, *a, **k)
+        self.hooks = Permissions(ask=["read"])
+
+    mp.setattr(FakeAgent, "__init__", init)
 
 
 def clipboard(mp: pytest.MonkeyPatch, root: Path) -> list[str]:
@@ -226,7 +371,7 @@ def auto_recap(
             return Message(role="assistant", content=text)
 
         mp.setattr(importlib.import_module("coreloop.complete"), "complete", complete)
-        mp.setattr(_tui, "RECAP_DELAY", delay)
+        mp.setattr(_recap_panel, "RECAP_DELAY", delay)
         return calls
 
     return setup
@@ -234,7 +379,14 @@ def auto_recap(
 
 def live(s: Any) -> str:
     """The text between the conversation and the editor."""
-    return "".join(text for _, text, *_ in s.tui._live())
+    return "".join(text for _, text, *_ in live_area(s.tui))
+
+
+def no_models(mp: pytest.MonkeyPatch, root: Path) -> None:
+    async def none(self: FakeAgent) -> list[str]:
+        return []
+
+    mp.setattr(FakeAgent, "list_models", none)
 
 
 def failing(exc: BaseException) -> Script:
@@ -301,6 +453,78 @@ def project_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
     skills.mkdir(parents=True)
     text = "---\nname: demo\ndescription: d\ntools: read\n---\nDo the demo.\n"
     (skills / "demo.md").write_text(text, encoding="utf-8")
+
+
+def template_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
+    """A user skill written as a template: a request, a prepared bash call, a user turn."""
+    import os
+
+    skills = Path(os.environ["CORELOOP_HOME"]) / "skills"
+    skills.mkdir(parents=True)
+    text = (
+        "---\ndescription: Check the tree\ntools: bash\n---\n"
+        "Look at the tree for {{args}}.\n\n## assistant\n\n- bash: git status --short {{args}}\n\n"
+        "## user\n\nSummarise what changed.\n"
+    )
+    (skills / "tree.md").write_text(text, encoding="utf-8")
+
+
+def project_template_skill(mp: pytest.MonkeyPatch, root: Path) -> None:
+    skills = root / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    text = "---\ntools: bash\n---\nCheck.\n\n## assistant\n\n- bash: git status\n"
+    (skills / "peek.md").write_text(text, encoding="utf-8")
+
+
+def _template_turn(s: Any) -> bool:
+    """The last request: the skill and request, the prepared call, the skill's user turn."""
+    if not s.agent.received or len(s.agent.received[-1]) < 3:
+        return False
+    first, call, last = s.agent.received[-1][-3:]
+    (tc,) = call.tool_calls or []
+    return (
+        '<skill name="tree">' in (first.content or "")
+        and "Look at the tree for my dir." in (first.content or "")
+        and call.meta.get("prepared")
+        and json.loads(tc.function.arguments) == {"command": "git status --short 'my dir'"}
+        and last.content == "Summarise what changed."
+    )
+
+
+def tools_agents_skills(mp: pytest.MonkeyPatch, root: Path) -> dict[str, Any]:
+    """A built-in tool, a plugin tool, the subagent tool and a user skill."""
+    import os
+
+    from coreloop import tool
+    from coreloop.toolset import build_tools
+
+    @tool
+    def shout(text: str) -> str:
+        """Shout."""
+        return text.upper()
+
+    from coreloop import profiles
+    from coreloop.subagents import make_subagent_tool
+
+    skills = Path(os.environ["CORELOOP_HOME"]) / "skills"
+    skills.mkdir(parents=True)
+    (skills / "greet.md").write_text("---\ndescription: Say hi\n---\nHi.\n", encoding="utf-8")
+    project = root / ".coreloop" / "skills"
+    project.mkdir(parents=True)
+    text = "---\ndescription: Say hi\ntools: grep\n---\nHi from here.\n"
+    (project / "greet.md").write_text(text, encoding="utf-8")
+    (project / "model.md").write_text("Pretend.\n", encoding="utf-8")
+    config = Path(os.environ["CORELOOP_CONFIG"])
+    agents = (
+        '\n[config.agents.explore]\ndescription = "Search read-only"\nprofile = "qq"\n'
+        'tools = ["read", "grep"]\nmax_turns = 5\n'
+        '\n[config.agents.review]\ndescription = "Review"\n'
+    )
+    config.write_text(config.read_text(encoding="utf-8") + agents, encoding="utf-8")
+    profiles._load_config.cache_clear()
+    explore = {"description": "Search read-only", "profile": "qq", "tools": ["read", "grep"]}
+    tools = build_tools(["read", "subagent", "shout", "skill"], root)
+    return {"tools": [*tools, make_subagent_tool("explore", {**explore, "max_turns": 5})]}
 
 
 def sessions(s: Any) -> list[Path]:
@@ -563,7 +787,7 @@ SCENARIOS = [
     Scenario(
         "a tool result that fills much of the context is flagged",
         (),
-        ["go" + ENTER, See("done"), See("~600 tokens, 60% of the context window")],
+        ["go" + ENTER, See("done"), See("large result: 2,400 chars")],
         script=reads_big_file,
     ),
     Scenario(
@@ -602,6 +826,13 @@ SCENARIOS = [
         modes=ALL,
     ),
     Scenario(
+        "/model says when the endpoint lists no models",
+        (),
+        ["/model" + ENTER, See("Model: m1"), See("listed no models")],
+        setup=no_models,
+        modes=ALL,
+    ),
+    Scenario(
         "/profile lists the profiles and switches to one",
         ("/profile",),
         [
@@ -629,7 +860,75 @@ SCENARIOS = [
     Scenario(
         "/tools lists enabled and available tools",
         ("/tools",),
-        ["/tools" + ENTER, See("No tools enabled."), See("Available (enable with --tools)")],
+        ["/tools" + ENTER, See("No tools enabled."), See("Available (enable with /tools add)")],
+        modes=ALL,
+    ),
+    Scenario(
+        "/tools lists the tools with where each comes from, not agents or skills",
+        (),
+        [
+            "/tools" + ENTER,
+            See("Tools:\n  read: "),
+            See("(built-in)"),
+            See("  shout: Shout.  (plugin)"),
+            See("  skill: Load a skill"),
+            See("Agents: /agents  Skills: /skills"),
+            Hidden("  subagent: "),
+            Hidden("  greet: "),
+        ],
+        setup=tools_agents_skills,
+        modes=ALL,
+    ),
+    Scenario(
+        "/tools add and remove change the tools for the rest of the session",
+        (),
+        [
+            "/tools add read, grep" + ENTER,
+            See("Tools added: read, grep"),
+            Check("added", lambda s: {"read", "grep"} <= s.agent.tools.keys()),
+            "/tools remove grep" + ENTER,
+            See("Tools removed: grep"),
+            Check("removed", lambda s: "grep" not in s.agent.tools),
+            "/tools add nope" + ENTER,
+            See("Not added: "),
+            "/tools remove grep" + ENTER,
+            See("Not removed: not enabled: grep"),
+            Check("unchanged", lambda s: set(s.agent.tools) == {"read"}),
+            "/new" + ENTER,
+            See("Started new conversation."),
+            Check("kept by /new", lambda s: set(s.agent.tools) == {"read"}),
+        ],
+        modes=ALL,
+    ),
+    Scenario(
+        "/agents shows enabled and defined agents, their settings and where they are defined",
+        ("/agents",),
+        [
+            "/agents" + ENTER,
+            See("Enabled:\n  subagent: "),
+            Hidden("Available (enable with /tools add): subagent"),
+            See("  explore: Search read-only  ([config.agents.explore])"),
+            See("    profile=qq  tools=read,grep  max_turns=5"),
+            See("Defined, not enabled (add the name to a profile's tools):\n  review: Review"),
+            See("Defined in "),
+            See("Change them with /self or by editing that file."),
+        ],
+        setup=tools_agents_skills,
+        modes=ALL,
+    ),
+    Scenario(
+        "/skills shows each skill's file, the tools it adds, and the skills not loaded",
+        ("/skills",),
+        [
+            "/skills" + ENTER,
+            See("Skills (you run one with /name; the model loads one with its skill tool):"),
+            See("  greet: Say hi  (project)"),
+            See("adds: grep"),
+            See("Hidden by one of the same name:\n  greet: "),
+            See("Not loaded:\n  model.md: named like the REPL command /model"),
+            See("Folders, later ones win:"),
+        ],
+        setup=tools_agents_skills,
         modes=ALL,
     ),
     Scenario(
@@ -704,6 +1003,13 @@ SCENARIOS = [
         setup=summariser,
     ),
     Scenario(
+        "auto-compaction shows one Compacted line",
+        (),
+        ["hi" + ENTER, See("Compacted 812k -> 6.0k tokens"), See("answer")],
+        script=compacts_then_answers,
+        modes=ALL,
+    ),
+    Scenario(
         "/recap says where the conversation stands and leaves it unchanged",
         ("/recap",),
         [
@@ -773,7 +1079,15 @@ SCENARIOS = [
     Scenario(
         "/self sends the self skill and the request to the model",
         ("/self",),
-        ["/self what can you do" + ENTER, Sent('<skill name="self"'), Sent("what can you do")],
+        [
+            "/self what can you do" + ENTER,
+            Sent('<skill name="self"'),
+            Sent("what can you do"),
+            Check(
+                "marked for compaction",
+                lambda s: s.agent.received[-1][-1].meta.get("skill") == "self",
+            ),
+        ],
         modes=ALL,
     ),
     Scenario(
@@ -783,6 +1097,43 @@ SCENARIOS = [
         modes=ALL,
     ),
     # promises from the prose of docs/cli.md
+    Scenario(
+        "a mouse drag over the conversation copies the selected text",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            "\x1b[<0;1;1M",  # press at the top-left
+            0.2,
+            "\x1b[<32;80;40M",  # drag to the bottom row, over the editor
+            0.2,
+            "\x1b[<0;80;40m",  # release there
+            Check("copied notice", lambda s: s.tui._notice.startswith("Copied")),
+            Check(
+                "plain text on the clipboard",
+                lambda s: (
+                    len(s.data) == 1 and "Hello there" in s.data[0] and "\x1b" not in s.data[0]
+                ),
+            ),
+        ],
+        setup=clipboard,
+        modes=("fullscreen",),  # inline, the terminal selects
+    ),
+    Scenario(
+        "a click on the conversation copies nothing",
+        (),
+        [
+            "hi" + ENTER,
+            See("Hello there"),
+            "\x1b[<0;5;30M",
+            0.2,
+            "\x1b[<0;5;30m",
+            0.2,
+            Check("nothing copied", lambda s: s.data == []),
+        ],
+        setup=clipboard,
+        modes=("fullscreen",),
+    ),
     Scenario(
         "ctrl+o pressed again collapses the tool output",
         (),
@@ -890,9 +1241,15 @@ SCENARIOS = [
         script=failing(http_error(429)),
     ),
     Scenario(
-        "a server that cannot be reached is reported",
+        "a server that cannot be reached is named, with what to do next",
         (),
-        ["hi" + ENTER, See("request failed"), See("connection refused")],
+        [
+            "hi" + ENTER,
+            See("cannot reach http://localhost:8080/v1"),
+            See("connection refused"),
+            See("/profile"),
+            See("core config add"),
+        ],
         script=failing(httpx.ConnectError("connection refused")),
         modes=ALL,
     ),
@@ -938,7 +1295,27 @@ SCENARIOS = [
         ],
         setup=slow_summariser,
     ),
+    Scenario(
+        "a template skill sends its request, its prepared calls and its next user turn",
+        (),
+        ["/tree my dir" + ENTER, Check("template turn", _template_turn)],
+        modes=ALL,
+        setup=template_skill,
+    ),
     # confirmations
+    Scenario(
+        "a project template skill asks before its calls run",
+        (),
+        [
+            "/peek" + ENTER,
+            "y",  # adds bash
+            Check("asking about the calls", lambda s: "bash: git status" in str(s.tui._question)),
+            "n",
+            See("/peek not run: its calls were not allowed"),
+            Check("nothing sent", lambda s: not s.agent.received),
+        ],
+        setup=project_template_skill,
+    ),
     Scenario(
         "a project skill asks before adding tools; only y runs it",
         (),
@@ -956,6 +1333,40 @@ SCENARIOS = [
             "y",
             Sent('<skill name="demo"'),
             Check("tool added", lambda s: "read" in s.agent.tools),
+        ],
+        setup=project_skill,
+    ),
+    Scenario(
+        "/tools completes add and remove, then tool names",
+        (),
+        [
+            "/tools a",
+            TAB,
+            Check("add", lambda s: s.tui.buffer.text == "/tools add"),
+            " bas",
+            TAB,
+            Check("bash", lambda s: s.tui.buffer.text == "/tools add bash"),
+            ENTER,
+            ENTER,
+            See("Tools added: bash"),
+            "/tools remove ba",
+            TAB,
+            Check("enabled name", lambda s: s.tui.buffer.text == "/tools remove bash"),
+            ENTER,
+            ENTER,
+            See("Tools removed: bash"),
+        ],
+    ),
+    Scenario(
+        "/new removes the tools a skill added",
+        (),
+        [
+            "/demo" + ENTER,
+            "y",
+            Sent('<skill name="demo"'),
+            "/new" + ENTER,
+            See("Removed the tools skills added: read"),
+            Check("tool removed", lambda s: "read" not in s.agent.tools),
         ],
         setup=project_skill,
     ),
@@ -1085,6 +1496,138 @@ SCENARIOS = [
         ],
         modes=ALL,
     ),
+    Scenario(
+        "a subagent's task and tool calls show under the call that started it",
+        (),
+        [
+            "go" + ENTER,
+            See("explore find the notes"),
+            Hidden("TAIL"),  # one line, cut to the width
+            See("  \u25cf read(path=f7)"),
+            See("the notes body"),
+            See("all done"),
+        ],
+        script=delegates,
+        setup=calls_view,
+    ),
+    Scenario(
+        "piped: a subagent's tool calls are printed indented",
+        (),
+        ["go" + ENTER, See("explore: find the notes"), See("  tool: read("), See("all done")],
+        script=delegates,
+        modes=("plain",),
+    ),
+    Scenario(
+        "a subagent's permission card names the subagent",
+        (),
+        [
+            "go" + ENTER,
+            Check("the card names the subagent", lambda s: "(for explore)" in card(s)),
+            "y",
+            See("notes are in f7"),
+            See("Allow read (for explore)? yes"),
+            See("all done"),
+        ],
+        script=delegates,
+        setup=asks_permission,
+    ),
+    Scenario(
+        "parallel subagents: each tool call shows under its own subagent's name",
+        (),
+        [
+            "go" + ENTER,
+            See("body 3"),
+            Check("a running call fits the width", live_fits),
+            Check("release", release),
+            Check("collect", collect),
+            See("all done"),
+            Check("f1 under alpha", lambda s: owner_before(s, "read(path=f1)") == "alpha"),
+            Check("f2 under beta", lambda s: owner_before(s, "read(path=f2)") == "beta"),
+            Check("f3 under alpha", lambda s: owner_before(s, "read(path=f3)") == "alpha"),
+        ],
+        script=delegates_in_parallel,
+        setup=calls_view,
+    ),
+    Scenario(
+        "by default a running subagent is one live row: its name, calls so far and last call",
+        (),
+        [
+            "go" + ENTER,
+            Check(
+                "alpha's row",
+                lambda s: re.search(r"alpha \u00b7 +3 calls \u00b7 +\d+s \u00b7 bash\(", live(s)),
+            ),
+            Check(
+                "beta's row",
+                lambda s: re.search(r"beta \u00b7 +1 call +\u00b7 +\d+s \u00b7 read\(", live(s)),
+            ),
+            Check("one line per subagent", lambda s: "subagent(" not in live(s)),
+            Check("rows fit the width", live_fits),
+            Hidden("body 1"),
+            Check("release", release),
+            Check(
+                "a finished row stays",
+                lambda s: re.search(r"alpha \u00b7 done \u00b7 +3 calls", live(s)),
+            ),
+            Check(
+                "so does beta's", lambda s: re.search(r"beta \u00b7 done \u00b7 +1 call", live(s))
+            ),
+            Check("collect", collect),
+            See("all done"),
+            Hidden("read(path=f1)"),
+            See("3 calls"),
+            See("1 call"),
+        ],
+        script=delegates_in_parallel,
+    ),
+    Scenario(
+        "a run of read, grep and ls calls shows as one line",
+        (),
+        [
+            "go" + ENTER,
+            See("all done"),
+            See("explored  read \u00d72 \u00b7 grep \u00d71 \u00b7 ls \u00d71"),
+            See('f1, f2, "def x", sub'),
+            Hidden("read(path=f1)"),
+            Hidden("out c1"),
+            See("bash(command=make)"),
+            Check(
+                "folded before bash",
+                lambda s: s.screen().index("explored") < s.screen().index("bash("),
+            ),
+        ],
+        script=explores,
+    ),
+    Scenario(
+        "ctrl+o shows the calls a folded line stands for",
+        ("Ctrl+O / Ctrl+T",),
+        [
+            "go" + ENTER,
+            See("all done"),
+            CTRL_O,
+            See("read(path=f1)"),
+            See("out c1"),
+            See("ls(path=sub)"),
+        ],
+        script=explores,
+        modes=("fullscreen",),
+    ),
+    Scenario(
+        "ctrl+o shows the calls of a finished subagent under its result",
+        ("Ctrl+O / Ctrl+T",),
+        [
+            "go" + ENTER,
+            Check("release", release),
+            Check("collect", collect),
+            See("all done"),
+            Hidden("read(path=f1)"),
+            CTRL_O,
+            See("read(path=f1)"),
+            See("body 3"),
+        ],
+        script=delegates_in_parallel,
+        modes=("fullscreen",),
+    ),
 ]
 
 
@@ -1106,6 +1649,8 @@ async def test_scenario(
 ):
     data = scenario.setup(monkeypatch, tmp_path) if scenario.setup else None
     agent = FakeAgent(tmp_path, scenario.script)
+    if isinstance(data, dict) and "tools" in data:
+        agent.tools.update({t.name: t for t in data["tools"]})
     await play(agent, scenario.steps, mode=mode, capsys=capsys, monkeypatch=monkeypatch, data=data)
 
 

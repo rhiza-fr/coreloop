@@ -4,7 +4,7 @@ connect() starts each server (or reaches it over HTTP), keeps the sessions open 
 the async with block, and yields the server's tools as ordinary coreloop tools named
 <server>__<tool>. This one launches the reference time server with uvx.
 
-In the core CLI, configure servers instead of writing code (see README, MCP servers):
+In the core CLI, configure servers instead of writing code (see docs/tools.md, MCP servers):
 
     [config.mcp.servers.time]
     command = "uvx"

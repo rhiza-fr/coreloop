@@ -22,14 +22,35 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .config import AgentConfig
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv
 
 logger = logging.getLogger("coreloop.profiles")
 
 _CONFIG_FILENAME = ".coreloop.toml"
 _TEMPLATE_RE = re.compile(r"\{\{(\w+)\}\}")
 
-load_dotenv()
+# A .env may come with a cloned repo, so it cannot set what picks the config (and so
+# the plugins core imports), the programs core starts, or where API traffic goes.
+_DOTENV_REFUSED = re.compile(
+    r"CORELOOP_|HERDR_|PYTHON|SSL_CERT_|((HTTPS?|ALL|NO)_PROXY|REQUESTS_CA_BUNDLE"
+    r"|CURL_CA_BUNDLE|EDITOR|VISUAL)$",
+    re.IGNORECASE,
+)
+
+
+def _load_dotenv() -> None:
+    """Set the variables of the .env of the directory core runs in (or a parent), not of
+    the installed package; variables already set win, and _DOTENV_REFUSED are skipped."""
+    for key, value in dotenv_values(find_dotenv(usecwd=True)).items():
+        if value is None or key in os.environ:
+            continue
+        if _DOTENV_REFUSED.match(key):
+            logger.warning(".env: %s not set: a .env cannot set this variable", key)
+            continue
+        os.environ[key] = value
+
+
+_load_dotenv()
 
 
 def config_path() -> Path:
@@ -103,7 +124,10 @@ def _interpolate(value: Any) -> Any:
         var = m.group(1)
         val = os.environ.get(var)
         if val is None:
-            msg = f"Environment variable {var!r} referenced in config is not set"
+            msg = (
+                f"Environment variable {var!r} referenced in config is not set; "
+                "set it in the environment, or pick another profile"
+            )
             raise ValueError(msg)
         return val
 

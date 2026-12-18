@@ -87,5 +87,17 @@ async def test_agent_records_served_window(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+async def test_configured_window_wins(monkeypatch: pytest.MonkeyPatch):
+    async def fake(*_a: object, **_k: object) -> int:
+        raise AssertionError("server asked")
+
+    monkeypatch.setattr("coreloop.agent.discover_context_window", fake)
+    agent = Agent(model="m", base_url="http://srv/v1", context_window=1_000_000)
+    assert agent.served_context_window == 1_000_000
+    assert await agent.discover_context_window() == 1_000_000
+    assert agent.fork(model="other").served_context_window == 1_000_000
+
+
+@pytest.mark.asyncio
 async def test_invalid_url_gives_none():
     assert await discover_context_window("http://srv:port/v1") is None

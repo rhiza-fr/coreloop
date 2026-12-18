@@ -34,15 +34,22 @@ for Ollama, `http://localhost:8080` for llama.cpp), `api_key` (`"{{OPENAI_API_KE
 `system`, `tools` (list or comma string), `plugins` (modules or .py paths imported at
 start), `llm_extra_body` (merged into each request, e.g. `{reasoning_effort = "low"}`),
 `llm_timeout`, `http_request_timeout`, `tool_timeout`, `max_retries`, `cache_dir`,
-`trace`, `system_nonce`.
+`trace`, `system_nonce`, `root`, `context_window`, `max_result_tokens`, `auto_compact`,
+`compact_reserve`, `compact_at`.
 
 Built-in tools: `read`, `ls`, `grep` (read-only), `edit`, `write`, `bash`, `python`
-(code mode), `web_search`, `web_fetch`. Settings live under `[config]` (global) or
+(code mode), `web_search`, `web_fetch`, `ask_user`, `skill` (load a skill), `subagent` (one-off subagents). Settings live under `[config]` (global) or
 `[profiles.<name>.config]`: `config.tool.read.max_lines`, `config.tool.bash.default_timeout`,
 `config.tool.web_search.url`, `config.ui.core.max_turns` (0 = no limit),
 `config.ui.core.tool_result_preview`, `config.ui.core.fullscreen` (true/false),
-`config.ui.core.auto_recap` (true/false),
-`config.mcp.servers.<name>` (`command`/`args` or `url`) for MCP servers.
+`config.ui.core.auto_recap`, `config.ui.core.autosave` (true/false),
+`config.ui.core.subagents` ("summary" or "calls"),
+`config.permissions` (`ask`, `allow`, `deny`, `protect` lists of `tool` or `tool:path-glob`; `default`),
+`config.mcp.servers.<name>` (`command`/`args` or `url`) for MCP servers,
+`config.agents.<name>` for a subagent tool (`description` required; `profile`, `tools`,
+`system`, `context` or `template` (its starting history, written like a template skill below),
+`permissions`, `max_turns`, `timeout`): saving one enables its tool
+for this session; add its name to a profile's `tools` to have it at every start.
 
 ## Plugins (Python)
 
@@ -84,8 +91,9 @@ commands["/standup"] = standup
 - A tool's description is its docstring's first paragraph; `Parameters` entries
   describe the arguments. Type hints become the JSON schema. Tools may be async.
 - A command gets `(agent, arg)` and returns text to print, a `Prompt` to send to the
-  model, or None. It may be async. `agent.model`, `agent.tools`, `agent.messages`,
-  `agent.system` and `agent.llm_extra_body` can be read and changed.
+  model, or None. It may be async. `agent.model`, `agent.tools`, `agent.system`
+  and `agent.llm_extra_body` can be read and changed. `agent.messages` is a copy: change the
+  history with `agent.append(...)`, `agent.reset()` or `agent.start(messages)`.
 - Writing or editing a plugin file loads it at once (its commands work straight away,
   its tools are enabled for this session) and adds it to `[profiles.default] plugins`.
   To enable a plugin's tools at every start, add their names to a profile's `tools`
@@ -97,13 +105,32 @@ A skill is a slash command that sends instructions to the model:
 `{coreloop:home}/skills/<name>/SKILL.md`, or `.coreloop/skills/<name>/SKILL.md` in a
 project. Frontmatter: `name` (the command), `description` (shown in /help and the
 menu), optional `tools` (comma list added when it runs). The body is the instruction;
-`/name some request` sends the body followed by the request. Placeholders
-`{coreloop:root}`, `{coreloop:model}`, `{coreloop:profile}`, `{coreloop:home}`,
-`{coreloop:config_path}` are filled in when it runs. A new skill works at once.
+`/name some request` sends the body followed by the request. These
+placeholders, each in single braces, are filled in when it runs: `coreloop:root`,
+`coreloop:model`, `coreloop:profile`, `coreloop:home`, `coreloop:config_path`. A new skill
+works at once.
+
+A skill can gather context first (a template). After its first part, a line `## assistant`
+starts a section of calls that `core` runs when the user types the command, one per line, and
+a line `## user` starts the text that follows their results:
+
+    Review the uncommitted changes for {{args}}.
+
+    ## assistant
+
+    - bash: git diff
+    - read: { path = "AGENTS.md", optional = true }
+
+    ## user
+
+    The diff is above. Give your findings.
+
+(Write it without this indentation.) `{{args}}` is the text after the command. In a `bash` call
+values are shell-quoted, so keep placeholders outside quotes. `optional = true` drops a failed call.
 
 ## REPL facts worth knowing
 
-Commands: /help, /model, /profile, /think, /tools, /root, /new, /resume, /rename,
+Commands: /help, /model, /profile, /think, /tools, /agents, /skills, /context, /system, /root, /new, /resume, /rename,
 /usage, /compact, /recap, /retry, /copy, /config, /hotkeys. `!cmd` runs a shell command, `@path`
 attaches a file. Shift+Tab cycles thinking effort, Esc interrupts, Ctrl+O expands tool
 output. `core config ...` edits the config from the shell; `core update` upgrades.

@@ -14,18 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import difflib
-import io
-import json
 import logging
 import os
 import re
-import shutil
-import subprocess
-import sys
 import textwrap
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -33,13 +27,11 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 from prompt_toolkit.application import Application, run_in_terminal
 from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion, PathCompleter
-from prompt_toolkit.data_structures import Point
+from prompt_toolkit.completion import CompleteEvent, Completion, PathCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition, has_completions
-from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples, to_formatted_text
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory, History, InMemoryHistory
-from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.layout import (
     BufferControl,
     ConditionalContainer,
@@ -47,430 +39,60 @@ from prompt_toolkit.layout import (
     FormattedTextControl,
     HSplit,
     Layout,
-    UIContent,
-    UIControl,
     Window,
 )
 from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.layout.processors import (
-    BeforeInput,
-    Processor,
-    Transformation,
-    TransformationInput,
-)
+from prompt_toolkit.layout.processors import BeforeInput
 from prompt_toolkit.lexers import SimpleLexer
-from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
-from rich.syntax import Syntax
-from rich.table import Table
+from rich.padding import Padding
 from rich.text import Text
 
 from .. import __version__
-from ..events import LLMDelta, LLMEnd, RunEnd, ToolEnd, ToolStart
+from ..events import Compacted, Event, LLMDelta, LLMEnd, RunEnd, RunStart, ToolEnd, ToolStart
 from ..permissions import Decision, Permissions, Request
 from ..profiles import home_dir
 from ..tools.ask import AskUser
 from ..types import Message, ToolCall, Usage
 from . import _herdr
-from ._recap import RECAP_PROMPT, is_local, recap_rows
-from ._run import Prompt, fmt_tokens
-from ._theme import ACCENT, DIM, ERROR, FAINT, KEY, MARKDOWN, OK, THINK, WARN
+from ._complete import ReplCompleter, command_hint
+from ._files import expand_mentions
+from ._keys import EFFORTS, key_bindings
+from ._live import footer, live_area
+from ._recap_panel import RecapPanel
+from ._render import (
+    EXPLORE_TOOLS,
+    explored_item,
+    permission_preview,
+    render_ansi,
+    short_path,
+    tool_item,
+)
+from ._run import Prompt, Subagents, compacted_line, fmt_tokens, watch_subagents
+from ._shell import copy_os, run_shell
+from ._theme import ACCENT, DIM, ERROR, FAINT, KEY, MARKDOWN, THINK, WARN
 from ._theme import STYLE as _STYLE
+from ._widgets import Answer, Placeholder, Question, Transcript
 
 if TYPE_CHECKING:
     from ._run import _Repl
 
 STYLE = Style.from_dict(_STYLE)
 
-SPINNER = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
-EFFORTS = ("none", "low", "medium", "high")
-HOTKEYS = [
-    ("Enter", "send (queued while the agent works)"),
-    ("Alt+Enter, Ctrl+J, \\ Enter", "new line"),
-    ("Tab", "complete a /command, its argument or an @file; take the suggested message"),
-    ("Up / Down", "earlier input (prefix search)"),
-    ("Esc", "interrupt the agent, or hide the recap"),
-    ("Ctrl+C", "interrupt, else clear the input; twice on empty input quits"),
-    ("Ctrl+D", "quit (on empty input)"),
-    ("Shift+Tab", "cycle thinking effort: none, low, medium, high"),
-    ("Ctrl+O", "expand or collapse tool output"),
-    ("Ctrl+T", "show or hide the model's thinking"),
-    ("Ctrl+L", "redraw the screen"),
-    ("PgUp / PgDn, wheel", "scroll the conversation (full screen)"),
-    ("!cmd", "run a shell command and give its output to the model"),
-    ("!!cmd", "run a shell command, output shown only"),
-    ("@path", "attach a file under the root to the message"),
-]
-_MENTION = re.compile(r'(?<![^\s(])@(?:"([^"]+)"|([^\s"]+))')
-_MAX_ATTACH = 200_000
-_FILE_CACHE_SECONDS = 15.0
-RECAP_DELAY = 3.0  # idle seconds after a run before the recap panel is written
-_MAX_FILES = 20_000
-_SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache"}
-
-
-# -- rendering ------------------------------------------------------------------
-
-
-def render_ansi(renderable: RenderableType, width: int) -> list[str]:
-    """*renderable* rendered by Rich at *width* columns, one ANSI string per line."""
-    buf = io.StringIO()
-    console = Console(
-        file=buf,
-        force_terminal=True,
-        color_system="truecolor",
-        width=max(width, 20),
-        legacy_windows=False,
-        highlight=False,
-        emoji=False,
-        theme=MARKDOWN,
-    )
-    console.print(renderable)
-    return buf.getvalue().rstrip("\n").split("\n")
-
-
-def short_path(path: str | Path) -> str:
-    """*path* with the home directory written as ``~``."""
-    p = Path(path).resolve()
-    try:
-        rel = p.relative_to(Path.home())
-    except ValueError:
-        return str(p)
-    return "~" if rel == Path() else str(Path("~") / rel)
-
-
-def permission_preview(request: Request, max_lines: int = 40) -> RenderableType:
-    """What a call that asks permission would do: the diff of an edit, the content of a
-    write, the command of bash, else its arguments."""
-    args = request.args
-    if request.tool == "edit" and {"old_text", "new_text"} <= args.keys():
-        old, new = str(args["old_text"]).splitlines(), str(args["new_text"]).splitlines()
-        text = "\n".join(difflib.unified_diff(old, new, lineterm="", n=2))
-        lexer = "diff"
-    elif request.tool == "write" and "content" in args:
-        text = str(args["content"])
-        lexer = Syntax.guess_lexer(str(request.path or ""), text)
-    elif request.tool == "bash" and "command" in args:
-        text, lexer = str(args["command"]), "bash"
-    else:
-        text, lexer = json.dumps(args, indent=2, ensure_ascii=False), "json"
-    lines = text.splitlines()
-    if len(lines) > max_lines:
-        lines = [*lines[:max_lines], f"... {len(lines) - max_lines} more lines"]
-    return Syntax("\n".join(lines), lexer, theme="ansi_dark", word_wrap=True)
-
-
-def args_summary(arguments: str, limit: int = 100) -> str:
-    """A tool call's JSON arguments as ``k=v, ...`` within *limit* characters."""
-    try:
-        args = json.loads(arguments or "{}")
-    except ValueError:
-        args = None
-    if not isinstance(args, dict):
-        text = arguments or ""
-    else:
-        parts = []
-        for k, v in args.items():
-            val = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-            val = val.replace("\n", "\u23ce")
-            parts.append(f"{k}={val[:60] + '\u2026' if len(val) > 60 else val}")
-        text = ", ".join(parts)
-    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
-
-
-def tool_item(
-    call: ToolCall, result: Message, *, expanded: bool, preview_chars: int, seconds: float
-) -> RenderableType:
-    """A finished tool call: a ``name(args)`` header and an indented preview of its result."""
-    error = bool(result.is_error)
-    head = Text(no_wrap=True, overflow="ellipsis")
-    head.append("\u25cf ", style=ERROR if error else OK)
-    head.append(call.function.name, style="bold")
-    head.append(f"({args_summary(call.function.arguments)})", style=DIM)
-    if seconds >= 0.5:
-        head.append(f"  {seconds:.1f}s", style=DIM)
-    content = (result.content or "").rstrip()
-    lines = content.splitlines() or [""]
-    if expanded:
-        shown, cut = lines[:400], max(0, len(lines) - 400)
-    else:
-        shown = []
-        budget = preview_chars
-        for line in lines[:3]:
-            if budget <= 0:
-                break
-            shown.append(line[:budget])
-            budget -= len(line)
-        cut = len(lines) - len(shown)
-    rows: list[RenderableType] = [head]
-    for i, line in enumerate(shown):
-        # Collapsed, a row never wraps: long lines end in an ellipsis.
-        row = Text(no_wrap=not expanded, overflow="ellipsis")
-        row.append("  \u23bf " if i == 0 else "    ", style=DIM)
-        row.append(line.expandtabs(4), style="" if error else DIM)
-        rows.append(row)
-    if cut:
-        hint = "" if expanded else " (ctrl+o to expand)"
-        rows.append(Text(f"    \u2026 {cut} more line{'s' * (cut != 1)}{hint}", style=DIM))
-    return Group(*rows)
-
-
-# -- completion -----------------------------------------------------------------
-
-
-_ARG_HINT = re.compile(r"(/[\w-]+)((?: [<\[][^>\]]+[>\]])+)")
-
-
-def command_hint(name: str, doc: str) -> str:
-    """The argument part of a docstring's ``/name <arg>`` usage, e.g. ``<name>``."""
-    for m in _ARG_HINT.finditer(doc):
-        if m.group(1) == name:
-            hint = m.group(2).strip()
-            return hint if len(hint) <= 18 else hint[:17] + "\u2026"
-    return ""
-
-
-class ReplCompleter(Completer):
-    """Slash commands (with live state as their description), their arguments, and
-    ``@path`` file mentions under the root."""
-
-    def __init__(self, ui: ReplUI) -> None:
-        self.ui = ui
-        self._files: list[str] = []
-        self._files_at = 0.0
-        self._files_root = ""
-
-    def get_completions(
-        self, document: Document, complete_event: CompleteEvent
-    ) -> Iterator[Completion]:
-        text = document.text_before_cursor
-        if text.startswith("/") and "\n" not in text:
-            name, space, arg = text.partition(" ")
-            if not space:
-                yield from self._commands(name.lower())
-            else:
-                yield from self.ui.arg_completions(name.lower(), arg, complete_event)
-            return
-        m = re.search(r'(?:^|\s)@("[^"]*|[^\s"]*)$', text)
-        if m:
-            yield from self._mentions(m.group(1))
-
-    def _commands(self, word: str) -> Iterator[Completion]:
-        rows = self.ui.command_rows()
-        prefix = [r for r in rows if r[0].startswith(word)]
-        inner = [r for r in rows if word[1:] and word[1:] in r[0] and r not in prefix]
-        for name, hint, meta in prefix + inner:
-            display: StyleAndTextTuples = [("", name)]
-            if hint:
-                display.append(("class:placeholder", " " + hint))
-            yield Completion(name, start_position=-len(word), display=display, display_meta=meta)
-
-    def _file_list(self) -> list[str]:
-        root = str(self.ui.root)
-        now = time.monotonic()
-        if root == self._files_root and now - self._files_at < _FILE_CACHE_SECONDS:
-            return self._files
-        self._files = list_files(Path(root))
-        self._files_at, self._files_root = now, root
-        return self._files
-
-    def _mentions(self, word: str) -> Iterator[Completion]:
-        needle = word.lstrip('"').lower().replace("\\", "/")
-        files = self._file_list()
-        hits = [f for f in files if needle in f.lower()] if needle else files
-        hits.sort(key=lambda f: (not f.lower().rsplit("/", 1)[-1].startswith(needle), len(f), f))
-        for f in hits[:50]:
-            text = f'"{f}" ' if " " in f else f + " "  # expand_mentions reads @"a b.txt"
-            yield Completion(text, start_position=-len(word), display=f)
-
-
-def list_files(root: Path) -> list[str]:
-    """Files under *root* as ``/``-separated relative paths (``rg --files`` when
-    available, so .gitignore applies), at most ``_MAX_FILES``."""
-    rg = shutil.which("rg")
-    if rg:
-        try:
-            out = subprocess.run(
-                [rg, "--files", "--hidden", *(f"--glob=!{d}" for d in sorted(_SKIP_DIRS))],
-                check=False,
-                cwd=root,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=3,
-                stdin=subprocess.DEVNULL,
-            ).stdout
-            return [line.replace("\\", "/") for line in out.splitlines()[:_MAX_FILES]]
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    files: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
-        rel = Path(dirpath).relative_to(root).as_posix()
-        files.extend(f if rel == "." else f"{rel}/{f}" for f in filenames)
-        if len(files) >= _MAX_FILES:
-            break
-    return files[:_MAX_FILES]
-
-
-def approx_tokens(chars: int) -> str:
-    """A rough token count for *chars* characters of text (4 to a token): '~600 tokens'."""
-    n = max(1, round(chars / 4))
-    return f"~{n} token{'s' * (n != 1)}" if n < 1000 else f"~{fmt_tokens(n)} tokens"
-
-
-def _path_like(word: str) -> bool:
-    """Whether an ``@word`` looks like a file (a separator or an extension), not a name."""
-    return "/" in word or "\\" in word or re.search(r"\.\w", word) is not None
-
-
-def expand_mentions(text: str, root: Path) -> tuple[str, list[str]]:
-    """*text* with each ``@path`` (``@"a b.txt"`` for a name with spaces) naming a file
-    under *root* attached at the end as a ``<file>`` block; also returns a line per file
-    mention for the user: what was attached and roughly how many tokens it costs, or why
-    it was not attached. Other ``@words`` stay as typed, without a line."""
-    blocks: list[str] = []
-    notes: list[str] = []
-    seen: set[str] = set()
-    root = root.resolve()
-    for m in _MENTION.finditer(text):
-        quoted = m.group(1)
-        rel = quoted if quoted is not None else m.group(2).rstrip(".,;:!?)")
-        if rel in seen:
-            continue
-        seen.add(rel)
-        path = (root / rel).resolve()
-        why = None
-        if not path.is_relative_to(root):
-            why = "outside the root"
-        elif path.is_dir():
-            why = "a directory"
-        elif not path.is_file():
-            why = "no such file under the root"
-        else:
-            try:
-                size = path.stat().st_size
-                with path.open("rb") as f:
-                    data = f.read(_MAX_ATTACH).decode("utf-8", errors="replace")
-            except OSError as exc:
-                why = exc.strerror or "unreadable"
-        if why is not None:
-            if quoted is not None or _path_like(rel) or path.exists():
-                notes.append(f"not attached: {rel} ({why})")
-            continue
-        note = f"attached {rel} ({approx_tokens(len(data))}"
-        if size > _MAX_ATTACH:
-            note += f", only the first {round(_MAX_ATTACH / 1024)} KB of {round(size / 1024)} KB"
-        notes.append(note + ")")
-        blocks.append(f'<file path="{rel}">\n{data}\n</file>')
-    if not blocks:
-        return text, notes
-    return text + "\n\n" + "\n\n".join(blocks), notes
-
-
-# -- controls -------------------------------------------------------------------
-
-
-class Placeholder(Processor):
-    """Grey hint text in the empty editor."""
-
-    def __init__(self, text: Callable[[], str]) -> None:
-        self.text = text
-
-    def apply_transformation(self, transformation_input: TransformationInput) -> Transformation:
-        ti = transformation_input
-        if ti.document.text or ti.lineno != 0:
-            return Transformation(ti.fragments)
-        return Transformation([*ti.fragments, ("class:placeholder", self.text())])
-
-
-class Transcript(UIControl):
-    """The conversation in full-screen mode: Rich renderables drawn as ANSI lines,
-    bottom-aligned, scrolled with PgUp/PgDn and the mouse wheel."""
-
-    def __init__(self, ui: ReplUI) -> None:
-        self.ui = ui
-        self.items: list[Callable[[], RenderableType]] = []
-        self.offset = 0  # lines scrolled up from the bottom
-        self._cache: dict[tuple[int, int, bool, bool], list[StyleAndTextTuples]] = {}
-        self._height = 20
-
-    def add(self, item: Callable[[], RenderableType]) -> None:
-        self.items.append(item)
-
-    def clear(self) -> None:
-        self.items.clear()
-        self._cache.clear()
-        self.offset = 0
-
-    def lines(self, width: int) -> list[StyleAndTextTuples]:
-        out: list[StyleAndTextTuples] = []
-        state = (self.ui.expanded, self.ui.show_thinking)
-        for i, item in enumerate(self.items):
-            key = (i, width, *state)
-            if key not in self._cache:
-                self._cache[key] = [
-                    to_formatted_text(ANSI(line)) for line in render_ansi(item(), width)
-                ]
-            out.extend(self._cache[key])
-        return out
-
-    def scroll(self, delta: int) -> None:
-        self.offset = max(0, self.offset + delta)
-
-    def create_content(self, width: int, height: int) -> UIContent:
-        self._height = height
-        lines = self.lines(width)
-        n = len(lines)
-        self.offset = min(self.offset, max(0, n - height))
-        end = n - self.offset
-        visible = lines[max(0, end - height) : end]
-        pad: list[StyleAndTextTuples] = [[] for _ in range(height - len(visible))]
-        shown = pad + visible
-        return UIContent(
-            get_line=lambda i: shown[i] if i < len(shown) else [],
-            line_count=len(shown),
-            cursor_position=Point(0, 0),
-            show_cursor=False,
-        )
-
-    def mouse_handler(self, mouse_event: MouseEvent) -> None:
-        if mouse_event.event_type == MouseEventType.SCROLL_UP:
-            self.scroll(3)
-        elif mouse_event.event_type == MouseEventType.SCROLL_DOWN:
-            self.scroll(-3)
-        else:
-            return NotImplemented  # type: ignore[return-value]
-        return None
-
-    def is_focusable(self) -> bool:
-        return False
-
-
-# -- the UI ---------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Answer:
-    """The answer to ``ReplUI.ask``: a choice's key, or ``"reply"`` with the typed *text*."""
-
-    key: str
-    text: str = ""
-
 
 @dataclass
-class Question:
-    """The question card above the editor, while ``ReplUI.ask`` waits."""
+class SubRun:
+    """A running subagent, for its row in the live area."""
 
-    text: str
-    choices: tuple[tuple[str, str], ...]  # (key, label); a key is one character
-    reply: bool  # whether Tab switches the editor to typing a reply
-    future: asyncio.Future[Answer | None]
-    replying: bool = False
-    saved: str = ""  # what the editor held, put aside while a reply is typed
+    name: str
+    depth: int
+    started: float
+    top: str = ""  # the top-level call that started it
+    calls: int = 0
+    last: ToolCall | None = None
+    ended: float | None = None  # its row stays, stopped, until the call's result is shown
 
 
 class ReplUI:
@@ -495,6 +117,18 @@ class ReplUI:
         self._run_started = 0.0
         self._ctx_before = 0  # context_used() when the run started
         self._tools: dict[str, tuple[ToolCall, float]] = {}
+        # Subagents' running calls: (call, start time, depth), and who is who.
+        self._sub_tools: dict[str, tuple[ToolCall, float, int]] = {}
+        self._sub_shown = ""  # the run id of the subagent whose lines were printed last
+        # Summary view: running subagents by run id, and per top-level call the finished
+        # calls of its subagents (shown with Ctrl+O) and a stats line.
+        self._sub_runs: dict[str, SubRun] = {}
+        self._sub_top: dict[str, str] = {}  # a subagent's run or call id -> top-level call id
+        self._sub_log: dict[str, list[tuple[ToolCall, Message, float, int]]] = {}
+        self._sub_stats: dict[str, str] = {}
+        # A run of read/grep/ls calls, printed as one line when anything else is printed.
+        self._explored: list[tuple[ToolCall, Message, float]] = []
+        self.subagents = Subagents()
         self._stream = Message(role="assistant")
         self._stream_started = 0.0
         self._live_cache: tuple[tuple[Any, ...], StyleAndTextTuples] | None = None
@@ -504,9 +138,7 @@ class ReplUI:
         self._question: Question | None = None
         self._ask_lock = asyncio.Lock()  # one card at a time
         self._side_task: asyncio.Task[Any] | None = None  # side_call()'s request
-        self._recap_task: asyncio.Task[None] | None = None
-        self.recap: list[tuple[str, str]] = []  # the panel above the editor
-        self.suggestion = ""  # the next message Tab puts in the empty editor
+        self.recap = RecapPanel(self)  # the panel above the editor
         self._ticker: asyncio.Task[None] | None = None
         self._last_reply = ""
         self._models_url: str | None = None
@@ -520,10 +152,10 @@ class ReplUI:
             history=history or self._history(),
             enable_history_search=True,
         )
-        self.buffer.on_text_changed += lambda _: self._cancel_recap()
+        self.buffer.on_text_changed += lambda _: self.recap.cancel()
         self.app: Application[None] = Application(
             layout=self._layout(),
-            key_bindings=self._keys(),
+            key_bindings=key_bindings(self),
             style=STYLE,
             full_screen=fullscreen,
             mouse_support=fullscreen,
@@ -531,8 +163,20 @@ class ReplUI:
             erase_when_done=True,
         )
         # A lone Esc interrupts quickly; Esc then Enter (a newline) still works when typed fast.
+        if fullscreen:
+            self.app.after_render += self._capture_drag
         self.app.ttimeoutlen = 0.05
         self.app.timeoutlen = 0.4
+
+    def _capture_drag(self, _app: object) -> None:
+        """While a selection is dragged, send every mouse event to the transcript, so a
+        release over the editor still ends it. The pane is the top-left of the screen,
+        so screen positions are its positions."""
+        if self.transcript.dragging:
+            size = self.app.output.get_size()
+            self.app.renderer.mouse_handlers.set_mouse_handler_for_range(
+                0, size.columns, 0, size.rows, self.transcript.mouse_handler
+            )
 
     @staticmethod
     def _history() -> History:
@@ -616,6 +260,8 @@ class ReplUI:
             ):
                 if sub.startswith(word):
                     yield Completion(sub, start_position=-len(word), display_meta=meta)
+        elif name == "/tools":
+            yield from self._tool_completions(word)
         elif name == "/resume" and "/" not in word and "\\" not in word:
             from ._run import _saved_sessions
 
@@ -625,6 +271,27 @@ class ReplUI:
         elif name in ("/root", "/resume"):
             completer = PathCompleter(expanduser=True, only_directories=name == "/root")
             yield from completer.get_completions(Document(word, len(word)), event)
+
+    def _tool_completions(self, word: str) -> Iterable[Completion]:
+        """``/tools add|remove``, then the names each can take, after a comma or space."""
+        from ._run import addable_tools
+
+        sub, space, rest = word.partition(" ")
+        if not space:
+            for s, meta in (("add", "enable tools"), ("remove", "disable tools")):
+                if s.startswith(sub):
+                    yield Completion(s, start_position=-len(word), display_meta=meta)
+            return
+        last = re.split(r"[,\s]+", rest)[-1]
+        if sub == "add":
+            names = addable_tools(self.agent, self.repl.profile)
+        elif sub == "remove":
+            names = list(self.agent.tools)
+        else:
+            return
+        for n in names:
+            if n.startswith(last):
+                yield Completion(n, start_position=-len(last))
 
     # -- layout and keys ------------------------------------------------------------
 
@@ -637,8 +304,12 @@ class ReplUI:
             else "class:rule"
         )
         live = ConditionalContainer(
-            Window(FormattedTextControl(self._live), wrap_lines=True, dont_extend_height=True),
-            filter=Condition(lambda: bool(self._live())),
+            Window(
+                FormattedTextControl(lambda: live_area(self)),
+                wrap_lines=True,
+                dont_extend_height=True,
+            ),
+            filter=Condition(lambda: bool(live_area(self))),
         )
         editor = Window(
             BufferControl(
@@ -660,7 +331,7 @@ class ReplUI:
             editor,
             CompletionsMenu(max_height=10, scroll_offset=1, extra_filter=has_completions),
             Window(char="\u2500", height=1, style=rule_style),
-            Window(FormattedTextControl(self._footer), height=1, dont_extend_height=True),
+            Window(FormattedTextControl(lambda: footer(self)), height=1, dont_extend_height=True),
         ]
         if self.fullscreen:
             body.insert(0, Window(self.transcript, wrap_lines=False))
@@ -674,159 +345,14 @@ class ReplUI:
             return "Press a key from the question above" + (", or Tab to reply" if q.reply else "")
         if self.running:
             return "Type to queue a message"
-        if self.suggestion:
+        if self.recap.suggestion:
             return (
-                textwrap.shorten(self.suggestion, max(20, self._width() - 10), placeholder=" ...")
+                textwrap.shorten(
+                    self.recap.suggestion, max(20, self._width() - 10), placeholder=" ..."
+                )
                 + " (tab)"
             )
         return "Message, /command, @file or !shell"
-
-    def _keys(self) -> KeyBindings:
-        kb = KeyBindings()
-        card = Condition(lambda: self._question is not None)
-        asking = Condition(lambda: self._question is not None and not self._question.replying)
-        replying = Condition(lambda: self._question is not None and self._question.replying)
-        menu_selected = Condition(
-            lambda: (
-                self.buffer.complete_state is not None
-                and self.buffer.complete_state.current_completion is not None
-            )
-        )
-
-        @kb.add("enter", filter=~card & menu_selected)
-        def _accept(event: KeyPressEvent) -> None:
-            self.buffer.complete_state = None  # keep the selected completion
-            text = self.buffer.text
-            if text.startswith("/") and " " not in text.strip() and not text.endswith(" "):
-                self.submit()  # a complete command name runs at once
-
-        @kb.add("enter", filter=~card & ~menu_selected)
-        def _enter(event: KeyPressEvent) -> None:
-            doc = self.buffer.document
-            if doc.text_before_cursor.endswith("\\") and doc.is_cursor_at_the_end:
-                self.buffer.delete_before_cursor()
-                self.buffer.insert_text("\n")
-                return
-            self.submit()
-
-        suggesting = Condition(
-            lambda: bool(self.suggestion) and not self.buffer.text and not self.running
-        )
-
-        @kb.add("tab", filter=~card & suggesting)
-        def _take_suggestion(event: KeyPressEvent) -> None:
-            self.buffer.insert_text(self.suggestion)
-
-        @kb.add("escape", "enter", filter=~asking)
-        @kb.add("c-j", filter=~asking)
-        def _newline(event: KeyPressEvent) -> None:
-            self.buffer.insert_text("\n")
-
-        @kb.add("escape", filter=~card, eager=False)
-        def _escape(event: KeyPressEvent) -> None:
-            if self.buffer.complete_state is not None:
-                self.buffer.cancel_completion()
-            elif self.running:
-                self.interrupt()
-            else:
-                self.clear_recap()
-
-        @kb.add("c-c")
-        def _ctrl_c(event: KeyPressEvent) -> None:
-            if self._question is not None:
-                self._answer(None)
-            elif self.running:
-                self.interrupt()
-            elif self.buffer.text:
-                self.buffer.reset()
-            elif time.monotonic() - self._ctrl_c_at < 2.0:
-                self.quit()
-            else:
-                self._ctrl_c_at = time.monotonic()
-                self.notice("Press ctrl+c again to quit", 2.0)
-
-        @kb.add("c-d", filter=~card)
-        def _ctrl_d(event: KeyPressEvent) -> None:
-            if not self.buffer.text:
-                self.quit()
-            else:
-                self.buffer.delete()
-
-        @kb.add("s-tab", filter=~card)
-        def _effort(event: KeyPressEvent) -> None:
-            current = self.effort()
-            nxt = (
-                EFFORTS[(EFFORTS.index(current) + 1) % len(EFFORTS)]
-                if current in EFFORTS
-                else "low"
-            )
-            self.set_effort(nxt)
-            self.notice(f"Thinking effort: {nxt}", 1.5)
-
-        # Inline, what is already printed stays in the terminal's scrollback as it is.
-        later = "" if self.fullscreen else " from now on"
-
-        @kb.add("c-o")
-        def _expand(event: KeyPressEvent) -> None:
-            self.expanded = not self.expanded
-            state = "expanded" if self.expanded else "collapsed"
-            self.notice(f"Tool output {state}{later}", 1.5)
-            if self.expanded:
-                self._reprint_changed()
-
-        @kb.add("c-t")
-        def _thinking(event: KeyPressEvent) -> None:
-            self.show_thinking = not self.show_thinking
-            self.notice(f"Thinking {'shown' if self.show_thinking else 'hidden'}{later}", 1.5)
-            if self.show_thinking:
-                self._reprint_changed()
-
-        @kb.add("c-l")
-        def _redraw(event: KeyPressEvent) -> None:
-            event.app.renderer.clear()
-
-        @kb.add("pageup")
-        def _page_up(event: KeyPressEvent) -> None:
-            self.transcript.scroll(max(1, self.transcript._height - 2))
-
-        @kb.add("pagedown")
-        def _page_down(event: KeyPressEvent) -> None:
-            self.transcript.scroll(-max(1, self.transcript._height - 2))
-
-        # A question card: only a choice's key answers. Enter, typed just as the card
-        # appears, must not, and other keys are swallowed.
-        @kb.add("<any>", filter=asking)
-        def _choose(event: KeyPressEvent) -> None:
-            q = self._question
-            if q is not None and any(k == event.data.lower() for k, _ in q.choices):
-                self._answer(Answer(event.data.lower()))
-
-        @kb.add("escape", filter=asking)
-        def _ask_escape(event: KeyPressEvent) -> None:
-            self._answer(None)
-
-        @kb.add("tab", filter=asking)
-        def _start_reply(event: KeyPressEvent) -> None:
-            q = self._question
-            if q is not None and q.reply:
-                q.replying, q.saved = True, self.buffer.text
-                self.buffer.reset()
-
-        @kb.add("enter", filter=replying)
-        def _send_reply(event: KeyPressEvent) -> None:
-            if text := self.buffer.text.strip():
-                self._answer(Answer("reply", text))
-
-        @kb.add("escape", filter=replying, eager=False)
-        def _stop_reply(event: KeyPressEvent) -> None:
-            q = self._question
-            if q is not None and not q.choices:  # nothing to go back to: cancel
-                self._answer(None)
-            elif q is not None:
-                q.replying = False
-                self.buffer.reset(Document(q.saved))
-
-        return kb
 
     # -- live area and footer ---------------------------------------------------------
 
@@ -842,132 +368,6 @@ class ReplUI:
         except Exception:  # noqa: BLE001
             return 24
 
-    def _live(self) -> StyleAndTextTuples:
-        out: StyleAndTextTuples = []
-        width = self._width()
-        max_lines = max(3, self._rows() - 8)
-        if self.running:
-            out.extend(self._live_stream(width, max_lines))
-            now = time.monotonic()
-            for call, started in self._tools.values():
-                out.append(("class:live.tool", f"  \u25cc {call.function.name}"))
-                out.append(("class:live.dim", f"({args_summary(call.function.arguments, 70)})"))
-                out.append(("class:live.dim", f"  {now - started:.0f}s\n"))
-            frame = SPINNER[int(now * 10) % len(SPINNER)]
-            out.append(("class:live.spinner", f"{frame} "))
-            phase = (
-                "running tools" if self._tools else "thinking" if self._is_thinking() else "working"
-            )
-            out.append(("class:live.dim", f"{phase} \u00b7 {now - self._run_started:.0f}s"))
-            if self.agent.turn > 1:
-                out.append(("class:live.dim", f" \u00b7 turn {self.agent.turn}"))
-            out.append(("class:live.dim", " \u00b7 esc to interrupt\n"))
-        for label, value in self.recap:
-            style = "class:live.notice" if label == "Question" else "class:live.dim"
-            lines = textwrap.wrap(value, max(20, width - 13), max_lines=2, placeholder=" ...")
-            for i, line in enumerate(lines):
-                out.append(("class:live.tool", f"  {label if i == 0 else '':<8}  "))
-                out.append((style, f"{line}\n"))
-        for text in self.queue:
-            first = text.strip().splitlines()[0] if text.strip() else ""
-            out.append(("class:live.queued", f"  \u21b3 queued: {first[: width - 14]}\n"))
-        if (q := self._question) is not None:
-            out.append(("class:live.confirm", f"? {q.text}\n  "))
-            # Long labels (the model's options) get a line each.
-            apart = sum(len(label) + 4 for _, label in q.choices) > width - 30
-            for key, label in q.choices:
-                out += [("class:live.key", key), ("class:live.dim", f" {label}   ")]
-                if apart:
-                    out.append(("class:live.dim", "\n  "))
-            if q.reply:
-                out += [("class:live.key", "tab"), ("class:live.dim", " reply   ")]
-            out += [("class:live.key", "esc"), ("class:live.dim", " cancel\n")]
-        if self._notice and time.monotonic() < self._notice_until:
-            out.append(("class:live.notice", f"  {self._notice}\n"))
-        if out and out[-1][1].endswith("\n"):
-            style, text = out[-1][:2]
-            out[-1] = (style, text[:-1])
-        return out
-
-    def _is_thinking(self) -> bool:
-        return bool(self._stream.reasoning) and not self._stream.content
-
-    def _live_stream(self, width: int, max_lines: int) -> StyleAndTextTuples:
-        msg = self._stream
-        key = (msg.content, msg.reasoning, width, max_lines, self.show_thinking)
-        if self._live_cache is not None and self._live_cache[0] == key:
-            return self._live_cache[1]
-        lines: list[str] = []
-        if msg.reasoning and (self.show_thinking or not msg.content):
-            tail = msg.reasoning.strip().splitlines()[-(max_lines if self.show_thinking else 3) :]
-            text = Text("\n".join(tail), style=f"italic {THINK if self.show_thinking else DIM}")
-            lines += render_ansi(text, width)
-        if msg.content:
-            # Render only the tail: a long reply would re-render on every token.
-            lines += render_ansi(Markdown(msg.content[-6000:]), width)
-        lines = lines[-max_lines:]
-        frags: StyleAndTextTuples = []
-        for line in lines:
-            frags.extend(to_formatted_text(ANSI(line)))
-            frags.append(("", "\n"))
-        self._live_cache = (key, frags)
-        return frags
-
-    def _footer(self) -> StyleAndTextTuples:
-        """One line: profile, model, endpoint, thinking effort on the left; context,
-        session tokens and root on the right. Narrow terminals drop the least useful."""
-        agent = self.agent
-        # (priority, side, style, text): the highest priority number goes first.
-        segs: list[tuple[int, str, str, str]] = []
-        if self.repl.profile_name:
-            segs.append((3, "l", "class:footer.key", self.repl.profile_name))
-        segs.append((0, "l", "class:footer.model", agent.model))
-        if "://" in agent.base_url:
-            segs.append((4, "l", "class:footer", httpx.URL(agent.base_url).netloc.decode()))
-        if effort := self.effort():
-            segs.append((2, "l", "class:footer.think", f"think:{effort}"))
-        used = self.context_used()
-        window = agent.served_context_window
-        if window:
-            pct = 100 * used / window
-            text = f"ctx {pct:.0f}% of {fmt_tokens(window)}"
-            if pct >= 80:
-                segs.append((1, "r", "class:footer.warn", text + " \u00b7 /compact"))
-            else:
-                segs.append((1, "r", "class:footer", text))
-        elif used:
-            segs.append((1, "r", "class:footer", f"ctx {fmt_tokens(used)}"))
-        if self.total.total_tokens:
-            t = self.total
-            text = f"\u2191{fmt_tokens(t.prompt_tokens)} \u2193{fmt_tokens(t.completion_tokens)}"
-            segs.append((5, "r", "class:footer", text))
-        if self.repl.session_path is not None:
-            segs.append((7, "r", "class:footer", self.repl.session_path.stem))
-        elif not self.repl.autosave:
-            segs.append((7, "r", "class:footer", "not saved"))
-        segs.append((6, "r", "class:footer", short_path(self.root)))
-
-        def size(items: list[tuple[int, str, str, str]]) -> int:
-            return sum(len(t) for *_, t in items) + 3 * max(0, len(items) - 2) + 1
-
-        width = self._width() - 1
-        while size(segs) > width and len(segs) > 1:
-            segs.remove(max(segs, key=lambda s: s[0]))
-        sep = ("class:footer.sep", " \u00b7 ")
-
-        def join(side: str) -> StyleAndTextTuples:
-            out: StyleAndTextTuples = []
-            for _, where, style, text in segs:
-                if where == side:
-                    out += [sep, (style, text)] if out else [(style, text)]
-            return out
-
-        left, right = join("l"), join("r")
-        used_w = sum(len(t) for _, t, *_ in left + right)
-        if used_w > width:  # only the model is left, and it is too long
-            return [("class:footer.model", agent.model[: max(1, width)])]
-        return [*left, ("", " " * max(1, width - used_w)), *right]
-
     def notice(self, text: str, seconds: float = 3.0) -> None:
         """Show *text* above the editor for *seconds*."""
         self._notice, self._notice_until = text, time.monotonic() + seconds
@@ -980,6 +380,8 @@ class ReplUI:
     def print(self, item: RenderableType | Callable[[], RenderableType]) -> None:
         """Add *item* (a renderable, or a function returning one so it can re-render
         when Ctrl+O/Ctrl+T change) to the conversation."""
+        if self._explored:  # a run of read/grep/ls calls ends here: fold it into one line
+            self._flush_explored()
         make = cast("Callable[[], RenderableType]", item) if callable(item) else lambda: item
         if self.fullscreen:
             self.transcript.add(make)
@@ -1056,8 +458,15 @@ class ReplUI:
         """The ``Permissions`` asker: show what the call would do, then ask in a card."""
         self.print(permission_preview(request))
         target = f" {short_path(request.path)}" if request.path else ""
+        by = f" (for {name})" if (name := self.subagents.owner(request.call)) else ""
         choices = [("y", "yes"), ("a", "always, this session"), ("n", "no")]
-        answer = await self.ask(f"Allow {request.tool}{target}?", choices, reply=True)
+        question = f"Allow {request.tool}{target}{by}?"
+        answer = await self.ask(question, choices, reply=True)
+        # The card goes away: keep the question and its answer under the preview.
+        said = dict(choices).get(answer.key, f"no: {answer.text}") if answer else "cancelled"
+        record = Text(f"? {question} ", style=WARN)
+        record.append(said, style=DIM)
+        self.print(record)
         if answer is None:
             return Decision(False)
         if answer.key == "reply":
@@ -1079,11 +488,14 @@ class ReplUI:
         return text
 
     def _attach_askers(self) -> None:
-        """Make this UI the asker of the agent's ``ask_user`` tool (also one a
-        /profile or skill added since)."""
+        """Make this UI the asker of the agent's ``ask_user`` tool, and the REPL the
+        opener of its ``skill`` tool (also ones a /profile, /root or skill added since)."""
+        from ._skills import attach_skill_opener
+
         tool = AskUser.of(self.agent)
         if tool is not None and tool.asker is None:
             tool.asker = self.ask_user
+        attach_skill_opener(self.repl)
 
     async def confirm(self, question: str) -> bool:
         """Ask a yes/no question (``ask``); only y approves."""
@@ -1159,10 +571,11 @@ class ReplUI:
         app_task = asyncio.create_task(self.app.run_async())
         self._ticker = asyncio.create_task(self._tick())
         _herdr.report("idle")
-        self.recap_resumed()  # core --resume
+        self.recap.resumed()  # core --resume
         perms = Permissions.of(self.agent)
         if perms is not None and perms.asker is None:
             perms.asker = self.ask_permission
+        unwatch = watch_subagents(self.agent, self._on_subagent)
         try:
             while True:
                 self._attach_askers()
@@ -1183,10 +596,11 @@ class ReplUI:
                 await self.handle(text)
         finally:
             self._ticker.cancel()
-            self._cancel_recap()
+            self.recap.cancel()
             if self.app.is_running:
                 self.app.exit()
             await asyncio.gather(app_task, return_exceptions=True)
+            unwatch()
             if perms is not None and perms.asker == self.ask_permission:
                 perms.asker = None
             if (tool := AskUser.of(self.agent)) is not None and tool.asker == self.ask_user:
@@ -1231,7 +645,7 @@ class ReplUI:
     async def handle(self, text: str) -> None:
         """One submitted input: a /command, a !shell command, or a prompt."""
         self._live_items.clear()
-        self.clear_recap()
+        self.recap.clear()
         stripped = text.strip()
         if stripped.startswith("!"):
             await self.shell(stripped)
@@ -1242,12 +656,12 @@ class ReplUI:
             self.quit()
             return
         if isinstance(result, Prompt):
-            await self.prompt(str(result))
+            await self.prompt(str(result), after=result.after, meta=result.meta)
             return
         if result is not None:
             if self.repl.resumed:
                 self.repl.resumed = False
-                self.recap_resumed()
+                self.recap.resumed()
             self.app.invalidate()
             return
         await self.prompt(text)
@@ -1260,8 +674,17 @@ class ReplUI:
             body.append(line + ("\n" if i < len(lines) - 1 else ""), style="bold")
         self.print(Group(Text(""), body))
 
-    async def prompt(self, text: str, *, history: list[Message] | None = None) -> None:
-        """Send *text* (with @file attachments and pending !shell output) to the agent."""
+    async def prompt(
+        self,
+        text: str,
+        *,
+        history: list[Message] | None = None,
+        after: Sequence[Message] = (),
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        """Send *text* (with @file attachments and pending !shell output) to the agent,
+        followed by *after* (a template skill's prepared calls and later turns); *meta*
+        goes on the user message."""
         content, notes = expand_mentions(text, self.root)
         for note in notes:
             self.print(Text(f"  \u21b3 {note}", style=WARN if note.startswith("not ") else DIM))
@@ -1271,7 +694,7 @@ class ReplUI:
         from ._run import answered
 
         base = self.agent.messages if history is None else history
-        messages = [*answered(base), Message(role="user", content=content)]
+        messages = [*answered(base), Message(role="user", content=content, meta=meta or {}), *after]
         await self.run_agent(messages)
 
     async def run_agent(self, messages: list[Message]) -> None:
@@ -1290,21 +713,28 @@ class ReplUI:
         finally:
             self.running = False
             self._tools.clear()
+            self._sub_tools.clear()
+            self._sub_runs.clear()
             self._stream = Message(role="assistant")
             self._run_task = None
+            self._flush_explored()
             self.repl.save_turn(self.print)
             _herdr.report("idle")
             self.app.invalidate()
-        if exc is None and self._wants_recap():
-            self._recap_task = asyncio.create_task(self._auto_recap())
+        if exc is None and self.recap.wanted():
+            self.recap.start()
 
     async def side_call(self, messages: list[Message]) -> Message | None:
         """One reply from the session's model that does not enter the history, or None
         when Esc stopped it. The request has the agent's own tools and extra body, so
         the server can reuse the prompt it has cached for the conversation."""
+        return await self.side_run(self._side_request(messages))
+
+    async def side_run[T](self, work: Awaitable[T]) -> T | None:
+        """Await *work* as a side task that Esc cancels (returns None), showing the spinner."""
         self.running = True
         self._run_started = time.monotonic()
-        self._side_task = asyncio.ensure_future(self._side_request(messages))
+        self._side_task = asyncio.ensure_future(work)
         try:
             return await self._side_task
         except asyncio.CancelledError:
@@ -1331,65 +761,6 @@ class ReplUI:
             tools=list(agent.tools.values()),
         )
 
-    # -- the recap panel ----------------------------------------------------------------
-
-    def _recap_allowed(self) -> bool:
-        """Whether the panel may be written: ``auto_recap`` is on, the endpoint is local,
-        and no message is queued."""
-        from ..profiles import get_config
-
-        if self.queue or not get_config("ui.core.auto_recap", self.repl.profile, True):
-            return False
-        return is_local(self.agent.base_url)
-
-    def _wants_recap(self) -> bool:
-        """Whether the run that just ended gets a recap: it finished and used tools."""
-        end = self.agent.last_run
-        if end is None or end.reason != "done" or not self._recap_allowed():
-            return False
-        for m in reversed(self.agent.messages):
-            if m.role == "user":
-                break
-            if m.tool_calls:
-                return True
-        return False
-
-    async def _auto_recap(self) -> None:
-        """Once the user has been idle for a moment, have the model write the panel.
-        Typing cancels it (``_cancel_recap``)."""
-        await asyncio.sleep(RECAP_DELAY)
-        if self.buffer.text:
-            return
-        history = self.agent.messages
-        ask = Message(role="user", content=RECAP_PROMPT)
-        try:
-            reply = await self._side_request([*history, ask], retries=0)
-        except Exception as exc:  # noqa: BLE001 (nobody asked for it: no error on screen)
-            logging.getLogger("coreloop").debug("No recap: %s", exc)
-            return
-        rows = recap_rows(reply.content or "", history)
-        if "Goal" not in dict(rows):  # no task yet ("what time is it?"): nothing to recap
-            return
-        self.suggestion = dict(rows).get("Next", "")
-        self.recap = [r for r in rows if r[0] in ("Goal", "Done", "Question", "Edited")]
-        self.app.invalidate()
-
-    def recap_resumed(self) -> None:
-        """Start the panel for a conversation just resumed, the moment its context is
-        least obvious."""
-        if any(m.role == "user" for m in self.agent.messages) and self._recap_allowed():
-            self._recap_task = asyncio.create_task(self._auto_recap())
-
-    def _cancel_recap(self) -> None:
-        if self._recap_task is not None:
-            self._recap_task.cancel()
-            self._recap_task = None
-
-    def clear_recap(self) -> None:
-        self._cancel_recap()
-        self.recap, self.suggestion = [], ""
-        self.app.invalidate()
-
     async def _consume(self, messages: list[Message]) -> None:
         agent = self.agent
         async for ev in agent.events(messages):
@@ -1400,12 +771,26 @@ class ReplUI:
                 self._commit_reply(ev.message)
             elif isinstance(ev, ToolStart):
                 self._tools[ev.call.id] = (ev.call, time.monotonic())
+                self.subagents.note(ev.call)
                 self.app.invalidate()
             elif isinstance(ev, ToolEnd):
                 _, started = self._tools.pop(ev.call.id, (ev.call, time.monotonic()))
                 self._commit_tool(ev.call, ev.result, time.monotonic() - started)
+            elif isinstance(ev, Compacted):
+                self._commit_compacted(ev)
             elif isinstance(ev, RunEnd):
                 self._commit_end(ev)
+
+    def _commit_compacted(self, ev: Compacted) -> None:
+        """One line for a compaction; Ctrl+O shows the summary under it."""
+        line = compacted_line(ev)
+
+        def item() -> RenderableType:
+            if self.expanded:
+                return Group(Text(line, style=DIM), Markdown(ev.summary))
+            return Text(f"{line} (ctrl+o to show the summary)", style=DIM)
+
+        self.print(item)
 
     def _commit_reply(self, msg: Message) -> None:
         thought = time.monotonic() - (self._stream_started or self._run_started)
@@ -1427,17 +812,126 @@ class ReplUI:
             self._last_reply = msg.content
             self.print(Markdown(msg.content))
 
+    def _on_subagent(self, ev: Event) -> None:
+        """A subagent's event (through the trace sink): its task, then its tool calls,
+        indented by depth under the call that started it."""
+        self.subagents.track(ev)
+        if self.repl.subagent_view != "calls":
+            self._on_subagent_summary(ev)
+            return
+        pad = 2 * ev.depth
+        if isinstance(ev, RunStart):
+            self._sub_heading(ev, f" {self.subagents.task(ev)}")
+        elif isinstance(ev, ToolStart):
+            self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
+            self.app.invalidate()
+        elif isinstance(ev, ToolEnd):
+            call, started, _ = self._sub_tools.pop(ev.call.id, (ev.call, time.monotonic(), 0))
+            result, seconds = ev.result, time.monotonic() - started
+            preview = self.repl.preview_chars
+
+            def item() -> RenderableType:
+                shown = tool_item(
+                    call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
+                )
+                return Padding(shown, (0, 0, 0, pad))
+
+            if ev.run_id != self._sub_shown:  # another subagent printed since: name this one
+                self._sub_heading(ev, "")
+            self.print(item)
+        elif isinstance(ev, RunEnd) and ev.reason != "done":
+            note = f"{self.subagents.name(ev)} ended: {ev.reason}"
+            self.print(Text(" " * pad + note, style=WARN))
+
+    def _on_subagent_summary(self, ev: Event) -> None:
+        """The summary view: a running subagent is a row in the live area; its finished
+        calls wait under the top-level call that started it, for Ctrl+O."""
+        if isinstance(ev, RunStart):
+            parent = ev.parent_call_id or ""
+            top = self._sub_top[ev.run_id] = self._sub_top.get(parent, parent)
+            name = self.subagents.name(ev)
+            self._sub_runs[ev.run_id] = SubRun(name, ev.depth, time.monotonic(), top)
+        elif isinstance(ev, ToolStart):
+            self._sub_top[ev.call.id] = self._sub_top.get(ev.run_id, "")
+            self._sub_tools[ev.call.id] = (ev.call, time.monotonic(), ev.depth)
+            if (run := self._sub_runs.get(ev.run_id)) is not None:
+                run.calls += 1
+                run.last = ev.call
+        elif isinstance(ev, ToolEnd):
+            call, started, _ = self._sub_tools.pop(ev.call.id, (ev.call, time.monotonic(), 0))
+            log = self._sub_log.setdefault(self._sub_top.get(ev.call.id, ""), [])
+            log.append((call, ev.result, time.monotonic() - started, ev.depth))
+        elif isinstance(ev, RunEnd):
+            run = self._sub_runs.get(ev.run_id)
+            if run is not None and ev.depth > 1:
+                del self._sub_runs[ev.run_id]
+            elif run is not None:
+                run.ended = time.monotonic()
+                parts = [f"{run.calls} call{'' if run.calls == 1 else 's'}"]
+                parts.append(f"{run.ended - run.started:.0f}s")
+                if ev.usage and ev.usage.total_tokens:
+                    parts.append(f"{fmt_tokens(ev.usage.total_tokens)} tok")
+                self._sub_stats[self._sub_top.get(ev.run_id, "")] = " \u00b7 ".join(parts)
+            if ev.reason != "done":
+                note = f"{self.subagents.name(ev)} ended: {ev.reason}"
+                self.print(Text(" " * 2 * ev.depth + note, style=WARN))
+        self.app.invalidate()
+
+    def _sub_heading(self, ev: Event, task: str) -> None:
+        """A subagent's name (and *task*), above the lines it prints next."""
+        self._sub_shown = ev.run_id
+        head = Text(no_wrap=True, overflow="ellipsis")
+        head.append(" " * (2 * ev.depth - 2) + "\u25b8 ", style=ACCENT)
+        head.append(self.subagents.name(ev), style="bold")
+        head.append(task, style=DIM)
+        self.print(Group(head))  # Console.print wraps a bare Text despite no_wrap
+
     def _commit_tool(self, call: ToolCall, result: Message, seconds: float) -> None:
         preview = self.repl.preview_chars
-        self.print(
-            lambda: tool_item(
+        stats = self._sub_stats.pop(call.id, "")
+        log = self._sub_log.pop(call.id, [])
+        self._sub_runs = {k: r for k, r in self._sub_runs.items() if r.top != call.id}
+        chars, window = len(result.content or ""), self.agent.served_context_window
+        large = bool(window and chars / 4 >= window / 10)
+        if call.function.name in EXPLORE_TOOLS and not large and not stats and not log:
+            self._explored.append((call, result, seconds))
+            return
+
+        def item() -> RenderableType:
+            shown = tool_item(
                 call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
             )
-        )
-        chars, window = len(result.content or ""), self.agent.served_context_window
-        if window and chars / 4 >= window / 10:
-            share = f"{100 * chars / 4 / window:.0f}% of the context window"
-            self.print(Text(f"  \u21b3 large result: {approx_tokens(chars)}, {share}", style=WARN))
+            if not stats and not log:
+                return shown
+            parts: list[RenderableType] = [shown]
+            if stats:
+                hint = ", ctrl+o to show" if log and not self.expanded else ""
+                parts.append(Text(f"    \u21b3 {stats}{hint}", style=DIM))
+            if self.expanded:
+                for c, r, s, depth in log:
+                    sub = tool_item(c, r, expanded=True, preview_chars=preview, seconds=s)
+                    parts.append(Padding(sub, (0, 0, 0, 2 * depth)))
+            return Group(*parts)
+
+        self.print(item)
+        if large:
+            self.print(Text(f"  \u21b3 large result: {chars:,} chars", style=WARN))
+
+    def _flush_explored(self) -> None:
+        """Print the pending read/grep/ls calls: one as itself, more as one line."""
+        calls, self._explored = self._explored, []
+        if not calls:
+            return
+        preview = self.repl.preview_chars
+        if len(calls) == 1:
+            call, result, seconds = calls[0]
+            self.print(
+                lambda: tool_item(
+                    call, result, expanded=self.expanded, preview_chars=preview, seconds=seconds
+                )
+            )
+        else:
+            self.print(lambda: explored_item(calls, expanded=self.expanded, preview_chars=preview))
 
     def _commit_end(self, end: RunEnd) -> None:
         from ._run import end_note
@@ -1465,7 +959,7 @@ class ReplUI:
         self.print(Text("  " + " \u00b7 ".join(parts), style=FAINT))
 
     def report_error(self, exc: BaseException) -> None:
-        from ._run import timeout_message
+        from ._run import request_error_message, timeout_message
 
         if isinstance(exc, httpx.HTTPStatusError):
             body = exc.response.text[:300].strip()
@@ -1474,7 +968,7 @@ class ReplUI:
         elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
             msg = timeout_message(exc, self.agent)  # type: ignore[arg-type]
         elif isinstance(exc, httpx.RequestError):
-            msg = f"Error: request failed: {exc}"
+            msg = request_error_message(exc, self.agent.base_url)
         else:
             msg = f"Error: {type(exc).__name__}: {exc}"
         self.print(Text(msg, style=ERROR))
@@ -1532,135 +1026,3 @@ class ReplUI:
         """Copy *text* to the clipboard: OSC 52 (works over ssh), plus the OS tool."""
         self.write_raw(f"\x1b]52;c;{base64.b64encode(text.encode()).decode()}\x07")
         copy_os(text)
-
-
-def run_shell(cmd: str, root: Path, timeout: float = 120.0) -> tuple[int, str]:
-    """Run *cmd* in *root* with bash (Git Bash on Windows) or the system shell."""
-    from ..tools.bash import _resolve_bash
-
-    bash = _resolve_bash()
-    argv: list[str] | str = [bash, "-c", cmd] if bash else cmd
-    try:
-        proc = subprocess.run(
-            argv,
-            check=False,
-            shell=bash is None,
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-        )
-    except subprocess.TimeoutExpired:
-        return 124, f"timed out after {timeout:.0f}s"
-    except OSError as exc:
-        return 127, str(exc)
-    return proc.returncode, proc.stdout + proc.stderr
-
-
-def copy_os(text: str) -> bool:
-    """Copy with the platform's clipboard tool, if there is one."""
-    if sys.platform == "win32":
-        cmds = [["clip"]]
-        data = text.encode("utf-16-le")  # clip takes UTF-16 as Unicode; a BOM would be kept
-    elif sys.platform == "darwin":
-        cmds = [["pbcopy"]]
-        data = text.encode()
-    else:
-        cmds = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"]]
-        data = text.encode()
-    for argv in cmds:
-        if shutil.which(argv[0]):
-            try:
-                subprocess.run(argv, input=data, check=True, timeout=5)
-                return True
-            except (OSError, subprocess.SubprocessError):
-                continue
-    return False
-
-
-def ui_commands(ui: ReplUI) -> dict[str, Callable[..., Any]]:
-    """Commands that need the terminal UI: /hotkeys, /copy, /retry, /compact, /recap."""
-
-    def hotkeys(_agent: Any, _arg: str) -> str:
-        """List the keyboard shortcuts."""
-        width = max(len(k) for k, _ in HOTKEYS)
-        return "\n".join(f"  {k + ':':<{width + 1}} {v}" for k, v in HOTKEYS)
-
-    def copy(_agent: Any, _arg: str) -> str:
-        """Copy the last reply to the clipboard."""
-        if not ui._last_reply:
-            return "Nothing to copy yet."
-        ui.copy(ui._last_reply)
-        return f"Copied the last reply ({len(ui._last_reply)} chars)."
-
-    async def retry(agent: Any, _arg: str) -> str | None:
-        """Send the last message again (drops the reply it got)."""
-        messages = agent.messages
-        idx = next(
-            (i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "user"), None
-        )
-        if idx is None:
-            return "Nothing to retry."
-        await ui.run_agent(messages[: idx + 1])
-        return None
-
-    async def compact(agent: Any, arg: str) -> str:
-        """Summarise the conversation to free context: /compact [focus]."""
-        history = [m for m in agent.messages if m.role != "system"]
-        if not history:
-            return "Nothing to compact."
-        before = ui.context_used()
-        ask = (
-            "Summarise this conversation so it can continue from the summary alone: the "
-            "goal, decisions, files and facts found, work done, and what is left. Be concise. "
-            "Do not call tools."
-        )
-        if arg:
-            ask += f" Focus on: {arg}"
-        reply = await ui.side_call([*agent.messages, Message(role="user", content=ask)])
-        if reply is None:
-            return "Compact interrupted; the history is unchanged."
-        summary = (reply.content or "").strip()
-        if not summary:
-            return "Compact failed: the model returned no summary; the history is unchanged."
-        agent.start(
-            [
-                Message(role="user", content=f"Summary of our conversation so far:\n\n{summary}"),
-                Message(role="assistant", content="Understood. I have the context; go on."),
-            ]
-        )
-        ui.print(Markdown(summary))
-        return f"Compacted {fmt_tokens(before)} tokens of history into a summary."
-
-    async def recap(agent: Any, _arg: str) -> str | None:
-        """Say where the conversation stands: goal, done, open question, next step."""
-        from ._run import answered
-
-        history = answered(agent.messages)
-        if not any(m.role == "assistant" for m in history):
-            return "Nothing to recap."
-        reply = await ui.side_call([*history, Message(role="user", content=RECAP_PROMPT)])
-        if reply is None:
-            return "Recap interrupted."
-        rows = recap_rows(reply.content or "", history)
-        if not rows:
-            return "Recap failed: the model did not write one."
-        ui.suggestion = dict(rows).get("Next", "")
-        table = Table.grid(padding=(0, 2))
-        table.add_column(style=KEY, no_wrap=True)
-        table.add_column(overflow="fold")
-        for label, value in rows:
-            table.add_row(label, Text(value))
-        ui.print(table)
-        return None
-
-    return {
-        "/hotkeys": hotkeys,
-        "/copy": copy,
-        "/retry": retry,
-        "/compact": compact,
-        "/recap": recap,
-    }

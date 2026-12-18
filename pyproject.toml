@@ -67,15 +67,20 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+extend-exclude = ["evals/pydev/fixtures", "evals/pydev/hidden", "evals/pydev/template"]  # deliberately broken fixture code
 
 [tool.pytest.ini_options]
 addopts = "-m 'not slow and not scenario and not mcp' --strict-markers -n auto --maxprocesses=8"
 asyncio_default_fixture_loop_scope = "function"
+norecursedirs = [".*", "build", "dist", "*.egg", "node_modules", "venv", "evals"]  # evals/: fixture repos with their own tests
 markers = [
     "slow: tests that require a running Ollama instance or provider connection",
     "scenario: REPL scenarios driven through keystrokes (about 1 min); run with -m scenario",
     "mcp: tests against a real MCP server subprocess (about 80 s); run with -m mcp",
 ]
+
+[tool.ty.src]
+exclude = ["evals"]
 
 [tool.pyright]
 extraPaths = ["tests"]  # tests import their helpers (_tui_harness) as pytest does

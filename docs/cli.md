@@ -16,15 +16,15 @@ pip install "coreloop[mcp]"     # adds MCP servers as tools
 
 ## First run
 
-On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop/config.toml`. Edit that
+On first run `core` copies the bundled `.coreloop.toml` to `~/.coreloop/config.toml` and says so. Edit that
 file to set your default model, tools and provider credentials. The default profile
-talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-only file
-tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
+talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b`, the read-only file
+tools `read`, `ls` and `grep`, scoped to the current directory, and the `skill` tool. `--tools ""` runs with no
 tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more. With
-`$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop/config.toml`.
-coreloop 0.5 and earlier kept the config in `~/.coreloop.toml`; `core` keeps using that
-file until `~/.coreloop/config.toml` exists, so move it there when you no longer run an
-older `core`.
+`$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop/config.toml`. A
+`~/.coreloop.toml` from coreloop 0.5 or earlier is still read while the new file does not exist.
+When the profile's server cannot be reached, `core` names
+the URL and suggests starting it, `/profile NAME` or `core --profile NAME`, or `core config add`.
 
 ```bash
 # Interactive REPL using the default profile (Ollama)
@@ -64,13 +64,13 @@ base_url = "https://api.together.xyz/v1"
 api_key  = "{{TOGETHER_API_KEY}}"
 ```
 
-`{{VAR_NAME}}` in any string value is interpolated from the environment. `plugins` lists
+`{{VAR_NAME}}` in a profile key's string value (`api_key`, `base_url`, ...), a `[config]` setting or an MCP server table is interpolated from the environment; strings inside other tables and lists, such as `llm_extra_body`, are not. A `.env` file in the current directory or a parent is loaded first; variables already set win, and since it may come with a cloned repo it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables. `plugins` lists
 modules to import before tools are built, so their `@tool` functions can be named in
 `tools`. A key that is neither a profile key nor `config` or `plugins` logs a warning and is
 ignored. The shipped `src/coreloop/.coreloop.toml` has `default` (Ollama) and `openai`
 profiles, and commented-out ones for OpenRouter, Groq, DeepSeek and Together.
 
-The shipped file documents every profile key and the `[config]` tree (tool limits, MCP
+The shipped file documents the profile keys and the `[config]` tree (tool limits, MCP
 servers, REPL settings). Keys under `[profiles.<name>.config]` override `[config]` for
 that profile only.
 
@@ -81,16 +81,16 @@ that profile only.
 | **Run** | | |
 | `-p, --prompt` | — | Run once and print final response (`-`: read the prompt from stdin) |
 | `-s, --system` | — | System prompt |
-| `-n, --max-turns` | `0` (no limit) | Maximum loop iterations |
+| `-n, --max-turns` | `[config.ui.core] max_turns` (0, no limit) | Maximum loop iterations |
 | **Model** | | |
 | `--profile` | `default_profile`, else `default` | Named profile from `~/.coreloop/config.toml` |
 | `-m, --model` | profile value | Model name — overrides profile (`CORELOOP_MODEL`) |
 | `--base-url` | profile value | API base URL — overrides profile (`CORELOOP_BASE_URL`) |
 | `--api-key` | profile value | API key — overrides profile (`CORELOOP_API_KEY`) |
-| `--think/--no-think` | off | Set `reasoning_effort` to `medium` / `none` |
-| `-e, --extra` | — | Extra JSON merged into the API request body |
+| `--think/--no-think` | profile value | Set `reasoning_effort` to `medium` / `none`; replaces the profile's `llm_extra_body` |
+| `-e, --extra` | profile value | Extra JSON merged into the API request body; replaces the profile's `llm_extra_body` |
 | **Tools** | | |
-| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch`, or a registered `@tool` |
+| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch,ask_user,skill,subagent`, a `[config.agents]` subagent, or a registered `@tool`; `""` for none |
 | `--plugin MODULE` | profile `plugins` | Import a module that registers `@tool` functions (repeatable) |
 | `-r, --root` | cwd | Allowed root directory for file tools |
 | `--searxng-url` | `$SEARXNG_URL` | SearXNG base URL for web tools |
@@ -113,24 +113,28 @@ that profile only.
 
 In a terminal, `core` keeps an input editor at the bottom of the screen, between two
 rules, with a footer status bar under it: profile, model, endpoint host, thinking
-effort, context use (`ctx 12% of 64k`, from the window the server reports; from 80% it
+effort, context use (`ctx 12% of 64k`, from the window the server reports or the profile's `context_window`; from 80% it
 turns amber and adds `/compact`), the session's prompt and completion tokens, the
 session's name (`not saved` when autosave is off and the session has no name), and the
 file-tool root. Narrow terminals drop the least useful parts first. The conversation prints above the editor into the
 terminal's own scrollback, so it can be scrolled and copied as usual; with
 `[config.ui.core] fullscreen = true` it stays in a pane instead, scrolled with PgUp/PgDn
-and the mouse wheel (`--inline` overrides the setting for one run). With piped stdin,
-`core` reads one message per line and prints plain text.
+and the mouse wheel (`--inline` overrides the setting for one run). Drag over the pane
+to select text: releasing copies it as plain text (OSC 52, and `clip`/`pbcopy`/`wl-copy`). With piped stdin,
+`core` reads one message per line and prints plain text; `!cmd` and `@path` are then sent as typed,
+and `/copy`, `/retry`, `/compact`, `/recap` and `/hotkeys` are not available.
 
 Replies stream in as they are written and are rendered as Markdown when complete. Tool
 calls show as `● read(path=...)` with the first lines of their result; Ctrl+O expands
-or collapses tool output. A model's thinking shows as a one-line note
+or collapses tool output. Two or more `read`, `grep` and `ls` calls in a row fold into one
+line, `● explored  read ×4 · grep ×2` with the files and patterns they looked at; Ctrl+O
+shows each call. A model's thinking shows as a one-line note
 (`∴ thought for 12s`); Ctrl+T shows it in full. Inline, output already printed stays in
 the scrollback, so Ctrl+O and Ctrl+T print the latest message's cut tool output and
 thinking again in full. Each run ends with a grey line of time,
 turns, tokens, tokens per second and how much the run added to the context (`+3.2k ctx`).
 A tool result that takes a tenth of the context window or more gets an amber line under
-it (`large result: ~9k tokens, 14% of the context window`). `/context` shows where the
+it (`large result: 36,000 chars`). `/context` shows where the
 context goes.
 
 The conversation is saved after each run to `~/.coreloop/sessions/<date>-<time>.jsonl`,
@@ -179,10 +183,11 @@ Typing `/` opens a menu of commands, each with its argument hint and description
 commands that change something show the current value first (the model, the root, the
 thinking effort, context use). Arguments complete too: `/model ` lists the models the
 endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
-`/think ` the efforts.
+`/think ` the efforts, `/tools ` `add` and `remove` and then the tool names.
 
 - `!cmd` runs a shell command in the root (Git Bash on Windows) and shows its output,
-  which goes to the model with your next message; `!!cmd` only shows it.
+  which goes to the model with your next message (its first 20,000 characters); `!!cmd` only
+  shows it. A command is stopped after 120 s.
 - `@path` attaches a file under the root to the message (`@` completes file names,
   using `rg --files` so `.gitignore` applies); a name with spaces is quoted,
   `@"my notes.txt"`. Each attached file is listed with its rough token cost, and files
@@ -196,16 +201,18 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 |---------|--------|
 | `/help` | list commands |
 | `/model [name]` | show the model and the endpoint's models, or switch |
-| `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts, extra body, system prompt, tools and plugins; history and root are kept, so are tools the session added (MCP, `/self`) and a `/think` effort the profile does not set |
+| `/profile [name]` | list profiles, or switch to one: model, endpoint, key, timeouts, extra body, system prompt, tools and plugins; history and root are kept, so are MCP tools, tools of plugins loaded in the session and a `/think` effort the profile does not set. Built-in tools become the new profile's list, so ones from `/tools add`, skills or `/self` go |
 | `/think [effort]` | show or set `reasoning_effort` (`none`, `low`, `medium`, `high`) |
-| `/tools` | list the enabled tools and the others `--tools` can enable |
+| `/tools [add, remove names]` | list the enabled tools, each with where it comes from, and the others you can enable; `/tools add bash,edit` and `/tools remove grep` change them for the rest of the session |
+| `/agents` | list the enabled subagents and the `[config.agents]` ones, with their settings and the file that defines them |
+| `/skills` | list the skills with their files, sources and the tools they add, and the ones not loaded (hidden by one of the same name, or named like a command) |
 | `/root [path]` | show or change the file-tool root |
-| `/new` (`/clear`) | start a new conversation (the old one is autosaved) |
+| `/new` (`/clear`) | start a new conversation (the old one is autosaved), without the tools skills added |
 | `/resume [n, name or path]` | list saved sessions, or continue one (the current one is saved first) |
 | `/rename [name]` | show the session's file, or name the session |
 | `/retry` | send the last message again, also one that failed (a new message replaces it instead) |
-| `/compact [focus]` | replace the history with a summary the model writes, to free context |
-| `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, a next step, files edited; the history is unchanged |
+| `/compact [focus]` | replace the history with a summary the model writes, to free context (`Agent.compact()`: fixed headings, loaded skills and pinned context kept, the transcript ladder when the history does not fit); the session also compacts on its own near the window, see [compaction](library.md#compaction) |
+| `/recap` | say where the conversation stands: goal, what is done, decisions, the open question, files edited, a next step; the history is unchanged |
 | `/usage` | context use and the last run's tokens |
 | `/context` | what fills the context: system prompt, tool schemas, your messages, replies and tool results, and the three largest messages (estimated from their sizes) |
 | `/system` | show the system prompt |
@@ -217,14 +224,20 @@ endpoint serves (`GET /models`), `/profile ` the profiles, `/root ` directories,
 
 A lone `/word` that names no command (and no existing path) prints the available
 commands instead of being sent to the model; `/etc/hosts` or `/bogus please` still go to
-the model. The context window is set on the server: llama.cpp `-c`, Ollama a Modelfile
+the model. For a hosted API that does not report its context window, set the profile key
+`context_window`. For local servers the window is set on the server: llama.cpp `-c`, Ollama a Modelfile
 `PARAMETER num_ctx` or `OLLAMA_CONTEXT_LENGTH` (its OpenAI endpoint ignores `num_ctx`).
 
 ## Skills
 
-A skill is a slash command that sends instructions to the model: a Markdown file,
-`<name>/SKILL.md` or `<name>.md`, in `~/.coreloop/skills/` or a project's
-`.coreloop/skills/` (which wins on a name clash). Frontmatter is optional:
+A skill is instructions for a kind of task: a Markdown file, `<name>/SKILL.md` or
+`<name>.md`, in `~/.coreloop/skills/` or a project's `.coreloop/skills/` (under `--root`, else the
+current directory; it wins on a name clash). You run one with `/name`; the model loads one with its `skill` tool. Both
+of you see the same skills: the header lists them (`skills=`), the `skill` tool's
+description lists each name and description, and `/skills` shows each file, where it comes
+from, the tools it adds, and any skill not loaded (hidden by one of the same name in a
+later folder, or named like a REPL command).
+Frontmatter is optional:
 
 ```markdown
 ---
@@ -238,10 +251,49 @@ real problems, most severe first, with file and line.
 
 `/review focus on error handling` adds the listed `tools` to the session if they are
 missing, then sends the body followed by the request. `{coreloop:root}`,
-`{coreloop:model}`, `{coreloop:profile}`, `{coreloop:home}` and `{coreloop:config_path}`
-are filled in. A skill cannot take the name of a REPL command (`/model`, `/help`, ...).
-A project's skill comes with the repository, so you may not have written it: when it
-would add tools, `core` asks you first.
+`{coreloop:model}`, `{coreloop:profile}`, `{coreloop:home}`, `{coreloop:config_path}`,
+`{coreloop:version}`, `{coreloop:package_dir}` and `{coreloop:tools}` are filled in. A skill cannot take the name of a REPL command (`/model`, `/help`, ...).
+A project's skill comes with the repository, so you may not have written it: when you run
+one that would add tools, `core` asks you first. When the model loads any skill that
+would add tools, `core` always asks. Each tool a
+skill adds is shown as `+ grep (from /review)` or `+ grep (from skill review)` and stays
+until `/new`, which removes it; `/tools add grep` keeps it for the rest of the session.
+
+A skill can also be a [template](tools.md#templates): after its first part, `## assistant`
+sections hold call lines that `core` runs when you type the command, so the model starts
+with their results instead of spending turns fetching them:
+
+```markdown
+---
+description: Review the uncommitted changes
+tools: read, bash
+---
+Review the uncommitted changes for {{args}}. Report only real problems, with file and line.
+
+## assistant
+
+- bash: git diff --stat && git diff -U1
+- read: { path = "AGENTS.md", optional = true }
+
+## user
+
+The diff is above. Give your findings.
+```
+
+`/review error handling` sends the first part as the skill, then the prepared calls and
+their results, then the next `## user` section, all in one request. `{{args}}` is the text
+after the command; a skill that does not use it gets the
+request appended, as other skills do. `{{coreloop:name}}` and `{{env:VAR}}` work too. In a
+`bash` command every value is shell-quoted, so write placeholders outside quotes. A
+call to a tool the session lacks, or to one that runs a subagent, stops the command; a project's template skill asks before
+its calls run. When the model loads such a skill with its `skill` tool, it gets the text,
+call lines included, and nothing runs.
+
+`skill` is a tool like any other: the model has it when it is in the profile's `tools`
+(or `--tools`). The bundled default profile has it; add `"skill"` to your own profiles.
+Without it `/skills` says the model cannot load skills. Outside the REPL (`core -p`, the
+library, a subagent) loading a skill returns its text but adds no tools: it names the
+ones the session lacks.
 
 The bundled `/self` skill teaches the model how coreloop is configured and extended. It
 gives the model the file tools (`read`, `ls`, `grep`, `edit`, `write`) and lets them
@@ -253,7 +305,8 @@ key, is undone (use a `{{VAR}}` reference); `read` shows literal keys as `***`. 
 it writes is imported at once (its commands work straight away, its tools are enabled
 for the session) and added to `[profiles.default] plugins`; a skill it writes is a
 command at once. `coreloop_config` shows the config with secrets hidden and picks the
-default profile. `/root` and `/profile` keep this access for the rest of the session.
+default profile. `/root`, `/profile` and `/new` keep this access for the rest of the session;
+`/new` removes `coreloop_config` and the file tools `/self` added.
 
 ```text
 /self add a /time command that prints the local date and time
@@ -278,7 +331,8 @@ core config add groq --base-url https://api.groq.com/openai/v1 --api-key-env GRO
 core config add local                         # in a terminal: asks for the URL and key variable, Tab-completes the model
 core config use work                          # core without --profile now uses work
 core config models work                       # the models work's endpoint serves
-core config remove work
+core config remove work                       # asks first; --yes skips the question
+core config path                              # where the file is
 core config edit                              # open in $VISUAL / $EDITOR
 ```
 
@@ -301,8 +355,9 @@ to update the checkout.
 
 ## Tools
 
-The bundled default profile enables `read`, `ls` and `grep`; `--tools ""` runs with none.
-Choose tools with `--tools` or a profile's `tools` key:
+The bundled default profile enables `read`, `ls`, `grep` and `skill`; `--tools ""` runs with none.
+Choose tools with `--tools` or a profile's `tools` key, and in the REPL with `/tools add` and
+`/tools remove`:
 
 ```bash
 core --tools read,ls,grep --root .              # read-only file access
@@ -318,6 +373,17 @@ there before enabling `bash` or `python`: neither is a sandbox.
 [MCP servers](tools.md#mcp-servers) listed in `[config.mcp.servers]` are connected at start
 and all their tools are added without `--tools`.
 
+Subagents declared in `[config.agents.<name>]` and named in `tools`, and children of the
+`subagent` tool (see [tools.md](tools.md#subagents)), each get a row above the editor while
+they run: `◌ worker ·   7 calls ·  42s · bash(...)`, their name, calls so far, time and
+latest call. A finished one shows `● worker · done` with its time stopped until the results
+of parallel calls come back. Its reply then shows as the result of the call that started it, with a
+`↳ 9 calls · 61s · 12k tok` line; Ctrl+O shows its calls there (full screen). Set
+`[config.ui.core] subagents = "calls"` to print every call instead: a `▸ name task` line,
+then each call indented, with the name again when parallel subagents take turns. A
+permission card for a subagent's call names it: `Allow read src/x.py (for explore)?`; once
+answered, the question and the answer stay in the transcript.
+
 Tools run without asking unless `[config.permissions]` says otherwise:
 
 ```toml
@@ -326,11 +392,17 @@ ask = ["edit", "write", "bash"]       # show the change and ask first
 allow = ["edit:docs/*"]               # a path glob is more specific than a bare tool name
 deny = ["*:~/.ssh/*"]                 # never, whatever else matches
 default = "allow"                     # calls no rule matches
+# protect = []                        # drop the built-in denies (~/.ssh, ~/.claude, sessions)
+#                                     # "!read:~/x/*" is an exception to them
 ```
+
+A `bash` command that names a path outside the root (`~/x`, `/d/other`, `../x`) asks
+first, unless an `allow` rule with a path such as `"bash:D:/tmp/*"` covers it.
 
 The REPL shows what the call would do (the diff of an edit, the content of a write, the
 command) and asks in a card: `y` runs it, `a` runs it and allows that tool on that path
-for the rest of the session, `n` declines, and Tab lets you tell the model what to do
+for the rest of the session (a call without a path, such as most `bash` commands: that tool,
+though a more specific `ask` rule, a `deny` rule or a path outside the root still applies), `n` declines, and Tab lets you tell the model what to do
 instead. With `-p` nobody can answer, so a call that would ask is declined. The rules
 (see [Permissions](library.md#permissions)) choose what to ask about; they do not make
 `bash` or `python` a sandbox.
@@ -434,7 +506,8 @@ lifespans.append(database)
 
 ## Building your own CLI
 
-`Agent.from_profile()` builds the agent `core` builds: it imports the profile's `plugins`,
+`Agent.from_profile()` builds the agent `core` builds, except for what the front end adds: the
+`Permissions` hook, the turn limit and MCP servers. It imports the profile's `plugins`,
 builds the tools with the profile's `[config.tool.*]` settings, and uses
 `default_system()` when the profile has tools and no `system`. Keyword overrides replace
 `AgentConfig` fields before tools are built; setting `agent.root` afterwards does not
@@ -450,7 +523,7 @@ errors into a message and an exit code.
 import asyncio
 
 import typer
-from coreloop import Agent
+from coreloop import Agent, Permissions, get_config, load_profile
 from coreloop.cli import cli_errors, once, repl, turn_limit
 
 app = typer.Typer()
@@ -463,7 +536,9 @@ def usage(agent: Agent, arg: str) -> str:  # a slash command: return text to pri
 @app.command()
 def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep") -> None:
     with cli_errors():
-        agent = Agent.from_profile("default", tools=tools, hooks=[turn_limit(20)], root=root)
+        rules = Permissions.from_config(get_config("permissions", load_profile("default")))
+        hooks = [turn_limit(20), rules]
+        agent = Agent.from_profile("default", tools=tools, hooks=hooks, root=root)
     with cli_errors(agent):
         if prompt:
             if not asyncio.run(once(agent, prompt)):
@@ -473,8 +548,9 @@ def main(prompt: str | None = None, root: str = ".", tools: str = "read,ls,grep"
 ```
 
 `commands` adds to `builtin_commands()` (`/new`, `/model`, `/tools`, `/root`, `/think`, `/usage`,
-`/system`, and `/clear` as an alias of `/new`), and `repl()` adds `/resume` and
-`/rename`; map a name to None to remove one. A command may be async, the leading `/` is optional, and a command that raises prints the
+`/context`, `/system`, and `/clear` as an alias of `/new`), and `repl()` adds `/help`, `/resume`,
+`/rename`, `/agents`, `/skills`, a command per skill, in a terminal the editor's own (`/copy`, `/retry`,
+`/compact`, `/recap`, `/hotkeys`), `/tools add` and `/tools remove`, and makes `/new` remove the tools skills added; map a name to None to remove one. A command may be async, the leading `/` is optional, and a command that raises prints the
 error without ending the REPL. A command that returns `Prompt("...")` (from `coreloop.cli`)
 sends that text to the model as if typed; skills are commands of this kind. Pass
 `repl(..., profile_name="default")` to add `/profile` and `/config`.

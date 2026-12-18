@@ -125,6 +125,24 @@ def test_core_uses_default_profile(config: Path, monkeypatch: pytest.MonkeyPatch
     assert seen == ["w"]
 
 
+def test_a_one_shot_run_asks_for_the_context_window(config: Path, monkeypatch: pytest.MonkeyPatch):
+    """Without it the result cap and auto-compaction do not know a local server's window."""
+    seen: list[int | None] = []
+
+    async def discover(*_: object, **__: object) -> int:
+        return 8192
+
+    async def run(self: Agent, messages: list[Message]) -> AsyncIterator[Message]:
+        seen.append(self.served_context_window)
+        yield Message(role="assistant", content="ok")
+
+    monkeypatch.setattr("coreloop.agent.discover_context_window", discover)
+    monkeypatch.setattr(Agent, "run", run)
+    result = CliRunner().invoke(app, ["--no-cache", "-p", "hi"])
+    assert result.exit_code == 0, result.output
+    assert seen == [8192]
+
+
 @pytest.mark.asyncio
 async def test_list_models():
     def handler(request: httpx.Request) -> httpx.Response:
@@ -205,3 +223,73 @@ def test_an_older_home_config_is_still_used(tmp_path: Path, monkeypatch: pytest.
     new.parent.mkdir()
     new.write_text(CONFIG, encoding="utf-8")
     assert profiles.user_config_file() == new
+
+
+def test_first_run_says_where_the_config_was_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from coreloop import profiles
+
+    bundled = tmp_path / "bundled.toml"
+    bundled.write_text(CONFIG, encoding="utf-8")
+    monkeypatch.delenv("CORELOOP_CONFIG", raising=False)
+    monkeypatch.delenv("CORELOOP_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(profiles, "_CONFIG_PATH", bundled)
+    profiles._load_config.cache_clear()
+
+    first = CliRunner().invoke(app, ["config"])
+    assert first.exit_code == 0, first.output
+    created = tmp_path / ".coreloop" / "config.toml"
+    assert f"Created {created}" in first.output
+    again = CliRunner().invoke(app, ["config"])
+    assert "Created" not in again.output
+
+
+def test_config_edit_creates_the_config_before_opening_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from coreloop import profiles
+    from coreloop.cli import _run
+
+    bundled = tmp_path / "bundled.toml"
+    bundled.write_text(CONFIG, encoding="utf-8")
+    monkeypatch.setenv("CORELOOP_CONFIG", str(tmp_path / "new.toml"))
+    monkeypatch.setattr(profiles, "_CONFIG_PATH", bundled)
+    opened: list[str] = []
+    monkeypatch.setattr(_run, "run_editor", lambda path: opened.append(path.read_text("utf-8")))
+
+    result = CliRunner().invoke(app, ["config", "edit"])
+    assert result.exit_code == 0, result.output
+    assert opened and CONFIG in opened[0]
+
+
+def test_an_older_home_config_gets_a_note_to_move_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from coreloop import profiles
+
+    monkeypatch.delenv("CORELOOP_CONFIG", raising=False)
+    monkeypatch.delenv("CORELOOP_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    legacy = tmp_path / ".coreloop.toml"
+    legacy.write_text(CONFIG, encoding="utf-8")
+    monkeypatch.setattr(profiles, "_CONFIG_PATH", legacy)
+    profiles._load_config.cache_clear()
+
+    result = CliRunner().invoke(app, ["config"])
+    assert result.exit_code == 0, result.output
+    assert f"move it to {tmp_path / '.coreloop' / 'config.toml'}" in result.output
+    assert not (tmp_path / ".coreloop" / "config.toml").exists()
+
+
+def test_an_unset_key_variable_says_how_to_fix_it(config: Path, monkeypatch: pytest.MonkeyPatch):
+    from coreloop import profiles
+
+    monkeypatch.delenv("CORELOOP_TEST_UNSET_KEY", raising=False)
+    config.write_text(
+        CONFIG + '\n[profiles.hosted]\napi_key = "{{CORELOOP_TEST_UNSET_KEY}}"\n', encoding="utf-8"
+    )
+    profiles._load_config.cache_clear()
+    with pytest.raises(ValueError, match="set it in the environment, or pick another profile"):
+        profiles.resolve_profile("hosted", config_path=config)

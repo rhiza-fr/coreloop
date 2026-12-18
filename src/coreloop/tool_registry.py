@@ -7,7 +7,7 @@ import typing
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from .types import ToolCall, Usage
 
@@ -53,6 +53,11 @@ class ToolInfo:
     """Name of the parameter that receives the RunContext, if any."""
     parallel_safe: bool = True
     """False: never run at the same time as another unsafe call of the same agent."""
+    timeout: float | None = None
+    """Seconds one call may take; None: the agent's ``tool_timeout``."""
+    truncate: Literal["middle", "end"] = "middle"
+    """Where a result over the agent's cap is cut: "middle" keeps head and tail (errors come
+    last), "end" keeps the head (for tools that page with an offset)."""
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Invoke the wrapped tool function.

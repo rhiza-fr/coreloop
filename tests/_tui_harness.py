@@ -24,8 +24,10 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from coreloop.cli import _run, _tui
-from coreloop.events import LLMDelta, LLMEnd, RunEnd, ToolEnd
+from coreloop._api_client import OPENAI_BACKEND
+from coreloop.cli import _run, _tui, _ui_commands
+from coreloop.compact import compacted_history, estimate_tokens, summarise
+from coreloop.events import Compacted, LLMDelta, LLMEnd, RunEnd, ToolEnd
 from coreloop.hooks import AgentHooks, HookChain
 from coreloop.types import Message, Usage
 
@@ -67,9 +69,13 @@ class FakeAgent:
         self.llm_timeout: float | None = None
         self.http_request_timeout: float | None = None
         self.served_context_window: int | None = 1000
+        self.compact_reserve: int | None = None
+        self.backend: Any = OPENAI_BACKEND
+        self.max_retries = 0
         self.turn = 1
         self.last_run: RunEnd | None = None
         self.system = None
+        self.trace: Callable[[Any], None] | None = None  # subagents' events go here
         self.received: list[list[Message]] = []
         self.aborted = asyncio.Event()
         self._messages: list[Message] = []
@@ -83,6 +89,8 @@ class FakeAgent:
         self.received.append(messages)
         self._messages = list(messages)
         async for ev in self._script(self, messages):
+            if self.trace is not None:  # Agent sends every event to its trace sink
+                self.trace(ev)
             if isinstance(ev, LLMEnd):
                 self._messages.append(ev.message)
             if isinstance(ev, ToolEnd):
@@ -101,6 +109,16 @@ class FakeAgent:
 
     def start(self, messages: list[Message]) -> None:
         self._messages = list(messages)
+
+    async def compact(self, focus: str | None = None) -> Compacted:
+        """Agent.compact on this fake: the library's summary request and new history."""
+        summary = await summarise(cast("Any", self), focus, Usage())
+        before = estimate_tokens(self._messages)
+        self._messages = compacted_history(self._messages, summary)
+        after = estimate_tokens(self._messages)
+        return Compacted(
+            run_id="r", reason="manual", tokens_before=before, tokens_after=after, summary=summary
+        )
 
     def abort(self) -> None:
         self.aborted.set()
@@ -142,7 +160,7 @@ def make_ui(agent: FakeAgent, *, fullscreen: bool = True) -> _tui.ReplUI:
     repl = _run._Repl(cast("Any", agent), profile=None, commands={}, header=None, profile_name="p")
     ui = _tui.ReplUI(repl, fullscreen=fullscreen, history=InMemoryHistory())
     repl.ui = ui
-    repl.ui_commands = _tui.ui_commands(ui)
+    repl.ui_commands = _ui_commands.ui_commands(ui)
     return ui
 
 

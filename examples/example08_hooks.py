@@ -15,7 +15,7 @@ from coreloop import Agent, AgentHooks, Message, ToolCall, Usage
 
 
 class LoggingHook(AgentHooks):
-    """Logs at all lifecycle events"""
+    """Logs at the lifecycle events (not prepare_messages, see example 19)"""
 
     def __init__(self) -> None:
         self._log = logging.getLogger("coreloop.hooks")
@@ -50,11 +50,8 @@ class LoggingHook(AgentHooks):
         return None  # None = keep the LLM response unchanged
 
     async def on_stream_chunk(self, agent: Agent, chunk: Message) -> None:
-        # fires for every partial chunk; log token count when available
-        if chunk.usage and chunk.usage.completion_tokens:
-            self._log.debug(
-                "on_stream_chunk: %d completion tokens so far", chunk.usage.completion_tokens
-            )
+        # fires for every partial chunk; token usage comes only with the final message
+        self._log.debug("on_stream_chunk: %d chars", len(chunk.content or ""))
 
     async def on_before_tool(
         self, agent: Agent, name: str, args: dict[str, Any], call: ToolCall

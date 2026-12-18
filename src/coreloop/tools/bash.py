@@ -13,7 +13,8 @@ Guardrails:
     fork bombs, ...). Trivial variants intentionally slip through -- treat it as a
     speed bump, not a fence.
 *   The working directory is validated to stay inside the allowed root (this does
-    NOT confine the command itself -- only its initial ``cwd``).
+    NOT confine the command itself -- only its initial ``cwd``). A ``Permissions``
+    hook also checks the paths the command names (see ``coreloop.permissions``).
 *   Output is middle-truncated at a configurable char limit.
 *   Timeout kills the entire process group (Unix) or process tree (Windows).
 *   The call returns when the shell exits: children it leaves running (``cmd &``)
@@ -52,7 +53,7 @@ _KILL_GRACE = 5.0  # seconds to wait for a killed shell to exit
 def make_bash_tool(
     root: str,
     *,
-    max_chars: int = 10_000,
+    max_chars: int | None = None,
     max_raw_bytes: int = 100 * 1024,
     default_timeout: float = 180,
     max_timeout: float = 300,
@@ -66,7 +67,8 @@ def make_bash_tool(
         Absolute path to the allowed root directory.  All commands and
         working-directory values are validated against this.
     max_chars :
-        Output character cap before middle-truncation kicks in.
+        Output character cap before middle-truncation kicks in (default: only the
+        agent's result cap).
     """
     root_path = Path(root).resolve()
     _patterns = [
@@ -166,7 +168,7 @@ def make_bash_tool(
         output = raw.decode("utf-8", errors="replace")
 
         # --- middle truncation ---
-        if truncated_wire or len(output) > max_chars:
+        if max_chars is not None and (truncated_wire or len(output) > max_chars):
             total = len(stdout)
             head_len = max_chars * 4 // 10
             tail_len = max_chars * 4 // 10
@@ -178,6 +180,11 @@ def make_bash_tool(
                 f"chars of {total} total chars shown. "
                 f"Simplify the command or write output to a file.]\n"
                 f"{tail}"
+            )
+        elif truncated_wire:
+            output += (
+                f"\n[Truncated: only the first {max_raw_bytes} of {len(stdout)} bytes kept. "
+                f"Simplify the command or write output to a file.]"
             )
 
         if timed_out:  # keep what it printed: often enough to see where it stuck

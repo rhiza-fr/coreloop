@@ -12,7 +12,7 @@ from ._shared import _fail, _make_tool_info, _resolve_safe_strict
 def make_grep_tool(
     root: str,
     *,
-    max_chars: int = 20_000,
+    max_chars: int | None = None,
     search_timeout: float = 30.0,
     extra_roots: Sequence[Path] = (),
 ) -> ToolInfo:
@@ -35,7 +35,8 @@ def make_grep_tool(
         Parameters
         ----------
         pattern :
-            Regular expression to search for (ripgrep syntax, case-sensitive).
+            Regular expression to search for (ripgrep syntax, case-sensitive; start it with
+            ``(?i)`` to ignore case).
         path :
             Directory or file to search in, relative to the root or absolute inside it.
         file_type :
@@ -94,7 +95,7 @@ def make_grep_tool(
             return _fail(f"Error: rg exited {proc.returncode}: {err}")
 
         output = stdout.decode("utf-8", errors="replace")
-        if len(output) > max_chars:
+        if max_chars is not None and len(output) > max_chars:
             total_chars = len(output)
             output = output[:max_chars]
             last_newline = output.rfind("\n")
@@ -103,4 +104,4 @@ def make_grep_tool(
             output += f"\n... (truncated: showing {max_chars} of {total_chars} chars)"
         return output
 
-    return _make_tool_info(grep)
+    return _make_tool_info(grep, truncate="end")

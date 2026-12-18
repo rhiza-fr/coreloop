@@ -23,8 +23,11 @@ from ._api_client import (
     stream_chat,
 )
 from ._cache import make_cache
+from ._result_cap import cap_text, result_limit
 from ._tool_execution import exec_tool
+from .compact import CompactionError, compact_limit, compacted_history, estimate_tokens, summarise
 from .events import (
+    Compacted,
     Event,
     JsonlTrace,
     LLMDelta,
@@ -80,6 +83,56 @@ def _resolve_tools(
     return {t.name: t for t in build_tools(tools, root)}
 
 
+async def delegate(
+    child: "Agent",
+    task: str,
+    ctx: RunContext,
+    *,
+    schema: type[BaseModel] | None = None,
+    max_depth: int = 3,
+    hooks: "Callable[[Agent], AgentHooks | Sequence[AgentHooks | None] | None] | None" = None,
+    prepare: "Callable[[str, Agent], list[Message]] | None" = None,
+) -> ToolResult:
+    """Run *child* on *task* as a subagent of the agent calling the tool (``ctx``).
+
+    What ``Agent.as_tool()`` tools do on each call, for tools that build their child
+    themselves: links *child* to the caller and its call, gives it the caller's trace
+    sink when it has none, sets ``hooks(caller)``, starts it on ``prepare(task,
+    caller)`` (default: the task alone), adds its usage to the caller's run, and
+    returns its answer. Past *max_depth* levels it returns an error result instead.
+    """
+    parent = ctx.agent
+    if parent.depth >= max_depth:
+        return ToolResult(
+            content=f"Error: subagent depth limit ({max_depth}) reached; do this task yourself.",
+            is_error=True,
+        )
+    if parent.stopped:  # e.g. a call that waited for a slot while the caller was stopped
+        return ToolResult(
+            content=f"Error: subagent not started: the caller was {parent.stop_reason}.",
+            is_error=True,
+        )
+    child._link(parent, ctx.call.id)
+    if child.trace is None:  # keep the subagent tree in the caller's trace
+        child.trace = parent.trace
+    if hooks is not None:
+        child.hooks = as_hooks(hooks(parent))
+    prompt: str | list[Message] = prepare(task, parent) if prepare is not None else task
+    try:
+        answer = await child.ask(prompt, schema=schema)
+    finally:  # also when the call times out, which cancels the child
+        end = child.last_run
+        if end is not None:
+            _add_usage(ctx.usage, end.usage)
+    failed = end is None or end.reason in ("error", "cancelled", "aborted", "context_full")
+    if isinstance(answer, BaseModel):
+        return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
+    if not answer and end is not None and end.reason != "done":
+        why = f"{end.reason}: {end.error}" if end.error else end.reason
+        answer = f"(no answer; the subagent's run ended with {why})"
+    return ToolResult(content=answer or "(no answer)", is_error=failed)
+
+
 @dataclass
 class Turn:
     """One LLM call plus the tool calls it triggered, as returned by ``Agent.step()``."""
@@ -133,6 +186,11 @@ class Agent:
         api_key: str | None = None,
         backend: Backend | None = None,
         llm_extra_body: dict[str, Any] | None = None,
+        context_window: int | None = None,
+        max_result_tokens: int | None = None,
+        auto_compact: bool = True,
+        compact_reserve: int | None = None,
+        compact_at: int | None = None,
         # Prompt, tools and hooks
         system: str | None = None,
         system_nonce: bool = False,
@@ -158,8 +216,22 @@ class Agent:
         self.llm_timeout = llm_timeout
         self.hooks = as_hooks(hooks)
         self.llm_extra_body = llm_extra_body
-        # Context window (tokens) the server reported for the current model (discover_context_window()).
-        self.served_context_window: int | None = None
+        # Configured context window (tokens): wins over what the server reports, for
+        # endpoints that do not say (hosted APIs).
+        self.context_window = context_window
+        # Context window (tokens) for the current model: context_window, else what the
+        # server reported (discover_context_window()).
+        self.served_context_window: int | None = context_window
+        # Tokens one tool result may add to the history; None: min(window // 8, 8192).
+        self.max_result_tokens = max_result_tokens
+        # Compaction (coreloop.compact): before an LLM call whose request would pass
+        # window - reserve (default clamp(window // 5, 1024, 16384)) or compact_at tokens.
+        self.auto_compact = auto_compact
+        self.compact_reserve = compact_reserve
+        self.compact_at = compact_at
+        # (prompt_tokens, messages sent) of the last LLM call that reported usage.
+        self._measured: tuple[int, int] | None = None
+        self._stop_error: str | None = None
         # Retries for requests that fail before streaming (429/5xx, connection errors).
         self.max_retries = max_retries
         self.backend = backend if backend is not None else OPENAI_BACKEND
@@ -371,13 +443,60 @@ class Agent:
         """Ask the server which context window it runs this model with.
 
         Sets and returns ``served_context_window`` (None when the server does not
-        say; llama.cpp and Ollama do). Never raises.
+        say; llama.cpp and Ollama do). A configured ``context_window`` is returned
+        without asking. Never raises.
         """
+        if self.context_window is not None:
+            self.served_context_window = self.context_window
+            return self.context_window
         n_ctx = await discover_context_window(
             self._base_url, api_key=self._api_key, model=self.model
         )
         self.served_context_window = n_ctx
         return n_ctx
+
+    def context_tokens(self) -> int:
+        """Estimated tokens of the next request: the last measured prompt plus the
+        messages added since (3 chars per token), else an estimate of all of it."""
+        if self._measured is not None and self._measured[1] <= len(self._messages):
+            tokens, n = self._measured
+            return tokens + estimate_tokens(self._messages[n:])
+        return estimate_tokens(self._messages, self._all_tools())
+
+    async def compact(self, focus: str | None = None) -> Compacted:
+        """Replace the history with a summary the model writes (see ``coreloop.compact``).
+
+        *focus* is added to the summary request. Returns the ``Compacted`` event (also
+        sent to the trace). Raises ``CompactionError`` when there is nothing to compact
+        or the model returns no summary; the history is then unchanged.
+        """
+        if not any(m.role != "system" for m in self._messages):
+            raise CompactionError("nothing to compact")
+        return await self._compact("manual", focus, None)
+
+    async def _compact(self, reason: str, focus: str | None, limit: int | None) -> Compacted:
+        before = self.context_tokens()
+        summary = await summarise(self, focus, self._run_usage)
+        new = compacted_history(self._messages, summary)
+        after = estimate_tokens(new, self._all_tools())
+        if limit is not None and after > limit:
+            raise CompactionError(
+                f"{after} tokens after compacting, over the limit of {limit}; the system "
+                "prompt, tool schemas and pinned messages take most of the window"
+            )
+        self._messages = new
+        self._measured = None
+        logger.info("Compacted %d tokens of history into %d (%s)", before, after, reason)
+        return self._emit(
+            Compacted(
+                run_id=self._run_id,
+                turn=self._turn_index,
+                reason=reason,
+                tokens_before=before,
+                tokens_after=after,
+                summary=summary,
+            )
+        )
 
     @property
     def run_id(self) -> str:
@@ -404,7 +523,14 @@ class Agent:
         self._run_id = uuid.uuid4().hex
         self._turn_index = 0
         self._run_usage = Usage()
-        self._messages = _as_messages(messages)
+        self._stop_error = None
+        old, self._messages = self._messages, _as_messages(messages)
+        if self._measured is not None:
+            n = self._measured[1]
+            if len(self._messages) < n or any(
+                a is not b for a, b in zip(old[:n], self._messages[:n], strict=False)
+            ):
+                self._measured = None  # a different history: the measurement no longer applies
 
         if self.system and not (self._messages and self._messages[0].role == "system"):
             self._messages.insert(0, Message(role="system", content=self.system))
@@ -468,6 +594,13 @@ class Agent:
         Same loop and hooks as ``run()``, plus ``ToolStart`` before tools run,
         turn boundaries, and a final ``RunEnd`` with the end reason and usage
         (also kept as ``last_run``). Events also go to ``trace`` if set.
+
+        Prepared assistant messages in *messages* (``meta["prepared"]``, tool calls
+        the harness wrote, such as a subagent's template) whose calls
+        have no results yet run first, in order, each followed by its results, with
+        the tool hooks, at turn 0 and with ``prepared=True`` on their
+        events; a failed call whose id is in ``meta["optional"]`` is dropped with its
+        result.
         """
         self.start(messages)
         self._end = None
@@ -485,6 +618,8 @@ class Agent:
         await _safe_hook(self.hooks, "on_before_agent", self)
         reason = "done"
         try:
+            async for ev in self._run_prepared():
+                yield ev
             while True:
                 if self._stop_event.is_set():
                     reason = self._stop_reason or "stopped"
@@ -596,6 +731,8 @@ class Agent:
         *,
         schema: type[BaseModel] | None = None,
         max_depth: int = 3,
+        hooks: "Callable[[Agent], AgentHooks | Sequence[AgentHooks | None] | None] | None" = None,
+        prepare: "Callable[[str, Agent], list[Message]] | None" = None,
     ) -> ToolInfo:
         """Expose this agent as a tool that runs a fresh copy of it per call.
 
@@ -606,29 +743,25 @@ class Agent:
         validated instance. Without its own trace sink, the child writes to the
         caller's. Calls deeper than *max_depth* levels return an error result
         instead of running. The caller's ``tool_timeout`` bounds the child.
+
+        *hooks(caller)* builds each child's hooks (hooks hold per-run state, so
+        they are not shared between calls); pass the caller's ``Permissions``
+        on here to apply its rules to the child. *prepare(task, caller)* returns
+        the messages the child starts with instead of the bare task, to give it
+        context (files, a template, part of the caller's history).
         """
         template = self
 
         async def run_subagent(task: str, ctx: RunContext) -> ToolResult:
-            parent = ctx.agent
-            if parent.depth >= max_depth:
-                return ToolResult(
-                    content=f"Error: subagent depth limit ({max_depth}) reached; "
-                    "do this task yourself.",
-                    is_error=True,
-                )
-            sub = template._spawn()
-            sub._link(parent, ctx.call.id)
-            if sub.trace is None:  # keep the subagent tree in the caller's trace
-                sub.trace = parent.trace
-            answer = await sub.ask(task, schema=schema)
-            end = sub.last_run
-            if end is not None:
-                _add_usage(ctx.usage, end.usage)
-            failed = end is None or end.reason in ("error", "cancelled", "aborted")
-            if isinstance(answer, BaseModel):
-                return ToolResult(content=answer.model_dump_json(), data=answer, is_error=failed)
-            return ToolResult(content=answer or "(no answer)", is_error=failed)
+            return await delegate(
+                template._spawn(),
+                task,
+                ctx,
+                schema=schema,
+                max_depth=max_depth,
+                hooks=hooks,
+                prepare=prepare,
+            )
 
         return ToolInfo(
             name=name,
@@ -703,7 +836,7 @@ class Agent:
             turn=self._turn_index,
             reason=reason,
             usage=self._run_usage.model_copy(),
-            error=error,
+            error=error if error is not None else self._stop_error,
         )
         return self._emit(self._end)
 
@@ -719,6 +852,11 @@ class Agent:
             "tool_timeout": self.tool_timeout,
             "llm_timeout": self.llm_timeout,
             "llm_extra_body": self.llm_extra_body,
+            "context_window": self.context_window,
+            "max_result_tokens": self.max_result_tokens,
+            "auto_compact": self.auto_compact,
+            "compact_reserve": self.compact_reserve,
+            "compact_at": self.compact_at,
             "cache_dir": None,
             "backend": self.backend,
             "system_nonce": self.system_nonce,
@@ -780,8 +918,16 @@ class Agent:
         self._turn_index += 1
         yield self._emit(TurnStart(run_id=self._run_id, turn=self._turn_index))
         await _safe_hook(self.hooks, "on_before_turn", self)
-        async for ev in self._stream_llm_response(usage):
-            yield ev
+        limit = compact_limit(self.served_context_window, self.compact_reserve, self.compact_at)
+        if self.auto_compact and limit is not None and self.context_tokens() > limit:
+            try:
+                yield await self._compact("auto", None, limit)
+            except CompactionError as exc:
+                self._stop_error = f"context full: {exc}"
+                self.stop("context_full")
+        if not self._stop_event.is_set():
+            async for ev in self._stream_llm_response(usage):
+                yield ev
         turn.assistant = self._accept_llm_result()
         if turn.assistant is not None and turn.assistant.tool_calls:
             logger.debug(
@@ -812,9 +958,48 @@ class Agent:
         self._messages.append(self._llm_last_chunk)
         return self._llm_last_chunk
 
-    async def _run_tools(self, calls: Sequence[ToolCall]) -> AsyncIterator[Event]:
+    async def _run_prepared(self) -> AsyncIterator[Event]:
+        """Run the calls of prepared assistant messages that have no results yet, in
+        order, putting each one's results right after it."""
+        i = 0
+        while i < len(self._messages):
+            msg = self._messages[i]
+            i += 1
+            if msg.role != "assistant" or not msg.tool_calls or not msg.meta.get("prepared"):
+                continue
+            if i < len(self._messages) and self._messages[i].role == "tool":
+                continue  # already answered
+            rest = self._messages[i:]
+            del self._messages[i:]
+            try:
+                async for ev in self._run_tools(msg.tool_calls, prepared=True):
+                    yield ev
+                self._drop_failed_optional(i - 1)
+            finally:
+                i = len(self._messages)
+                self._messages.extend(rest)
+
+    def _drop_failed_optional(self, at: int) -> None:
+        """Drop the failed optional calls (``meta["optional"]``) of the prepared message
+        at *at*, which ends the history, and their results."""
+        last = self._messages[at]
+        optional = set(last.meta.get("optional", ()))
+        results = self._messages[at + 1 :]
+        failed = {m.tool_call_id for m in results if m.is_error and m.tool_call_id in optional}
+        if not failed:
+            return
+        kept = [tc for tc in last.tool_calls or [] if tc.id not in failed]
+        head = (
+            [last.model_copy(update={"tool_calls": kept or None})] if kept or last.content else []
+        )
+        self._messages[at:] = head + [m for m in results if m.tool_call_id not in failed]
+
+    async def _run_tools(
+        self, calls: Sequence[ToolCall], *, prepared: bool = False
+    ) -> AsyncIterator[Event]:
+        turn = self._turn_index
         for tc in calls:
-            yield self._emit(ToolStart(run_id=self._run_id, turn=self._turn_index, call=tc))
+            yield self._emit(ToolStart(run_id=self._run_id, turn=turn, call=tc, prepared=prepared))
         tasks = [asyncio.ensure_future(exec_tool(tc, self)) for tc in calls]
         try:
             results = await asyncio.gather(*tasks)
@@ -833,11 +1018,17 @@ class Agent:
                 else:
                     self._messages.append(_tool_message(*outcome))
             raise
+        limit = result_limit(self.max_result_tokens, self.served_context_window)
         for tc, result, tool_duration in results:
             tool_msg = _tool_message(tc, result, tool_duration)
+            info = self._resolve_tool(tc.function.name)
+            capped = cap_text(tool_msg.content or "", limit, info.truncate if info else "middle")
+            if capped != tool_msg.content:
+                tool_msg.meta["full_output"] = tool_msg.content
+                tool_msg.content = capped
             self._messages.append(tool_msg)
             yield self._emit(
-                ToolEnd(run_id=self._run_id, turn=self._turn_index, call=tc, result=tool_msg)
+                ToolEnd(run_id=self._run_id, turn=turn, call=tc, result=tool_msg, prepared=prepared)
             )
 
     async def _stream_llm_response(self, usage: Usage | None) -> AsyncIterator[Event]:
@@ -851,6 +1042,7 @@ class Agent:
             )
             return
         view = await _safe_hook(self.hooks, "prepare_messages", self, list(self._messages))
+        sent = len(self._messages)
         try:
             async with asyncio.timeout(self.llm_timeout):
                 async for chunk in stream_chat(
@@ -876,6 +1068,8 @@ class Agent:
                         )
                     else:
                         if chunk.usage is not None:
+                            if chunk.usage.prompt_tokens:
+                                self._measured = (chunk.usage.prompt_tokens, sent)
                             self._run_usage.prompt_tokens += chunk.usage.prompt_tokens
                             self._run_usage.completion_tokens += chunk.usage.completion_tokens
                             self._run_usage.total_tokens += chunk.usage.total_tokens
