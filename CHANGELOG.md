@@ -41,6 +41,19 @@
   (`/tools add bash,edit`, `/tools remove grep`); Tab completes the names. `/new` now
   removes the tools skills added during the conversation and keeps the profile's and the
   ones you added with `/tools add`.
+- **Automatic compaction.** Before an LLM call that would outgrow the context window, the
+  history is replaced by a summary the model writes, and the run goes on. Loaded skills, a
+  subagent's context files and the current task are kept, and the replaced messages stay in
+  the saved session. It works in the REPL, `core -p`, subagents and the library
+  (`Agent.compact()`, the `Compacted` event). Profile keys: `auto_compact`,
+  `compact_reserve` and `compact_at`. A run that does not fit even then ends with reason
+  `"context_full"`.
+- **`context_window`** (profile key or `Agent` argument) gives the window of an endpoint that
+  does not report one, such as a hosted API.
+- **Subagents at a glance.** Each running subagent has one live row in the REPL (name, calls,
+  time, last call); its reply then shows with its stats, and Ctrl+O shows its calls.
+  `[config.ui.core] subagents = "calls"` prints every call instead. Runs of `read`, `grep`
+  and `ls` calls fold into one `explored` line.
 - **The model sees your skills.** A built-in `skill` tool (add `"skill"` to a profile's
   `tools`; the bundled default profile has it) lists the skills in its description; in the
   REPL loading one returns the text `/name` sends and adds the same tools after asking you,
@@ -81,6 +94,10 @@
 
 ### Changed
 
+- **Every tool result is capped in one place**, also those of MCP, plugin and subagent tools:
+  `max_result_tokens`, by default an eighth of the context window and at most 8192 tokens. A
+  cut result says so and asks the model for a narrower call; the full text stays in the
+  session. `bash`, `grep` and `python` have no `max_chars` default of their own any more.
 - **`/self` uses the file tools.** It lets `read`, `ls`, `grep`, `edit` and `write` reach
   the config file, `~/.coreloop/plugins/` and `~/.coreloop/skills/` (and coreloop's source,
   read-only), and every change there asks you. A config edit that is not valid TOML or
@@ -110,9 +127,9 @@
 
 - **A large web page no longer locks the session.** `web_fetch` returns at most a
   quarter of the served context window in chars by default (16 000 for 64k tokens; an
-  explicit `max_chars` still wins), and `/compact` retries with tool results cut to
-  2 000 chars when the history no longer fits the window, so it can recover a session
-  every request failed in. The large-result line gives the size in chars
+  explicit `max_chars` still wins), and `/compact` summarises a shortened transcript
+  when the history no longer fits the window, so it can recover a session every request
+  failed in. The large-result line gives the size in chars
   (`large result: 96,000 chars`) instead of a token guess that link-heavy pages beat
   threefold.
 - A `.env` file is read from the directory `core` runs in (or a parent). It was looked
