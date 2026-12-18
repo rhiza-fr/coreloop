@@ -360,11 +360,12 @@ and `CLAUDE.md` in `~/.claude`, so an agent can read Claude Code's skills but no
 them. `default_protected()` lists the defaults, to extend them.
 
 A `bash` call is also checked by the paths its command names: `~` and `$HOME`, absolute
-paths (on Windows also Git Bash's `/d/...`), and paths with a `..` part; a bare `/x/y`
-counts only if it or its parent directory exists, so regexes and URL paths do not. A deny
-rule matching any of them denies the call. A path outside the root asks, unless an `allow`
-rule with a path matches it (`allow=["bash"]` alone does not), so with no asker it is
-denied. Denials tell the model they are a boundary, not an error to work around.
+paths (on Windows also Git Bash's `/d/...`), and paths with a `..` part. A deny rule
+matching any of them denies the call, whether or not the path exists. A path outside the
+root asks (a bare `/x/y` only if it or its parent directory exists, so regexes and URL
+paths do not), unless an `allow` rule with a path matches it (`allow=["bash"]` alone does
+not), so with no asker it is denied. Denials tell the model they are a boundary, not an
+error to work around.
 
 Rules decide what to ask about; they are not a sandbox. `bash` and `python` can reach any
 file whatever their path argument says, and the command check misses `cd ..`, variables
