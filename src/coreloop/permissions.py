@@ -26,11 +26,11 @@ that starts with ``!`` is an exception to them (not to ``deny`` rules): by defau
 
 A ``bash`` call is also checked by the paths its command names: ``~`` and ``$HOME``,
 absolute paths (on Windows also Git Bash's ``/d/...``), and paths with a ``..`` part. A
-bare ``/x/y`` counts only if it or its parent directory exists, so a regex or URL path
-does not. Any such path a ``deny`` rule matches denies the call. A path outside the root
-asks, unless an ``allow`` rule with a path matches it (a bare ``allow = ["bash"]`` does
-not), so with no asker (``core -p``) it is denied. This catches the obvious cases only:
-``cd ..``, variables and ``python -c`` get past it.
+``deny`` rule matching any of them denies the call, whether or not the path exists. A path
+outside the root asks (a bare ``/x/y`` only if it or its parent directory exists, so a
+regex or URL path does not), unless an ``allow`` rule with a path matches it (a bare
+``allow = ["bash"]`` does not), so with no asker (``core -p``) it is denied. This catches
+the obvious cases only: ``cd ..``, variables and ``python -c`` get past it.
 
 To ask, the hook awaits ``asker(Request)``. The ``Decision`` allows the call once,
 allows it for the rest of the session (``always``: an exact ``allow`` rule is added, or
@@ -82,18 +82,19 @@ def default_protected() -> list[str]:
     return rules + [f"!{tool}:{p}" for tool in ("read", "ls", "grep") for p in readable]
 
 
-def command_paths(command: str, cwd: Path) -> list[Path]:
-    """The resolved paths a shell *command* names (see the module docstring)."""
+def command_paths(command: str, cwd: Path, *, missing: bool = False) -> list[Path]:
+    """The resolved paths a shell *command* names (see the module docstring). *missing*
+    keeps a bare ``/x/y`` when neither it nor its parent exists."""
     # Also read the words as the shell joins them, so ~/".ssh" and ~/.s\sh are ~/.ssh.
     unquoted = re.sub(r"['\"]", "", command)
     unescaped = re.sub(r"\\(.)", r"\1", unquoted)
     texts = (command, unquoted, unescaped)
     words = dict.fromkeys(word for text in texts for word in _WORD.findall(text))
-    paths = (_word_path(word, cwd) for word in words)
+    paths = (_word_path(word, cwd, missing) for word in words)
     return [p for p in paths if p is not None]
 
 
-def _word_path(word: str, cwd: Path) -> Path | None:
+def _word_path(word: str, cwd: Path, missing: bool) -> Path | None:
     word = re.sub(r"^\$\{?HOME\}?(?=/|$)", "~", word)
     if word == "~" or word.startswith("~/"):
         return Path(os.path.expanduser(word)).resolve()
@@ -109,6 +110,8 @@ def _word_path(word: str, cwd: Path) -> Path | None:
             path = Path(f"{mount[1]}:/{mount[2]}").resolve()
         else:
             path = Path(word).resolve()
+        if missing:
+            return path
         parent = path.parent
         return path if path.exists() or (parent.exists() and parent != parent.parent) else None
     if ".." in re.split(r"[\\/]", word):
@@ -233,10 +236,12 @@ class Permissions(AgentHooks):
         command = args.get("command")
         if mode == "deny" or tool != "bash" or not isinstance(command, str):
             return mode, path
-        for named in command_paths(command, path or root):
+        for named in command_paths(command, path or root, missing=True):
             rule = self._match(tool, named, root)
             if rule and rule.mode == "deny":
                 return "deny", named
+        for named in command_paths(command, path or root):
+            rule = self._match(tool, named, root)
             if named.is_relative_to(root) or (rule and rule.mode == "allow" and rule.rank):
                 continue
             mode, path = "ask", named

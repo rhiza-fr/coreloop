@@ -200,8 +200,6 @@ def test_the_protected_directories_themselves_are_denied(tmp_path: Path, home: P
 def test_claude_skills_and_agents_are_readable_but_not_writable(tmp_path: Path, home: Path):
     root = tmp_path / "project"
     skill = str(home / ".claude" / "skills" / "x" / "SKILL.md")
-    # on POSIX a bash path counts only if it or its parent exists
-    Path(skill).parent.mkdir(parents=True)
     perms = Permissions(allow=["*"])
     assert decide(perms, "read", root, path=skill) == "allow"
     assert (
@@ -263,6 +261,21 @@ def test_bash_paths_outside_the_root_ask(tmp_path: Path, home: Path):
     assert perms.decide("bash", {"command": f"cat {other}/x.py"}, root)[1] == other / "x.py"
     perms.add("allow", f"bash:{other}/*")
     assert decide(perms, "bash", root, command=f"cat {other}/x.py") == "allow"
+
+
+def test_deny_rules_match_bash_paths_that_do_not_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)  # on Windows /x is on the current drive
+    command = "mkdir -p /nowhere/a/b"
+    assert (
+        decide(Permissions(deny=["bash:/nowhere/*"]), "bash", tmp_path, command=command) == "deny"
+    )
+    assert (
+        decide(Permissions(protect=["*:/nowhere/*"]), "bash", tmp_path, command=command) == "deny"
+    )
+    # without a deny rule it may be a regex or a URL path, so it does not ask
+    assert decide(Permissions(), "bash", tmp_path, command=command) == "allow"
 
 
 def test_quoted_pieces_of_a_bash_word_are_one_path(tmp_path: Path, home: Path):

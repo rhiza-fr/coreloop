@@ -33,19 +33,19 @@ async def test_custom_dangerous_patterns_blocks_matching_command(sandbox):
 
 
 @pytest.mark.asyncio
-async def test_custom_dangerous_patterns_replaces_defaults(sandbox):
+async def test_custom_dangerous_patterns_replaces_defaults(sandbox, no_spawn):
     """Passing dangerous_patterns replaces (not extends) the default list."""
     bash = make_bash_tool(sandbox, dangerous_patterns=[r"\bdrop table\b"])
-    # rm -rf / is in the default list but not in our custom list -- must not be blocked
-    result = await bash.fn(command="rm -rf /etc")
+    # mkswap is in the default list but not in our custom list -- must not be blocked
+    result = await bash.fn(command="echo mkswap")
     assert not result.startswith("Error: command matches blocked pattern")
 
 
 @pytest.mark.asyncio
-async def test_empty_dangerous_patterns_blocks_nothing(sandbox):
+async def test_empty_dangerous_patterns_blocks_nothing(sandbox, no_spawn):
     """An empty dangerous_patterns list disables all blocking."""
     bash = make_bash_tool(sandbox, dangerous_patterns=[])
-    result = await bash.fn(command="rm -rf /")
+    result = await bash.fn(command="echo mkswap")
     assert not result.startswith("Error: command matches blocked pattern")
 
 
