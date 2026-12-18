@@ -7,9 +7,7 @@ Safety features built in:
   - Dangerous command patterns are blocked (rm -rf /, dd if=, mkfs, ...).
   - All commands run with root as the working directory by default; the
     workdir parameter is validated to stay inside root.
-  - Raw output is capped at 100 KB before decoding; long results are then
-    middle-truncated (head + tail kept) when they exceed the agent's
-    result cap. Pass max_chars=... to truncate earlier.
+  - Output is middle-truncated at 10 000 chars.
   - Commands time out after 180 s (max 300 s).
 
 To extend the blocked patterns, import DEFAULT_DANGEROUS_PATTERNS and append:

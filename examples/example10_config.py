@@ -31,7 +31,7 @@ fast_config = replace(
 # Derive a variant that adds file tools.
 file_config = replace(
     base_config, tools=["read", "ls", "grep"], root="."
-)  # replace() keeps every other field, e.g. the system prompt
+)  # non-tool inherits system prompt from base_config
 
 
 async def run(cfg: AgentConfig, prompt: str) -> None:

@@ -16,7 +16,7 @@ async def main(prompt: str) -> None:
     agent = Agent(
         model="qwen3.5:9b",
         tools=["ls", "read", "grep"],  # edit, bash, web_search, web_fetch also available
-        root=".",  # Required: scopes file tools to this directory
+        root=".",  # Required: sandboxes file tools to this directory
     )
 
     async for msg in agent.run([Message(role="user", content=prompt)]):
