@@ -37,6 +37,7 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 - `web_tools.py` (`[web]` extra), `mcp.py` (`[mcp]` extra): optional tool sources.
 - `toolset.py`: `build_tools()` is the one place names become `ToolInfo` (built-ins, then the profile's `[config.agents.*]` subagents, then `@tool`); also `default_system()`, `load_plugins()`.
 - `subagents.py`: `[config.agents.<name>]` tables as tools; each call builds a child (own profile, tools, system, context files, permissions: the caller's by default, its deny rules always) and runs it through `agent.delegate()`. `make_adhoc_subagent_tool()` is the built-in `subagent`: the model's call is the spec (tools a subset of the caller's, a profile name only, caller's permissions plus `deny`, `tool.subagent.max_parallel` per agent).
+- `templates.py`: parses and renders context templates (`## user` / `## assistant` sections, `- TOOL: ARGS` call lines, placeholders) for `[config.agents.*]` `template` keys and template skills. Values in a `bash` command are always shell-quoted.
 - `_tool_execution.py`: `exec_tool()` runs hooks, validates arguments, injects `RunContext`, applies the timeout; always returns a `ToolResult`.
 - `agent.py`: `Agent`, the loop. `events()` is `start()` plus `step()` until done; `run()` reduces events to messages. Also `fork`/`as_tool` subagents (`delegate()` links, hooks, prepares and runs one child), `stop`/`abort`, `from_config`/`from_profile`.
 - `events.py`: typed run events and `JsonlTrace`.
@@ -50,5 +51,5 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 Conventions:
 
 - Logger names are fixed strings (`coreloop.agent`, `coreloop.api`, `coreloop.tools`, `coreloop.hooks`, `coreloop.mcp`, `coreloop.profiles`), not `__name__`. The library adds no handlers.
-- Per-agent tools take name-priority over globally registered `@tool` functions.
+- An agent has only the tools it was given; when a name is resolved, built-ins win over globally registered `@tool` functions.
 - `cli/` needs the `[cli]` extra and has its own `src/coreloop/cli/CLAUDE.md`.

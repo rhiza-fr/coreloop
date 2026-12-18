@@ -7,7 +7,9 @@ Safety features built in:
   - Dangerous command patterns are blocked (rm -rf /, dd if=, mkfs, ...).
   - All commands run with root as the working directory by default; the
     workdir parameter is validated to stay inside root.
-  - Output is middle-truncated at 10 000 chars.
+  - Only the first 100 KB of output is kept. A result over the agent's
+    max_result_tokens is then cut in the middle; make_bash_tool(max_chars=...)
+    cuts it earlier.
   - Commands time out after 180 s (max 300 s).
 
 To extend the blocked patterns, import DEFAULT_DANGEROUS_PATTERNS and append:

@@ -22,6 +22,9 @@ Two ways to load a profile:
   2. resolve_profile("openai")             -- returns AgentConfig for inspection
      Agent.from_config(cfg)
 
+Only the first loads the profile's plugins, [config.tool.*] settings and
+[config.agents] subagents, and adds the default system prompt.
+
 run this with
 
 uv run examples/example11_profiles.py

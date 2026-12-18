@@ -42,7 +42,8 @@ while the agent works are queued.
 You can extend `core` with files in `~/.coreloop/`:
 
 - a **[profile](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md#profiles)** is a named set of model, endpoint and tools in the config file;
-- a **[skill](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md#skills)** is a Markdown file of instructions for a kind of task, run as `/name`;
+- a **[skill](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md#skills)** is a Markdown file of instructions for a kind of task, run as `/name`; it can also run commands first and hand the model their output;
+- a **[subagent](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#subagents)** is a table in the config file that gives the model a helper with its own model, tools and prompt, optionally with a **[template](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#templates)** that loads its context before it starts;
 - a **[plugin](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md#plugins-your-own-tools-and-commands)** is a Python module that adds tools and slash commands.
 
 Write them yourself, or have the model do it: type `/self` followed by what you want. It
@@ -93,13 +94,15 @@ The full API is in
   - [Drive the loop turn by turn](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#driving-the-loop-yourself) with `step()`: [step loop & approval gate](https://github.com/rhiza-fr/coreloop/blob/main/examples/example15_step_loop.py)
   - Inject or replace responses and tool results from hooks: [intercept & replace](https://github.com/rhiza-fr/coreloop/blob/main/examples/example09_intrusive_hooks.py)
   - Deny tool calls by policy: [tool policy & fail-closed hooks](https://github.com/rhiza-fr/coreloop/blob/main/examples/example22_policy.py)
+  - Ask before risky calls with [permission rules](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#permissions)
 - **Extensibility**
   - [Custom tools with `@tool`](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#custom-tools), async or sync: [custom tools](https://github.com/rhiza-fr/coreloop/blob/main/examples/example05_customtools.py), [run context & structured results](https://github.com/rhiza-fr/coreloop/blob/main/examples/example17_tool_context.py)
-  - [Agents as tools](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#subagents), or [subagents declared in the config](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#subagents): [subagents](https://github.com/rhiza-fr/coreloop/blob/main/examples/example12_subagents.py)
+  - [Agents as tools](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#subagents), or [subagents declared in the config](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#subagents): [subagents](https://github.com/rhiza-fr/coreloop/blob/main/examples/example12_subagents.py), [a subagent that starts from a template](https://github.com/rhiza-fr/coreloop/blob/main/examples/example25_templates.py)
   - [Code mode](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#code-mode): [code mode](https://github.com/rhiza-fr/coreloop/blob/main/examples/example20_code_mode.py), [driving subagents](https://github.com/rhiza-fr/coreloop/blob/main/examples/example21_orchestrator.py)
   - [CLI plugins](https://github.com/rhiza-fr/coreloop/blob/main/docs/cli.md#plugins-your-own-tools-and-commands): [tool + slash command](https://github.com/rhiza-fr/coreloop/blob/main/examples/example23_cli_plugin.py)
   - [MCP servers](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#mcp-servers): [MCP client](https://github.com/rhiza-fr/coreloop/blob/main/examples/example24_mcp.py)
 - **Context and memory**
+  - [Compact the history automatically](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#compaction) near the context window
   - Shape what the LLM sees with the `prepare_messages` hook, and [save and resume history](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#saving-history): [memory & persistence](https://github.com/rhiza-fr/coreloop/blob/main/examples/example19_memory.py)
   - [Attach images](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md#images): [images](https://github.com/rhiza-fr/coreloop/blob/main/examples/example18_images.py)
 
@@ -109,9 +112,9 @@ The full API is in
   building your own CLI.
 - [docs/library.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/library.md): `Agent`, custom tools, hooks, events and tracing,
   subagents, structured output, messages, profiles, logging, caching, retries.
-- [docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md): built-in tools and their safety limits, code mode, MCP
-  servers.
-- [examples/](https://github.com/rhiza-fr/coreloop/tree/main/examples): 24 runnable scripts, from a minimal agent to an MCP client.
+- [docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md): built-in tools and their safety limits, code mode, subagents
+  and templates, MCP servers.
+- [examples/](https://github.com/rhiza-fr/coreloop/tree/main/examples): 25 runnable scripts, from a minimal agent to a subagent with a template.
 - [llms.txt](https://github.com/rhiza-fr/coreloop/blob/main/llms.txt): a compact API summary for coding agents.
 - [CHANGELOG.md](https://github.com/rhiza-fr/coreloop/blob/main/CHANGELOG.md)
 
@@ -119,7 +122,8 @@ The full API is in
 
 `bash` and `python` run with your user privileges and are not sandboxes — see the
 warning in [docs/tools.md](https://github.com/rhiza-fr/coreloop/blob/main/docs/tools.md#built-in-tools).
-The other file tools are scoped to `root`.
+The other file tools are scoped to `root`. `[config.permissions]` makes `core` ask before the tools
+you list, or refuse them.
 
 ## Install extras
 

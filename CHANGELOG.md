@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Bash path checks.** `Permissions` now also checks the paths a `bash` command names
+- **Bash path checks.** `Permissions` (below) also checks the paths a `bash` command names
   (`~`, `$HOME`, absolute paths, Git Bash `/d/...`, `..`). Deny rules apply to them, and a
   path outside the root asks unless an `allow` rule with a path covers it, so `core -p`
   declines it. New `protect` rules, deny rules for every tool, cover `~/.ssh`, `~/.claude`
@@ -19,8 +19,8 @@
   and its deny rules always. A profile adds subagents of its own, or changes shared ones,
   under `[profiles.<name>.config.agents]`. The built-in `subagent` tool lets the model
   design a one-off child in the call, limited to its own tools and the config's profiles,
-  at most `[config.tool.subagent] max_parallel` (4) at once. `core` shows a subagent's
-  work indented under the call, and its permission cards name it; under `/self` a changed
+  at most `[config.tool.subagent] max_parallel` (4) at once. Its permission cards
+  name it; under `/self` a changed
   table takes effect at once. See docs/tools.md#subagents.
 - **Subagent templates.** `template` in a `[config.agents.<name>]` table is the
   subagent's starting history, inline or in a Markdown file: `## user` and
@@ -29,8 +29,8 @@
   context instead of spending turns fetching it. The calls run through the child's hooks
   and show in traces as `prepared`. TOML frontmatter gives the tool named arguments
   (strings or string arrays, optionally optional) instead of one `task`; `{{name}}`
-  fills them, quoted as one shell argument in a `bash` command (a placeholder inside
-  quotes is an error), and `each = true` makes one call per item. In the library, prepared
+  fills them, and `{{env:VAR}}` and `{{coreloop:name}}` work too. In a `bash` command each value
+  is quoted as one shell argument (a placeholder inside quotes is an error), and `each = true` makes one call per item. In the library, prepared
   assistant messages (`meta["prepared"]`) can sit anywhere in a starting history.
 - **Template skills.** A skill with `## assistant` call lines runs them when you type its
   `/command`: the model gets the skill, the calls' results and the next `## user`
@@ -45,7 +45,8 @@
   history is replaced by a summary the model writes, and the run goes on. Loaded skills, a
   subagent's context files and the current task are kept, and the replaced messages stay in
   the saved session. It works in the REPL, `core -p`, subagents and the library
-  (`Agent.compact()`, the `Compacted` event). Profile keys: `auto_compact`,
+  (`Agent.compact()`, the `Compacted` event); in the library, set `context_window` or
+  `compact_at`, or call `discover_context_window()`, to turn it on. Profile keys: `auto_compact`,
   `compact_reserve` and `compact_at`. A run that does not fit even then ends with reason
   `"context_full"`.
 - **`context_window`** (profile key or `Agent` argument) gives the window of an endpoint that
@@ -84,6 +85,10 @@
   (`+3.2k ctx`); a tool result of a tenth of the window or more is flagged; from 80% the
   footer's context turns amber and adds `/compact`; the footer names the session (or says
   `not saved`).
+- **`web_fetch` pages** through long pages with `offset` and `limit`.
+- **Drag to copy.** In full screen, dragging over the conversation selects text and copies it.
+- **Library:** `ToolInfo.timeout` overrides the agent's `tool_timeout` for one tool, and
+  `ToolInfo.truncate` chooses which part of a long result is kept.
 - **Library:** `complete(tools=...)` describes tools to the model without running them, so a
   request built from `agent.messages` can reuse the server's prompt cache.
 - **Library, for subagent plugins:** every event carries `depth` (0 for the top agent), so
@@ -94,6 +99,18 @@
 
 ### Changed
 
+- **`core` now always applies permission rules (may break `-p` scripts).** Even without a
+  `[config.permissions]` table, every tool is denied `~/.ssh`, `~/.claude` (except its skills,
+  agents, commands, output styles and `CLAUDE.md`) and coreloop's sessions, and a `bash` command
+  that names a path outside the root needs a yes, which `-p` cannot give. Allow paths with
+  `[config.permissions] allow = ["bash:D:/tmp/*"]`, and drop the denies with `protect = []`.
+- **Existing config files keep their old values.** `core` copied the bundled config on first
+  run, so a config from 0.5 still has `max_chars` limits for `bash` and `grep`, reads 100 lines at
+  a time, and has no `skill` tool. Remove those `max_chars` lines, set
+  `[config.tool.read] max_lines = 200` and add `"skill"` to `tools` to get the new defaults.
+- **`read` returns up to 200 lines per call** (was 100).
+- **The default system prompt** gives the date and operating system, and names `CLAUDE.md` and
+  `AGENTS.md` only when they exist.
 - **Every tool result is capped in one place**, also those of MCP, plugin and subagent tools:
   `max_result_tokens`, by default an eighth of the context window and at most 8192 tokens. A
   cut result says so and asks the model for a narrower call; the full text stays in the
@@ -109,7 +126,7 @@
 - **Questions from `core` appear in a card** above the editor with their choices; a card
   can also take a typed reply (Tab). Questions asked at the same time are shown one by one.
 - **The config moved to `~/.coreloop/config.toml`**, next to sessions, plugins and skills,
-  so `CORELOOP_HOME` moves all of coreloop's files. An existing `~/.coreloop.toml` is still
+  so `CORELOOP_HOME` moves all of them (the response cache and MCP logs stay in `~/.cache`). An existing `~/.coreloop.toml` is still
   used until `~/.coreloop/config.toml` exists; move it when you no longer run an older `core`.
   `core` says so on each run while it reads the old file, and names the file it creates on
   first run.
@@ -129,9 +146,13 @@
   quarter of the served context window in chars by default (16 000 for 64k tokens; an
   explicit `max_chars` still wins), and `/compact` summarises a shortened transcript
   when the history no longer fits the window, so it can recover a session every request
-  failed in. The large-result line gives the size in chars
-  (`large result: 96,000 chars`) instead of a token guess that link-heavy pages beat
-  threefold.
+  failed in.
+- **`[config.tool.bash] dangerous_patterns`** was documented but ignored; it now replaces the
+  built-in block list.
+- **Project skills** in `.coreloop/skills/` are found in the current directory without `--root`.
+- **`core config edit`** creates the config file when there is none, like the other commands.
+- **Redirected output on Windows is UTF-8**, so `core -p` no longer fails on characters the
+  console code page lacks.
 - A `.env` file is read from the directory `core` runs in (or a parent). It was looked
   for next to the installed package, so only a source checkout found one. Since it may
   come with a cloned repo, it cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`,

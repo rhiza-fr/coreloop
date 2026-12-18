@@ -1,7 +1,12 @@
 # Design: auto-compaction
 
 Status: implemented 2026-12-17 (`compact.py`). Settings are profile keys (`auto_compact`,
-`compact_reserve`, `compact_at`) rather than `[config.compact]`; no separate summary `profile`. Sources: `D:/ai/harness_research/SUMMARY.md` (gaps 1, 2, 6),
+`compact_reserve`, `compact_at`) rather than `[config.compact]`. This is the design as first written; where it differs, the code
+and [library.md](library.md#compaction) are right. Not built: an `AutoCompact` hook (it is part of
+`Agent._turn()`, set by `Agent` arguments), a separate summary `profile`, a token cap on the
+summary request (the prompt asks for a length), a log warning for an unknown window, and a
+compaction marker in the session file (the old messages are in the summary message's
+`meta["compacted"]`). `max_tokens` below became `compact_at`. Sources: `D:/ai/harness_research/SUMMARY.md` (gaps 1, 2, 6),
 `cross-cutting.md` section 3.
 
 ## Goal

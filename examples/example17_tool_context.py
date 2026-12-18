@@ -6,7 +6,8 @@ and changing the tool set between turns.
 - Returning ToolResult(content, data, is_error) gives the LLM text and your
   code structured data; both land on the tool Message and the ToolEnd event.
 - A plain def runs in a worker thread so it does not block the loop.
-- @tool(parallel_safe=False) runs that tool's calls one at a time.
+- @tool(parallel_safe=False) keeps a call from overlapping the agent's other
+  unsafe calls.
 - agent.tools is a dict: change it in on_before_turn to vary what is offered.
 
 run this with

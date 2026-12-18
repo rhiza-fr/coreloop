@@ -11,9 +11,8 @@ They also require a running SearXNG instance for search. Set its URL via:
 
 or pass it directly to make_web_tools(). web_fetch works without SearXNG.
 
-Unlike file tools (passed as strings like "read"), web tools are constructed
-with make_web_tools() and passed as ToolInfo objects. This lets you configure
-the SearXNG URL at construction time rather than globally.
+The names "web_search" and "web_fetch" work in tools= like "read" does. Building
+them with make_web_tools() lets you set the SearXNG URL and max_chars in code.
 
 run this with
 
@@ -33,7 +32,7 @@ async def main() -> None:
         "SEARXNG_URL", "http://search.lan"
     )  # Common LAN hostname for SearXNG
     # Returns ToolInfo objects, not strings. max_chars keeps fetched pages within a
-    # small model's context window (the default is 100 000 chars).
+    # small model's context window (the default is 100 000 chars, less when the window is known).
     tools = make_web_tools(searxng_url=searxng_url, max_chars=8000)
 
     agent = Agent(

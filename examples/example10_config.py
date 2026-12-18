@@ -1,7 +1,7 @@
 """Example showing AgentConfig -- portable, serialisable agent configuration.
 
 AgentConfig is a plain dataclass that bundles all Agent constructor parameters
-except hooks (which are stateful runtime objects). Use it to:
+except hooks and backend (which are runtime objects). Use it to:
 
   - Derive variants with dataclasses.replace()
   - Build configs programmatically and pass them around
@@ -31,7 +31,7 @@ fast_config = replace(
 # Derive a variant that adds file tools.
 file_config = replace(
     base_config, tools=["read", "ls", "grep"], root="."
-)  # non-tool inherits system prompt from base_config
+)  # replace() keeps every other field, such as the system prompt
 
 
 async def run(cfg: AgentConfig, prompt: str) -> None:

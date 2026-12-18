@@ -3,7 +3,7 @@
 > A small async agent loop for any OpenAI-compatible API (Ollama by default). Python library `coreloop` and terminal agent `core`. The system prompt is small and editable: `core`'s default coding prompt is about 300 tokens. Python 3.12+.
 
 - Install: `pip install coreloop` (library); extras `coreloop[cli]` (the `core` CLI), `coreloop[web]` (web_search, web_fetch via SearXNG), `coreloop[mcp]` (MCP servers as tools), `coreloop[all]` (all three).
-- Default endpoint: `http://localhost:11434/v1`, model required (e.g. `qwen3.5:9b`). `core`'s shipped default profile enables `read`, `ls`, `grep`.
+- Default endpoint: `http://localhost:11434/v1`, model required (e.g. `qwen3.5:9b`). `core`'s shipped default profile enables `read`, `ls`, `grep`, `skill`.
 - An agent has exactly the tools you pass; nothing is included implicitly.
 - `bash` and `python` (code mode) are not sandboxes.
 
@@ -29,7 +29,7 @@ core --resume 1                                          # continue the newest s
 core update                                              # upgrade via uv tool / pipx / pip
 ```
 
-REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/recap` (goal, done, open question, next step; shown by itself after runs with tools on a local endpoint unless `[config.ui.core] auto_recap = false`, Tab takes the suggestion; also after `/resume`), `/context` (what fills the context, and the largest messages), `/copy`, `/self` (the model edits coreloop's config, plugins and skills with the file tools, each change approved; invalid TOML or a literal key is undone). `@path` attaches a file (`@"a b.txt"` for spaces; the REPL lists each with its token cost, and says why a file mention was not attached), `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` (frontmatter `name`, `description`, `tools`) become `/name` commands, and the built-in `skill` tool (enable it in `tools`; in the bundled default profile) lets the model load them too (in the REPL: same text; adding the skill's tools always asks). The header lists `tools=`, `agents=` and `skills=` apart; `/tools`, `/agents` and `/skills` show each with where it is defined. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
+REPL: `/` menu with live state, `/model` (completes from the endpoint's `GET /models`), `/profile`, `/think`, `/resume`, `/rename` (sessions are saved after each run; `[config.ui.core] autosave = false` saves only named or resumed ones), `/retry`, `/compact`, `/recap` (goal, done, open question, next step; shown by itself after runs with tools on a local endpoint unless `[config.ui.core] auto_recap = false`, Tab takes the suggestion; also after `/resume`), `/context` (what fills the context, and the largest messages), `/copy`, `/self` (the model edits coreloop's config, plugins and skills with the file tools, each change approved; invalid TOML or a literal key is undone). `@path` attaches a file (`@"a b.txt"` for spaces; the REPL lists each with its token cost, and says why a file mention was not attached), `!cmd` runs a shell command (`!!cmd` keeps it out of context), Esc interrupts, Shift+Tab cycles reasoning effort. Skills: `~/.coreloop/skills/<name>/SKILL.md` or `.coreloop/skills/` in the project (`--root`, else the current directory; frontmatter `name`, `description`, `tools`) become `/name` commands, and the built-in `skill` tool (enable it in `tools`; in the bundled default profile) lets the model load them too (in the REPL: same text; adding the skill's tools always asks). The header lists `tools=`, `agents=` and `skills=` apart; `/tools`, `/agents` and `/skills` show each with where it is defined. A plugin command may return `coreloop.cli.Prompt("...")` to send text to the model.
 
 ## Calling `core` from an LLM or script
 
@@ -41,7 +41,7 @@ core -p "Now write a test for it" --session-id bug1 --profile work --tools read,
 git diff | core -p - --session-id bug1 --profile work    # prompt from stdin: long or multi-line text
 ```
 
-- `--session-id NAME` continues the session, or starts it if new, so every call can be the same. `--resume NAME` fails if it does not exist. Use one or the other. A name has letters, digits, spaces and `. _ -`, and is not only digits.
+- `--session-id NAME` continues the session, or starts it if new, so every call can be the same. `--resume NAME` fails if it does not exist. Use one or the other. A name has letters, digits, spaces and `. _ -`, starts with a letter, digit or `_`, and is not only digits.
 - Only the conversation is saved (`~/.coreloop/sessions/NAME.jsonl`): pass `--profile`, `--tools` and `--root` on every call. Without `--session-id` or `--resume`, `-p` saves nothing.
 - stdout is only the final answer; session notes, warnings and errors go to stderr. `--json` prints this turn's messages, tool calls and results included, as JSONL instead.
 - Exit code 1: an error, or no final answer. The turn is still saved, so after `--max-turns N` runs out, send `-p "continue"` to the same session.
@@ -89,7 +89,7 @@ history = agent.messages   # pass history + [new Message] to run() to continue
 Agent(
     model, *,
     base_url="http://localhost:11434/v1", api_key=None, backend=None, llm_extra_body=None,
-    context_window=None,  # tokens; skips discovery (hosted APIs do not report it)
+    context_window=None,  # tokens; without it or compact_at, auto-compaction is off until `await agent.discover_context_window()`
     max_result_tokens=None,  # cap per tool result (any tool); default min(window // 8, 8192); full text in meta["full_output"]
     auto_compact=True, compact_reserve=None, compact_at=None,  # compaction, see below
     system=None, system_nonce=False,
@@ -103,20 +103,38 @@ Agent(
 ```
 
 - `run(messages)`: async generator of `Message`; `partial=True` for streaming chunks.
-- `ask(prompt, schema=None)`: final text, or a validated pydantic instance (one extra constrained call).
-- `events(messages)`: same loop as typed events `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `RunEnd`; each carries `run_id`, `turn`, `depth` (0 = top agent).
-- `last_run`: final `RunEnd` (`reason`: `done`, `max_turns`, `stopped` or any `stop()` reason, `aborted`, `cancelled`, `error`; `usage`; `error`). `run_usage`: live usage.
+- `ask(prompt, schema=None, usage=None)`: final text, or a validated pydantic instance (one extra constrained call).
+- `events(messages)`: same loop as typed events `RunStart`, `TurnStart`, `LLMDelta`, `LLMEnd`, `ToolStart`, `ToolEnd`, `TurnEnd`, `Compacted`, `RunEnd`; each carries `run_id`, `turn`, `depth` (0 = top agent).
+- `last_run`: final `RunEnd` (`reason`: `done`, `max_turns`, `stopped` or any `stop()` reason, `aborted`, `cancelled`, `context_full`, `error`; `usage`; `error`). `run_usage`: live usage.
 - `stop(reason)`: finish the turn, then exit. `abort()`: cancel now (`on_after_agent` not called). `reset()`: clear history.
 - Drive it yourself: `start(messages)`, then `turn = await step()` until `turn.done`; or `call_llm()` then `exec_tools(msg.tool_calls)`; `append(*messages)` between steps.
 - `tools`: mutable `dict[str, ToolInfo]`; `add_tools(*names_or_toolinfos)`.
 - `system`: settable; replaces the system message in stored history.
 - `fork(**overrides)`: child with same settings (not hooks or history). `as_tool(name, description, schema=None, max_depth=3, hooks=None, prepare=None)`: agent as a tool; each call runs a fresh fork; usage rolls up, stop/abort propagate, trace shared; `hooks(caller)` builds the child's hooks (none by default: pass `Permissions.of(caller)` on), `prepare(task, caller)` returns its starting messages. `coreloop.agent.delegate(child, task, ctx, ...)` runs a child you built yourself. `ToolInfo.timeout` overrides `tool_timeout` per tool.
-- Subagents in config: `[config.agents.<name>]` with `description` (required), `profile`, `tools`, `system`, `context` (files), `template` (the starting history: a string with a line break is the template, else a Markdown file relative to the config's directory; TOML frontmatter `system` and `params` (named tool arguments instead of `task`: `name = "description"` or `name = {description, type = "string"|"array", optional}`), `## user` / `## assistant` sections, `- TOOL: {args}` or `- TOOL: bare string` call lines in assistant sections that the harness runs before the first turn through the child's hooks (`optional = true` drops a failed call, `each = true` one call per item of an array parameter, a bash `command` gets values shell-quoted, events carry `prepared=True`), `{{name}}`, `{{env:VAR}}`, `{{coreloop:name}}`; excludes `context`; parser in `coreloop.templates`), `permissions` (default: the caller's; the caller's deny rules always apply), `max_turns`, `timeout`; naming it in `tools` adds a tool `<name>(task)`. `[profiles.<p>.config.agents.<name>]` adds a subagent to one profile or merges key by key over the shared table. `build_tools(names, root, profile)` resolves them; `coreloop.subagents.make_subagent_tool(name, spec, profile)` and `make_adhoc_subagent_tool(settings)` build them directly. Built-in `subagent(name, task, tools, system, profile, deny)`: a one-off child; `tools` only from the caller's, `profile` only a config profile name, the caller's permissions plus `deny`, at most `[config.tool.subagent] max_parallel` (4) at once, each for `[config.tool.subagent] timeout` seconds (default: the caller's `tool_timeout`) counted from when it gets a slot. Under `/self` a changed `[config.agents]` table reloads its tool.
-- `Agent.from_config(cfg, hooks=)`, `Agent.from_profile(name, tools=, hooks=, **overrides)` (what `core` builds).
+- Subagents in config: `[config.agents.<name>]` with `description` (required), `profile`, `tools`, `system`, `context` (files), `template` (the starting history: a string with a line break is the template, else a Markdown file relative to the config's directory; TOML frontmatter `system` and `params` (named tool arguments instead of `task`: `name = "description"` or `name = {description, type = "string"|"array", optional}`), `## user` / `## assistant` sections, `- TOOL: {args}` or `- TOOL: bare string` call lines in assistant sections that the harness runs before the first turn through the child's hooks (`optional = true` drops a failed call, `each = true` one call per item of an array parameter, every placeholder in a bash `command` is shell-quoted, so write it outside quotes; events carry `prepared=True`), `{{name}}`, `{{env:VAR}}`, `{{coreloop:name}}`; excludes `context`; parser in `coreloop.templates`), `permissions` (default: the caller's; the caller's deny rules always apply), `max_turns`, `timeout`; naming it in `tools` adds a tool `<name>(task)`. `[profiles.<p>.config.agents.<name>]` adds a subagent to one profile or merges key by key over the shared table. `build_tools(names, root, profile)` resolves them; `coreloop.subagents.make_subagent_tool(name, spec, profile)` and `make_adhoc_subagent_tool(settings)` build them directly. Built-in `subagent(name, task, tools, system, profile, deny)`: a one-off child; `tools` only from the caller's, `profile` only a config profile name, the caller's permissions plus `deny`, at most `[config.tool.subagent] max_parallel` (4) at once, each for `[config.tool.subagent] timeout` seconds (default: the caller's `tool_timeout`) counted from when it gets a slot. Under `/self` a changed `[config.agents]` table reloads its tool.
+- Example template file, named by `template = "review.md"` in `[config.agents.review]` with `tools = ["bash"]`; the model calls `review(criteria="...")`:
+
+```markdown
+---
+[params]
+criteria = "What the change must do"
+---
+Review the uncommitted change against: {{criteria}}
+
+## assistant
+
+- bash: git diff
+
+## user
+
+The diff is above. Give your verdict.
+```
+
+- `Agent.from_config(cfg, hooks=)`, `Agent.from_profile(name, tools=, hooks=, **overrides)`: the agent `core` builds, without its `Permissions` hook, turn limit and MCP servers; `from_config` also skips plugins, `[config]` tool settings and the default system prompt.
 
 ## Built-in tools
 
-`read`, `ls`, `edit` (exact unique replacement), `write` (whole file, atomic), `grep` (ripgrep), `bash` (Git Bash on Windows; blocklist is a speed bump, not a sandbox), `python` (code mode: one script where the agent's other tools are functions; only printed output returns; not a sandbox), `ask_user` (asks the user, up to 9 options; `make_ask_tool(asker)`, the REPL shows a card; without an asker the model is told to decide), `web_search` (SearXNG), `web_fetch` (markdown; `offset`/`limit` page through long pages). Constructors: `make_tools(root, read_roots=, write_roots=)` (extra places by absolute path; read roots for read/ls/grep only; also `build_tools(..., read_roots=, write_roots=)`), `make_bash_tool(root, dangerous_patterns=)`, `make_web_tools(max_chars=)`, `make_code_tool(tools=)`.
+`read`, `ls`, `edit` (exact unique replacement), `write` (whole file, atomic), `grep` (ripgrep), `bash` (Git Bash on Windows; blocklist is a speed bump, not a sandbox), `python` (code mode: one script where the agent's other tools are functions; only printed output returns; not a sandbox), `ask_user` (asks the user, up to 9 options; `make_ask_tool(asker)`, the REPL shows a card; without an asker the model is told to decide), `web_search` (SearXNG), `web_fetch` (markdown; `offset`/`limit` page through long pages), `skill` (loads a skill by name), `subagent` (a one-off child the model designs). Constructors: `make_tools(root, read_roots=, write_roots=)` (extra places by absolute path; read roots for read/ls/grep only; also `build_tools(..., read_roots=, write_roots=)`), `make_bash_tool(root, dangerous_patterns=)`, `make_web_tools(max_chars=)`, `make_code_tool(tools=)`.
 
 ## Custom tools
 
@@ -187,10 +205,10 @@ In `core`: `[config.mcp.servers.<name>]` with `command`/`args`/`env`/`cwd` (stdi
 
 ## Other
 
-- Profiles: `~/.coreloop/config.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` reads the environment (and a `.env` in the current directory or a parent, which cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables); `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
+- Profiles: `~/.coreloop/config.toml` (or `$CORELOOP_CONFIG`); `[profiles.default]` is the base, `[profiles.<name>]` overrides it; `{{VAR}}` in a top-level string reads the environment (and a `.env` in the current directory or a parent, which cannot set `CORELOOP_*`, `HERDR_*`, `PYTHON*`, `EDITOR`, `VISUAL`, proxy or CA-bundle variables); `[config]` holds tool and UI settings (`get_config("tool.read.max_lines", load_profile(name))`). `resolve_profile(name)` returns an `AgentConfig`.
 - `AgentConfig`: dataclass of the constructor fields except hooks and backend; `dataclasses.replace(cfg, model=...)`.
 - `await agent.discover_context_window()`: sets `agent.served_context_window` from llama.cpp `/props` or Ollama `/api/show` (None if the server does not say); a configured `context_window` wins without asking.
-- Compaction (`coreloop.compact`): before each LLM call, when `agent.context_tokens()` (last measured `prompt_tokens` plus 3 chars/token since) passes `window - reserve` (default `clamp(window // 5, 1024, 16384)`) or `compact_at`, the history becomes `[system, pinned (meta["pinned"], loaded skills, the <skill> block of meta["skill"] messages), summary user message (headings Goal/Constraints/Progress/Key Decisions/Files/Next Steps, edited files, mid-run the task)]` (+ an ack between prompts); old messages in the summary's `meta["compacted"]`. Summary request = history + prompt with tools (cache reuse), else a degraded text transcript. Emits `Compacted(reason, tokens_before, tokens_after, summary)`; failure ends the run with reason `"context_full"`. `await agent.compact(focus)` does it now (raises `CompactionError`).
+- Compaction (`coreloop.compact`): off unless the window is known (`context_window` or `discover_context_window()`) or `compact_at` is set. Before each turn, when `agent.context_tokens()` (last measured `prompt_tokens` plus 3 chars/token since) passes `window - reserve` (default `clamp(window // 5, 1024, 16384)`) or `compact_at`, the history becomes `[system, pinned (meta["pinned"], loaded skills, the <skill> block of meta["skill"] messages), summary user message (headings Goal/Constraints/Progress/Key Decisions/Files/Next Steps, edited files, mid-run the task)]` (+ an ack between prompts); old messages in the summary's `meta["compacted"]`. Summary request = history + prompt with tools (cache reuse), else a degraded text transcript. Emits `Compacted(reason, tokens_before, tokens_after, summary)`; failure ends the run with reason `"context_full"`. `await agent.compact(focus)` does it now (raises `CompactionError`).
 - `Message`: `role`, `content`, `attachments` (`ImagePart.from_path/from_url`), `tool_calls`, `tool_call_id`, `name`, `reasoning` (not sent back), `partial`, `usage`, `model`, `duration`, `meta` (never sent), `is_error`/`data` (tool messages, never sent).
 - `save_messages(messages, path)` / `load_messages(path)`: JSONL history. `read_trace(path)`: load a trace.
 - Loggers: `coreloop.agent`, `coreloop.api`, `coreloop.tools`, `coreloop.hooks`, `coreloop.mcp`, `coreloop.profiles`; no handlers added.

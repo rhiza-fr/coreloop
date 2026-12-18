@@ -25,12 +25,13 @@ async def get_current_time() -> str:
 
 @tool  # Registers calculate() globally -- visible to all Agent instances via tools=["calculate"]
 async def calculate(expression: str) -> str:
-    """Evaluate a safe mathematical expression and return the result.
+    """Evaluate a mathematical expression and return the result.
 
     Supports standard arithmetic and math module functions (sqrt, sin, cos, ...).
     """
     try:
-        # Restricted eval: no builtins ({"__builtins__": {}}), only math functions
+        # Only math names are offered, but eval is not a sandbox: do not copy this for
+        # input you do not trust.
         result = eval(expression, {"__builtins__": {}}, vars(math))  # nosec B307
         return str(result)
     except Exception as e:  # noqa: BLE001

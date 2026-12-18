@@ -1,9 +1,9 @@
 # Context templates (design)
 
-Status (2026-12-17, branch `feat/context-templates`): steps 1 and 2 done and folded into
+Status (2026-12-18, merged into `feat/subagents`): steps 1 and 2 done and folded into
 `template`; step 3 done except inline `{{!`cmd`}}`; step 4 done for skills typed as
 `/commands` only. Not built yet: inline commands, `required`, the total budget,
-project-template trust, profile templates, skills loaded by the model. Sections below mark
+profile templates, skills loaded by the model. Sections below mark
 these "(not built yet)". See docs/tools.md#templates for the shipped syntax. First written
 2026-12-16 on `feat/subagents`.
 
@@ -103,9 +103,9 @@ message. The model's first turn comes after that.
 |---|---|
 | `{{key}}` | a template parameter |
 | `{{env:VAR}}` | an environment variable |
-| `{{coreloop:name}}` | coreloop's own values: `root`, `model`, `profile`, `home`, `config_path`, `version`, `tools` |
+| `{{coreloop:name}}` | coreloop's own values: `root`, `model`, `home`, `version`, `tools`, `package_dir`; in skills typed as commands also `profile` and `config_path` |
 | `{{!`command`}}` | the output of a shell command, inline (not built yet) |
-| `{{{{` | a literal `{{` |
+| `{{{{` | a literal `{{` (not built yet) |
 
 New templates use the namespaced forms. The older `{{VAR}}` (environment) in profiles and
 `{coreloop:name}` in skills keep working where they work today.
@@ -178,8 +178,8 @@ A template that ends its calls with a `## user` message avoids it, since the mod
 starts a new turn. Untested; see "To test".
 
 **Tracing.** Prepared calls emit `ToolStart`/`ToolEnd` with `prepared: true`, so traces,
-`/usage` and evaluations can tell them from the model's own calls, and the REPL can show
-them dimmed under the agent's task line.
+and evaluations can tell them from the model's own calls. (Not built yet: `/usage` counting them
+apart, and the REPL showing them dimmed under the agent's task line.)
 
 ## Where templates apply
 
@@ -217,8 +217,7 @@ Measured on the `pydev` tasks (numbers in `evals/pydev/README.md`):
 
 ## Next (handoff, 2026-12-17)
 
-Branch `feat/context-templates` (from `feat/subagents`, itself not merged into `main`), not
-pushed. Done: `params`/`each` (b6ea4f2), templates for `[config.agents]` (33e1b23),
+Merged into `feat/subagents` (d9c715f). Done: `params`/`each` (b6ea4f2), templates for `[config.agents]` (33e1b23),
 filtering docs (76172ef), template skills run as `/commands` (bb520ac), `preload` and
 `params` superseded by inline `template` text (6a9be37), and a subagent template refused
 when it calls `subagent` or a `[config.agents]` subagent. Prepared calls may sit anywhere

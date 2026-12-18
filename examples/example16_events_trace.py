@@ -2,7 +2,8 @@
 
 agent.events() runs the same loop as run() but yields typed events:
 
-  RunStart -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
+  RunStart -> (TurnStart -> Compacted? -> LLMDelta* -> LLMEnd
+               -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
 
 ToolStart arrives before the tool runs; RunEnd says why the run ended and how
 many tokens it used (also kept as agent.last_run). Agent(trace="file.jsonl")
@@ -14,6 +15,7 @@ uv run examples/example16_events_trace.py
 """
 
 import asyncio
+from pathlib import Path
 
 from coreloop import Agent, LLMDelta, MaxTurnsHook, ToolEnd, ToolStart, TurnEnd, read_trace
 
@@ -21,6 +23,7 @@ TRACE = "example16_trace.jsonl"
 
 
 async def main() -> None:
+    Path(TRACE).unlink(missing_ok=True)  # a trace file is appended to
     agent = Agent(
         model="qwen3.5:9b",
         tools=["ls", "grep"],

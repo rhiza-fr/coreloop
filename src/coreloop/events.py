@@ -5,7 +5,8 @@ messages. Every event carries the ``run_id`` (set by ``Agent.start()``), the
 ``turn`` index (0 before the first turn), the agent's ``depth`` (0 for the top
 agent, 1 for its subagents, ...) and a timestamp.
 
-    RunStart  -> (TurnStart -> LLMDelta* -> LLMEnd -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
+    RunStart -> (TurnStart -> Compacted? -> LLMDelta* -> LLMEnd
+                 -> (ToolStart* -> ToolEnd*)? -> TurnEnd)* -> RunEnd
 
 ``RunStart`` and ``RunEnd`` bracket ``run()``/``events()`` only; ``step()`` emits the
 turn events. A run that raises still writes a ``RunEnd`` (reason "error") to the
