@@ -32,8 +32,9 @@ _TEMPLATE_RE = re.compile(r"\{\{(\w+)\}\}")
 # A .env may come with a cloned repo, so it cannot set what picks the config (and so
 # the plugins core imports), the programs core starts, or where API traffic goes.
 _DOTENV_REFUSED = re.compile(
-    r"CORELOOP_|HERDR_|PYTHON|SSL_CERT_|((HTTPS?|ALL|NO)_PROXY|REQUESTS_CA_BUNDLE"
-    r"|CURL_CA_BUNDLE|EDITOR|VISUAL)$",
+    r"CORELOOP_|HERDR_|PYTHON|SSL_CERT_|BASH|GIT_|LD_|DYLD_|((HTTPS?|ALL|NO)_PROXY"
+    r"|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|EDITOR|VISUAL|PAGER|ENV|SHELLOPTS|PS4|PATH|PATHEXT"
+    r"|HOME|USERPROFILE|COMSPEC|NODE_OPTIONS|PERL5OPT|PERL5LIB|RUBYOPT|RUBYLIB)$",
     re.IGNORECASE,
 )
 

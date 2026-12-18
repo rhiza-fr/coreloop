@@ -42,6 +42,22 @@ def test_an_exact_path_beats_a_glob_and_ask_wins_a_tie(tmp_path: Path):
     assert decide(perms, "write", tmp_path, path="elsewhere.txt") == "deny"
 
 
+@pytest.mark.asyncio
+async def test_brackets_in_the_root_or_an_allowed_path_are_literal(tmp_path: Path):
+    root = tmp_path / "a[b]"
+    perms = Permissions(deny=["*:secrets/*"], ask=["edit", "edit:app/*"])
+    assert decide(perms, "read", root, path="secrets/key") == "deny"
+
+    async def always(_request: Request) -> Decision:
+        return Decision(True, always=True)
+
+    perms.asker = always
+    args = {"path": "app/[id]/page.tsx"}
+    assert await perms.on_before_tool(Agent("m", root=str(root)), "edit", args, CALL) is None
+    assert decide(perms, "edit", root, **args) == "allow"
+    assert decide(perms, "edit", root, path="app/i/page.tsx") == "ask"
+
+
 def test_a_rule_with_a_path_does_not_match_a_call_without_one(tmp_path: Path):
     perms = Permissions(deny=["bash:/tmp/*"])
     assert decide(perms, "bash", tmp_path, command="ls") == "allow"

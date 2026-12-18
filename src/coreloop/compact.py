@@ -263,11 +263,12 @@ async def _ask(agent: "Agent", messages: list[Message], tools: bool, usage: Usag
 
 
 async def summarise(agent: "Agent", focus: str | None, usage: Usage) -> str:
-    """The model's summary of *agent*'s history, nudged once for missing headings.
-    Raises ``CompactionError`` when it stays empty."""
+    """The model's summary of *agent*'s history, nudged once for missing headings. An empty
+    reply (a tool call) is asked again without tools, as a transcript; raises
+    ``CompactionError`` when that is empty too."""
     window = agent.served_context_window
     history = [m for m in agent.messages if m.role != "system"]
-    update = bool(history) and bool(history[0].meta.get("summary"))
+    update = any(m.meta.get("summary") for m in history)
     words = _words(window, agent.compact_reserve)
     prompt = summary_prompt(words, update=update, focus=focus)
     # Tokens the request may take: the window less the prompt and the summary (2 per word).
@@ -283,12 +284,16 @@ async def summarise(agent: "Agent", focus: str | None, usage: Usage) -> str:
             if exc.response.status_code != 400:
                 raise
             logger.info("Summary request rejected (400); sending a transcript instead")
+            summary = ""
+        if not summary:
             fits = tools = False
     if not fits:
         budget = (room if room is not None else 32768) * CHARS_PER_TOKEN
         text = transcript(history, budget)
         request = [Message(role="user", content=f"<transcript>\n{text}\n</transcript>\n\n{prompt}")]
         summary = await _ask(agent, request, False, usage)
+    if not summary:
+        raise CompactionError("the model returned no summary")
     if missing := missing_headings(summary):
         nudge = (
             f"The summary is missing these headings: {', '.join(missing)}. Write the whole "
@@ -300,15 +305,14 @@ async def summarise(agent: "Agent", focus: str | None, usage: Usage) -> str:
             Message(role="user", content=nudge),
         ]
         summary = await _ask(agent, retry, tools, usage) or summary
-    if not summary:
-        raise CompactionError("the model returned no summary")
     return summary
 
 
 def compacted_history(messages: list[Message], summary: str) -> list[Message]:
     """The history that replaces *messages*: system message, pinned messages, the summary
     (with the changed files and, mid-run, the task), and an acknowledgement when the last
-    message was a final reply."""
+    message was a final reply. An acknowledgement also follows each pinned user message,
+    since strict chat templates reject two user messages in a row."""
     system = [m for m in messages[:1] if m.role == "system"]
     rest = messages[len(system) :]
     files = edited_files(rest)
@@ -326,7 +330,11 @@ def compacted_history(messages: list[Message], summary: str) -> list[Message]:
         "edited_files": files,
         "compacted": [m.model_dump(mode="json", exclude_none=True, fallback=repr) for m in rest],
     }
-    new = [*system, *_pinned(rest), Message(role="user", content=text, meta=meta)]
+    new = system
+    for m in [*_pinned(rest), Message(role="user", content=text, meta=meta)]:
+        if m.role == "user" and new and new[-1].role == "user":
+            new.append(Message(role="assistant", content=_ACK))
+        new.append(m)
     if between:
         new.append(Message(role="assistant", content=_ACK))
     return new

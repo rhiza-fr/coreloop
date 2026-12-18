@@ -37,7 +37,8 @@ def test_dotenv_cannot_choose_the_config_plugins_or_programs(tmp_path: Path):
     script = tmp_path / "bin" / "run.py"
     script.parent.mkdir()
     keys = ["CORELOOP_CONFIG", "CORELOOP_HOME", "HERDR_BIN_PATH", "EDITOR", "PYTHONSTARTUP"]
-    keys += ["HTTPS_PROXY", "https_proxy", "SSL_CERT_FILE", "MY_TEST_KEY"]
+    keys += ["BASH_ENV", "ENV", "GIT_SSH_COMMAND", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"]
+    keys += ["NODE_OPTIONS", "HTTPS_PROXY", "https_proxy", "SSL_CERT_FILE", "MY_TEST_KEY"]
     script.write_text(
         f"import os, coreloop.profiles\nprint([k for k in {keys!r} if k in os.environ])\n",
         encoding="utf-8",

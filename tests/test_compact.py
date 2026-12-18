@@ -121,8 +121,12 @@ def test_pinned_messages_and_skills_survive():
         Message(role="assistant", content="ok"),
     ]
     new = compacted_history(history, SUMMARY)
-    assert [m.content for m in new[:2]] == ["context files", "<skill>body</skill>"]
-    assert all(m.role != "tool" for m in new)
+    pinned = [m.content for m in new if m.meta.get("pinned")]
+    assert pinned == ["context files", "<skill>body</skill>"]
+    # Strict chat templates reject two user messages in a row.
+    assert [m.role for m in new] == ["user", "assistant"] * 3
+    again = compacted_history(new, SUMMARY)
+    assert [m.role for m in again] == ["user", "assistant"] * 3
 
 
 def test_skill_command_text_is_pinned_and_the_request_is_the_task():
@@ -135,7 +139,7 @@ def test_skill_command_text_is_pinned_and_the_request_is_the_task():
     new = compacted_history(history, SUMMARY)
     assert new[0].content == '<skill name="review">\nreview rules\n</skill>'
     assert new[0].meta["pinned"]
-    task = new[1].content or ""
+    task = new[-1].content or ""
     assert "check a.py" in task and "review rules" not in task
 
 
@@ -236,6 +240,36 @@ async def test_missing_headings_get_one_nudge(monkeypatch: pytest.MonkeyPatch):
     ev = await agent.compact()
     assert ev.summary == SUMMARY and len(asked) == 2
     assert "missing these headings" in (asked[1]["messages"][-1].content or "")
+
+
+@pytest.mark.asyncio
+async def test_an_empty_summary_is_asked_again_without_tools(monkeypatch: pytest.MonkeyPatch):
+    """A model that answers the summary request with a tool call gives no text."""
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        importlib.import_module("coreloop.complete"), "complete", _complete(["", SUMMARY], asked)
+    )
+    agent = Agent(model="m")
+    agent.start([*_exchange(1, 10)])
+    assert (await agent.compact()).summary == SUMMARY
+    [request] = asked[1]["messages"]
+    assert "<transcript>" in (request.content or "") and asked[1]["tools"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_summary_after_pinned_messages_is_updated(monkeypatch: pytest.MonkeyPatch):
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        importlib.import_module("coreloop.complete"),
+        "complete",
+        _complete([SUMMARY, SUMMARY], asked),
+    )
+    agent = Agent(model="m")
+    agent.start([Message(role="user", content="files", meta={"pinned": True}), *_exchange(1, 10)])
+    await agent.compact()
+    agent.append(*_exchange(2, 10))
+    await agent.compact()
+    assert "Update it" in (asked[1]["messages"][-1].content or "")
 
 
 @pytest.mark.asyncio

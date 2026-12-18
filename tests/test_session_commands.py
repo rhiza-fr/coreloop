@@ -10,6 +10,7 @@ import pytest
 
 from coreloop import Agent, profiles
 from coreloop.cli import _run
+from coreloop.permissions import Permissions
 from coreloop.toolset import build_tools, default_system
 from coreloop.types import Message
 
@@ -387,3 +388,44 @@ def test_print_http_error(
         assert part in err
     if status == 418:
         assert "Hint" not in err
+
+
+@pytest.mark.asyncio
+async def test_profile_switch_applies_its_permissions(config: Path, tmp_path: Path):
+    text = _CONFIG + '\n[profiles.fast.config.permissions]\ndeny = ["*:secret/*"]\n'
+    config.write_text(text, encoding="utf-8")
+    profiles._load_config.cache_clear()
+    agent, repl = _repl(tmp_path)
+    perms = Permissions.from_config(None)
+    cast("Any", agent).hooks = perms
+    perms.add("allow", "bash:/tmp/*")  # an answer "always" given in the session
+
+    def mode() -> str:
+        return perms.decide("read", {"path": "secret/key"}, tmp_path)[0]
+
+    assert mode() == "allow"
+    await _cmd(repl, "/profile fast")
+    assert mode() == "deny" and perms.rules[-1] == ("allow", "bash:/tmp/*")
+    await _cmd(repl, "/profile plain")
+    assert mode() == "allow"
+
+
+@pytest.mark.asyncio
+async def test_retry_keeps_the_prepared_calls_of_a_template_skill():
+    from coreloop.cli._ui_commands import ui_commands
+
+    prepared = Message(role="assistant", meta={"prepared": True})
+    result = Message(role="tool", content="diff", tool_call_id="c1", name="bash")
+    asked = [Message(role="user", content="review"), prepared, result]
+    sent: list[list[Message]] = []
+
+    class UI:
+        async def run_agent(self, messages: list[Message]) -> None:
+            sent.append(messages)
+
+    class Retried:
+        def __init__(self) -> None:
+            self.messages = [*asked, Message(role="assistant", content="reply")]
+
+    await ui_commands(cast("Any", UI()))["/retry"](Retried(), "")
+    assert sent == [asked]
