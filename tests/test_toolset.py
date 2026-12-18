@@ -7,6 +7,7 @@ import pytest
 
 from coreloop import Agent, build_tools, load_plugins, load_profile
 from coreloop.tool_registry import clear_registry, get_tool
+from coreloop.types import ToolError
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,18 @@ async def test_build_tools_applies_profile_settings(tmp_path: Path):
     out = str(await read.fn(path="f.txt"))
     assert "2" in out
     assert "10" not in out
+
+
+@pytest.mark.asyncio
+async def test_dangerous_patterns_in_the_config_replace_the_built_in_ones(tmp_path: Path):
+    path = _profile(
+        tmp_path,
+        '[profiles.default]\nmodel = "m"\n'
+        "[config.tool.bash]\ndangerous_patterns = ['\\bzzz\\b']\n",
+    )
+    (bash,) = build_tools("bash", tmp_path, load_profile("default", config_path=path))
+    out = await bash.fn(command="echo zzz")
+    assert isinstance(out, ToolError) and "zzz" in out
 
 
 def test_build_tools_unknown_name_raises():

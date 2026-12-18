@@ -46,6 +46,7 @@ _BASH_SETTINGS = {
     "max_raw_bytes": "tool.bash.max_raw_bytes",
     "default_timeout": "tool.bash.default_timeout",
     "max_timeout": "tool.bash.max_timeout",
+    "dangerous_patterns": "tool.bash.dangerous_patterns",
 }
 
 # Rules for the default system prompt, included only when the tool they mention is enabled.

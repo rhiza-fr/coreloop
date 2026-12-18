@@ -29,6 +29,7 @@ from ..tools.skill import (
     make_skill_tool,
     parse_skill,
     placeholders,
+    project_skills_dir,
     scan_skills,
     skill_dirs,
 )
@@ -95,10 +96,8 @@ RESERVED = frozenset(
 def is_project_skill(skill: Skill, root: str | Path | None) -> bool:
     """Whether *skill* comes from the project's ``.coreloop/skills`` (not the user's own
     or the bundled ones)."""
-    if root is None:
-        return False
-    project = (Path(root) / ".coreloop" / "skills").resolve()
-    return skill.path.resolve().is_relative_to(project)
+    project = project_skills_dir(root)
+    return project is not None and skill.path.resolve().is_relative_to(project.resolve())
 
 
 def listed_skills(root: str | Path | None) -> list[Skill]:

@@ -7,6 +7,7 @@ from .agent import Agent, Turn
 from .complete import complete
 from .config import AgentConfig
 from .events import (
+    Compacted,
     Event,
     JsonlTrace,
     LLMDelta,
@@ -50,6 +51,7 @@ __all__ = [
     "Agent",
     "AgentConfig",
     "AgentHooks",
+    "Compacted",
     "Deny",
     "Event",
     "FunctionCall",

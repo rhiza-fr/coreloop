@@ -92,6 +92,30 @@ async def test_asking_allows_once_always_or_denies_with_a_reason(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_always_covers_later_calls_without_a_path(tmp_path: Path):
+    """ "always" on a bash call beats a bare ask rule, but not a more specific one, a deny
+    or the check of paths outside the root."""
+    asked: list[Request] = []
+
+    async def asker(request: Request) -> Decision:
+        asked.append(request)
+        return Decision(True, always=True)
+
+    root, outside = tmp_path / "repo", tmp_path / "other"
+    root.mkdir()
+    outside.mkdir()
+    perms = Permissions(ask=["bash", "bash:sub/*"], deny=["write"], asker=asker)
+    agent = Agent("m", root=str(root))
+    assert await perms.on_before_tool(agent, "bash", {"command": "echo 1"}, CALL) is None
+    assert await perms.on_before_tool(agent, "bash", {"command": "echo 2"}, CALL) is None
+    assert len(asked) == 1
+    assert decide(perms, "bash", root, command="ls", workdir="sub/x") == "ask"
+    assert decide(perms, "bash", root, command=f"ls {outside.as_posix()}") == "ask"
+    perms.add("deny", "bash")
+    assert decide(perms, "bash", root, command="echo 3") == "deny"
+
+
+@pytest.mark.asyncio
 async def test_without_an_asker_a_call_that_needs_asking_is_denied(tmp_path: Path):
     perms = Permissions(ask=["bash"])
     denied = await perms.on_before_tool(Agent("m", root=str(tmp_path)), "bash", {}, CALL)

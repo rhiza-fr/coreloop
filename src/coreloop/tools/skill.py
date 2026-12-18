@@ -67,14 +67,21 @@ def parse_skill(path: Path) -> Skill | None:
     return Skill(name, description, path, text.strip(), [t.strip("\"'") for t in tools])
 
 
+def project_skills_dir(root: str | Path | None = None) -> Path | None:
+    """The project's skills folder: ``.coreloop/skills`` in *root*, by default the working
+    directory. None when that is the user's own folder (a root of ``~``)."""
+    from ..profiles import home_dir
+
+    project = Path(root or os.getcwd()) / ".coreloop" / "skills"
+    return None if project.resolve() == (home_dir() / "skills").resolve() else project
+
+
 def skill_dirs(root: str | Path | None = None) -> list[Path]:
     """Where skills are looked up, lowest precedence first."""
     from ..profiles import home_dir
 
-    dirs = [BUNDLED, home_dir() / "skills"]
-    if root is not None:
-        dirs.append(Path(root) / ".coreloop" / "skills")
-    return dirs
+    project = project_skills_dir(root)
+    return [BUNDLED, home_dir() / "skills", *([project] if project else [])]
 
 
 def scan_skills(dirs: list[Path]) -> list[tuple[Path, Skill | None]]:

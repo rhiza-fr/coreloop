@@ -33,7 +33,8 @@ not), so with no asker (``core -p``) it is denied. This catches the obvious case
 ``cd ..``, variables and ``python -c`` get past it.
 
 To ask, the hook awaits ``asker(Request)``. The ``Decision`` allows the call once,
-allows it for the rest of the session (``always``: an exact ``allow`` rule is added), or
+allows it for the rest of the session (``always``: an exact ``allow`` rule is added, or
+for a call without a path a rule for the tool that also wins over a bare ``ask``), or
 denies it with a *reason* the model reads. Without an asker, a call that needs asking
 is denied. Calls made in parallel ask one at a time if the asker serialises them.
 """
@@ -55,7 +56,9 @@ if TYPE_CHECKING:
 
 Mode = Literal["allow", "ask", "deny"]
 # How a rule is kept in Permissions.rules: protect rules and their "!" exceptions apart.
-Kind = Literal["protect", "except", "deny", "ask", "allow"]
+# "always" is an allow rule from the user's answer, which wins a tie with ask.
+Kind = Literal["protect", "except", "deny", "ask", "allow", "always"]
+_TIE = {"allow": 0, "ask": 1, "always": 2}  # which kind wins between equally specific rules
 # Appended to denials: models read an error as a problem to fix and try another route.
 BOUNDARY = (
     "This is a boundary, not an error to work around: do not try to reach it with another"
@@ -243,11 +246,12 @@ class Permissions(AgentHooks):
         """The deciding rule for *tool* on *path*: a deny or a protect rule no exception
         lifts, else the most specific."""
         best: Rule | None = None
+        best_key = (-1, -1)
         excepted: bool | None = None  # whether an exception matches, worked out once
         for kind, text in self.rules:
             if kind == "except":
                 continue
-            mode: Mode = "deny" if kind == "protect" else kind
+            mode: Mode = "deny" if kind == "protect" else "allow" if kind == "always" else kind
             name, _, pattern = text.partition(":")
             rule = Rule(mode, name.strip(), _expand(pattern.strip(), root) if pattern else "")
             if not rule.matches(tool, path):
@@ -260,8 +264,8 @@ class Permissions(AgentHooks):
                 continue
             if mode == "deny":
                 return rule
-            if best is None or rule.rank > best.rank or (rule.rank == best.rank and mode == "ask"):
-                best = rule
+            if (key := (rule.rank, _TIE[kind])) > best_key:
+                best, best_key = rule, key
         return best
 
     def _excepted(self, tool: str, path: Path | None, root: Path) -> bool:
@@ -294,7 +298,10 @@ class Permissions(AgentHooks):
             )
         answer = await self.asker(Request(name, args, path, call))
         if answer.always:
-            self.add("allow", f"{name}:{path}" if path else name)
+            if path:
+                self.add("allow", f"{name}:{path}")
+            else:
+                self.add("always", name)
         if answer.allow:
             return None
         if answer.reason:

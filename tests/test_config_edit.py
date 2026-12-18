@@ -246,6 +246,24 @@ def test_first_run_says_where_the_config_was_created(
     assert "Created" not in again.output
 
 
+def test_config_edit_creates_the_config_before_opening_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from coreloop import profiles
+    from coreloop.cli import _run
+
+    bundled = tmp_path / "bundled.toml"
+    bundled.write_text(CONFIG, encoding="utf-8")
+    monkeypatch.setenv("CORELOOP_CONFIG", str(tmp_path / "new.toml"))
+    monkeypatch.setattr(profiles, "_CONFIG_PATH", bundled)
+    opened: list[str] = []
+    monkeypatch.setattr(_run, "run_editor", lambda path: opened.append(path.read_text("utf-8")))
+
+    result = CliRunner().invoke(app, ["config", "edit"])
+    assert result.exit_code == 0, result.output
+    assert opened and CONFIG in opened[0]
+
+
 def test_an_older_home_config_gets_a_note_to_move_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

@@ -72,6 +72,22 @@ def test_later_dirs_win(tmp_path: Path):
     assert _skills.discover_skills([a, b])["x"].body == "second"
 
 
+def test_project_skills_are_found_in_the_working_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Without a root the working directory is the project; its skills stay "project"
+    (they ask before adding tools). The user's own folder never counts as a project's."""
+    skills = tmp_path / ".coreloop" / "skills"
+    skills.mkdir(parents=True)
+    (skills / "look.md").write_text("Look.", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    found = {s.name: s for s in _skills.listed_skills(None)}
+    assert _skills.skill_source(found["look"], None) == "project"
+    monkeypatch.setenv("CORELOOP_HOME", str(tmp_path / ".coreloop"))
+    found = {s.name: s for s in _skills.listed_skills(None)}
+    assert _skills.skill_source(found["look"], None) == "user"
+
+
 def test_bundled_self_skill_exists():
     skill = _skills.discover_skills([_skills.BUNDLED])["self"]
     assert skill.tools == ["read", "ls", "grep", "edit", "write", "coreloop_config"]

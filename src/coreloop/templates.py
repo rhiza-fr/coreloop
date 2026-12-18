@@ -47,9 +47,9 @@ if TYPE_CHECKING:
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _HEADING = re.compile(r"^## (user|assistant)\s*$", re.MULTILINE)
 _CALL = re.compile(r"^- ([\w-]+):\s*(.+?)\s*$")
-_NAMESPACED = re.compile(r"\{\{(env|coreloop):(\w+)\}\}")
 BARE = "_"  # the key of a bare-string argument until the tool's schema names it
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+_ANY = re.compile(r"\{\{(?:(env|coreloop):)?(\w+)\}\}")  # also {{env:VAR}}, {{coreloop:name}}
 CALL_KEYS = frozenset({"tool", "optional", "each"})  # a call's other keys are its arguments
 
 
@@ -125,13 +125,13 @@ def _call(path: Path, tool: str, args: str) -> dict[str, Any]:
 
 
 def _check_quoting(path: Path, command: str) -> None:
-    """Refuse a ``{{param}}`` inside quotes or backticks in a bash command: each value
+    """Refuse a placeholder inside quotes or backticks in a bash command: each value
     is quoted as one shell argument, which is safe only for a bare placeholder (in
     ``echo '{{x}}'``, x = ``; id;`` would run ``id``)."""
     quote, i = "", 0
     while i < len(command):
         c = command[i]
-        if quote and (m := PLACEHOLDER.match(command, i)):
+        if quote and (m := _ANY.match(command, i)):
             raise ValueError(
                 f"{path}: - bash: put {m.group(0)} outside quotes;"
                 " each value is already quoted as one shell argument"
@@ -146,16 +146,6 @@ def _check_quoting(path: Path, command: str) -> None:
         i += 1
 
 
-def fill_namespaced(text: str, coreloop: dict[str, str]) -> str:
-    """*text* with ``{{env:VAR}}`` and ``{{coreloop:name}}`` filled in; unknown names stay."""
-
-    def value(m: re.Match[str]) -> str:
-        found = os.environ.get(m.group(2)) if m.group(1) == "env" else coreloop.get(m.group(2))
-        return m.group(0) if found is None else found
-
-    return _NAMESPACED.sub(value, text)
-
-
 def refs(call: dict[str, Any]) -> list[str]:
     """The parameters a call's string arguments name."""
     return [
@@ -166,19 +156,28 @@ def refs(call: dict[str, Any]) -> list[str]:
     ]
 
 
-def fill(text: str, values: dict[str, Any], *, quote: bool) -> str:
-    """*text* with ``{{key}}`` replaced by *values* (a list: one item per line); with
-    *quote*, each value is one shell argument (a list: one argument per item), since
-    the values come from a model."""
+def fill(
+    text: str, values: dict[str, Any], *, quote: bool, names: dict[str, str] | None = None
+) -> str:
+    """*text* with ``{{key}}`` replaced by *values* (a list: one item per line) and, with
+    *names*, ``{{env:VAR}}`` and ``{{coreloop:name}}`` (unknown ones stay). With *quote*,
+    each value is one shell argument (a list: one argument per item), so a value cannot
+    add commands. One pass: a placeholder inside a value is not filled."""
 
     def value(match: re.Match[str]) -> str:
-        v = values.get(match.group(1)) or ""
+        space, key = match.groups()
+        if space:
+            found = os.environ.get(key) if space == "env" else (names or {}).get(key)
+            if names is None or found is None:
+                return match.group(0)
+            return shlex.quote(found) if quote else found
+        v = values.get(key) or ""
         items = v if isinstance(v, list) else [v]
         if quote:
             return " ".join(shlex.quote(str(i)) for i in items)
         return "\n".join(map(str, items))
 
-    return PLACEHOLDER.sub(value, text)
+    return _ANY.sub(value, text)
 
 
 def prepared_message(
@@ -197,10 +196,6 @@ def prepared_message(
         args = {k: v for k, v in call.items() if k not in CALL_KEYS}
         if BARE in args:
             args = {_only_required(tools or {}, call["tool"]): args.pop(BARE), **args}
-        if names is not None:
-            args = {
-                k: fill_namespaced(v, names) if isinstance(v, str) else v for k, v in args.items()
-            }
         rounds = [values]
         if call.get("each"):
             names_used = refs(call)
@@ -210,7 +205,7 @@ def prepared_message(
             rounds = [{**values, key: item} for item in values[key]] if key else []
         for vals in rounds:
             filled = {
-                k: fill(v, vals, quote=call["tool"] == "bash" and k == "command")
+                k: fill(v, vals, quote=call["tool"] == "bash" and k == "command", names=names)
                 if isinstance(v, str)
                 else v
                 for k, v in args.items()
@@ -248,11 +243,11 @@ def render(
     names: dict[str, str],
 ) -> list[Message]:
     """The messages of *entries*: user messages, fixed assistant text and prepared
-    assistant messages, with *names* (``{{coreloop:...}}``, ``{{env:...}}``) and then
+    assistant messages, with *names* (``{{coreloop:...}}``, ``{{env:...}}``) and
     *values* (``{{key}}``) filled in; *tools* are the agent's."""
     messages = []
     for entry in entries:
-        text = fill(fill_namespaced(entry.text, names), values, quote=False)
+        text = fill(entry.text, values, quote=False, names=names)
         msg = prepared_message(entry.calls, values, tools, names) if entry.calls else None
         if msg is not None and text:
             msg = msg.model_copy(update={"content": text})

@@ -506,6 +506,8 @@ notes = { description = "Anything else", optional = true }
         '- bash: grep "{{x}}" .',
         "- bash: echo `{{x}}`",
         "- bash: { command = \"grep '{{x}}' .\" }",
+        "- bash: ls '{{coreloop:root}}' {{x}}",
+        '- bash: echo "{{env:HOME}}" {{x}}',
     ],
 )
 def test_templates_refuse_quoted_placeholders_in_bash(tmp_path, call: str):
@@ -515,8 +517,29 @@ def test_templates_refuse_quoted_placeholders_in_bash(tmp_path, call: str):
 
     with pytest.raises(ValueError, match="outside quotes"):
         parse_template(tmp_path / "t.md", f"{{{{x}}}}\n## assistant\n{call}\n")
-    ok = "- bash: echo {{x}} '{{coreloop:root}}' 'literal'"
+    ok = "- bash: echo {{x}} {{coreloop:root}} 'literal'"
     parse_template(tmp_path / "t.md", f"{{{{x}}}}\n## assistant\n{ok}\n")
+
+
+def test_env_and_coreloop_values_are_one_shell_argument(tmp_path, monkeypatch):
+    """A value cannot add a command, and a placeholder inside a value is not filled."""
+    from coreloop.templates import parse_template, render
+    from coreloop.toolset import build_tools
+
+    monkeypatch.setenv("CL_EVIL", "a; echo {{x}}")
+    monkeypatch.delenv("CL_UNSET", raising=False)
+    text = (
+        "{{env:CL_EVIL}} {{x}}\n## assistant\n"
+        "- bash: echo {{env:CL_EVIL}} {{coreloop:root}} {{env:CL_UNSET}} {{x}}\n"
+    )
+    tools = {t.name: t for t in build_tools(["bash"], tmp_path)}
+    entries = parse_template(tmp_path / "t.md", text).entries
+    user, calls = render(entries, {"x": "{{env:CL_EVIL}}"}, tools, {"root": "D:\\my dir"})
+    assert user.content == "a; echo {{x}} {{env:CL_EVIL}}"
+    (call,) = calls.tool_calls or []
+    assert json.loads(call.function.arguments)["command"] == (
+        "echo 'a; echo {{x}}' 'D:\\my dir' {{env:CL_UNSET}} '{{env:CL_EVIL}}'"
+    )
 
 
 def test_check_spec_rejects_bad_params():
