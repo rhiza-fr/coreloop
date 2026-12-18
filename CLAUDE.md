@@ -30,7 +30,7 @@ A minimal, dependency-light agent loop over any OpenAI-compatible API.
 
 - `types.py`: Pydantic `Message` and friends, mirroring the OpenAI chat format. `reasoning`, `meta`, and tool `is_error`/`data` are never sent to the API.
 - `config.py`: `AgentConfig`, the serialisable bundle of `Agent` parameters (hooks excluded).
-- `profiles.py`: loads `.coreloop.toml` (`$CORELOOP_CONFIG` > `$CORELOOP_HOME/config.toml` (default `~/.coreloop`) > legacy `~/.coreloop.toml` > bundled `src/coreloop/.coreloop.toml`); `[profiles.default]` is the base, named profiles merge on top, `[config]` is the settings tree, `{{VAR}}` reads the environment.
+- `profiles.py`: loads `.coreloop.toml` (`$CORELOOP_CONFIG` > `$CORELOOP_HOME/config.toml` (default `~/.coreloop`) > bundled `src/coreloop/.coreloop.toml`); `[profiles.default]` is the base, named profiles merge on top, `[config]` is the settings tree, `{{VAR}}` reads the environment.
 - `_api_client.py`: raw `httpx` SSE client (`stream_chat`), tool-call delta stitching, retries, `list_models`, `discover_context_window`.
 - `tool_registry.py`: `@tool`, `ToolInfo`, `RunContext`; schemas from type annotations, descriptions from numpy docstrings.
 - `tools/`: built-ins (`read`, `ls`, `edit`, `write`, `grep`, `bash`, `python` code mode, `ask_user` whose `AskUser.asker` the front end sets, `skill` whose `SkillLoader.opener` the front end sets; skill discovery lives in `tools/skill.py`). Closures capture the root and enforce it. Built-ins report failures with `_fail()` (a `ToolError`); output that merely starts with "Error" is not flagged. `bash` on Windows is Git Bash, never WSL `System32\bash.exe`. Code mode is not a sandbox.

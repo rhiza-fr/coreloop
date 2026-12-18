@@ -22,9 +22,7 @@ talks to Ollama at `http://localhost:11434/v1` with `qwen3.5:9b` and the read-on
 tools `read`, `ls` and `grep`, scoped to the current directory. `--tools ""` runs with no
 tools (and no system prompt); `--tools read,ls,grep,edit,bash` adds more. With
 `$CORELOOP_CONFIG` set, `core` uses that file and does not create `~/.coreloop/config.toml`.
-coreloop 0.5 and earlier kept the config in `~/.coreloop.toml`; `core` keeps using that
-file until `~/.coreloop/config.toml` exists, with a note on each run, so move it there when
-you no longer run an older `core`. When the profile's server cannot be reached, `core` names
+When the profile's server cannot be reached, `core` names
 the URL and suggests starting it, `/profile NAME` or `core --profile NAME`, or `core config add`.
 
 ```bash
@@ -91,7 +89,7 @@ that profile only.
 | `--think/--no-think` | off | Set `reasoning_effort` to `medium` / `none` |
 | `-e, --extra` | — | Extra JSON merged into the API request body |
 | **Tools** | | |
-| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch`, or a registered `@tool` |
+| `--tools` | profile value | Comma-separated: `read,ls,edit,write,grep,bash,python,web_search,web_fetch,ask_user,skill,subagent`, or a registered `@tool`; `""` for none |
 | `--plugin MODULE` | profile `plugins` | Import a module that registers `@tool` functions (repeatable) |
 | `-r, --root` | cwd | Allowed root directory for file tools |
 | `--searxng-url` | `$SEARXNG_URL` | SearXNG base URL for web tools |
